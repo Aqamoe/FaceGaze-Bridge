@@ -124,6 +124,9 @@ struct IpcContext {
     std::string active_module_id; // 注册表里"下次启动加载"的那个，与运行态不是一回事
 
     std::atomic<bool>* quit = nullptr;
+    // 与 quit 同时置位，但只表示"控制面要求停止"（退出码 6）。外壳据此判断该不该
+    // 自动拉起：Ctrl+C / 关控制台 / 崩溃都不置这一位。
+    std::atomic<bool>* user_stop = nullptr;
     // 「SteamVR 退出后自动退出」真的触发时置位：引擎以退出码 5 结束，外壳据此
     // 把窗口/托盘一起收掉，而不是当成"引擎被用户停了"继续驻留（ADR-0047）
     std::atomic<bool>* steamvr_exit = nullptr;

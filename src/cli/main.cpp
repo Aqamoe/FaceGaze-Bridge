@@ -69,9 +69,13 @@ std::atomic<bool> g_restart{false};
 std::atomic<bool> g_apply_update{false};
 // SteamVR 退出触发了自动退出（退出码 5）：外壳连窗口/托盘一起收掉，别当成"引擎被停了"
 std::atomic<bool> g_exit_with_steamvr{false};
+// 控制面（界面或托盘）主动要求停止（退出码 6）。外壳靠它区分"人按的停"和"崩了"：
+// 崩溃必须自动拉起，主动停不能——以前两者都退 0，只能靠"跑了多久"猜，猜错就留死页面。
+std::atomic<bool> g_user_stop{false};
 constexpr int kExitRestartEngine = 3;
 constexpr int kExitApplyUpdate   = 4;
 constexpr int kExitWithSteamVr   = 5;
+constexpr int kExitUserStop      = 6;
 
 #ifdef _WIN32
 BOOL WINAPI console_handler(DWORD type) {
@@ -1535,6 +1539,7 @@ int cmd_run(int argc, char** argv) {
         ctx.ui_dir      = ui_dir;
         ctx.exe_dir     = executable_dir();
         ctx.quit        = &g_stop;
+        ctx.user_stop   = &g_user_stop;
         ctx.restart_engine = &g_restart;
         ctx.apply_update   = &g_apply_update;
         ctx.steamvr_exit   = &g_exit_with_steamvr;
@@ -1695,6 +1700,11 @@ int cmd_run(int argc, char** argv) {
         // 放在最后：重启/装更新优先，那两个场景下 SteamVR 退没退都无所谓
         FGB_INFO("cli", "SteamVR 已退出，按设置自动结束（退出码 %d）", kExitWithSteamVr);
         return kExitWithSteamVr;
+    }
+    if (g_user_stop.load(std::memory_order_acquire)) {
+        // 界面或托盘按的停止：外壳不该自动拉起，否则用户按下"停止"两秒后又活了
+        FGB_INFO("cli", "控制面要求停止引擎（退出码 %d）", kExitUserStop);
+        return kExitUserStop;
     }
     return 0;
 }

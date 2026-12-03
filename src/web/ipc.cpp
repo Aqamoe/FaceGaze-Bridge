@@ -627,6 +627,8 @@ void IpcServer::build_metrics(std::string& out) {
     writer.key("late_ticks").integer(static_cast<long long>(stats.late_ticks));
     writer.key("resumes").integer(static_cast<long long>(stats.resumes));
     writer.key("fps").num(last_fps_, 1);
+    // 暂停状态必须由引擎说了算：页面自己记一个 bool 会在重连/多窗口时和真实状态打架
+    writer.key("paused").boolean(ctx_.engine != nullptr && ctx_.engine->paused());
 
     // tick 工作时间：看引擎主循环本身有没有被某一路输出拖慢
     const TickStats::Snapshot work =
@@ -3477,8 +3479,24 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
     } else if (has_type && type == "ping") {
         server_.send_text(conn, R"({"type":"pong"})");
         return;
+    } else if (has_type && type == "set_paused") {
+        // 暂停追踪（ADR-0051）：不再是"停进程"，所以界面不用断开、也不用重连
+        bool paused = false;
+        if (ctx_.engine == nullptr) {
+            error = "engine not available";
+        } else if (!json::field_bool(text, "paused", paused)) {
+            error = "missing paused";
+        } else {
+            ctx_.engine->set_paused(paused);
+            ack_message = paused ? "已暂停追踪" : "已恢复追踪";
+            FGB_INFO(kTag, "%s", paused ? "界面暂停追踪" : "界面恢复追踪");
+            ok = true;
+        }
     } else if (has_type && type == "quit") {
         if (ctx_.quit != nullptr) {
+            if (ctx_.user_stop != nullptr) {
+                ctx_.user_stop->store(true, std::memory_order_release);
+            }
             ctx_.quit->store(true, std::memory_order_release);
             ok = true;
         } else {
@@ -3610,6 +3628,10 @@ bool IpcServer::handle_http(const net::ws::HttpHead& head, std::string& body,
             return false;
         }
         ctx_.quit->store(true, std::memory_order_release);
+        if (!restart && ctx_.user_stop != nullptr) {
+            // 重启不算"用户要停"：外壳会按退出码 3 原地拉起，不该走"停止"分支
+            ctx_.user_stop->store(true, std::memory_order_release);
+        }
         if (restart) {
             ctx_.restart_engine->store(true, std::memory_order_release);
         }

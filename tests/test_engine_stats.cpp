@@ -11,6 +11,43 @@
 
 using namespace fgb;
 
+namespace {
+
+// 只数"收到几帧"的假输出端：暂停要断的就是这个扇出
+struct CountingSink : ISink {
+    int submits = 0;
+    const char* name() const noexcept override { return "counting"; }
+    bool start() override { return true; }
+    void stop() noexcept override {}
+    void submit(const FaceFrame&, const GazeState&, std::uint64_t) override { ++submits; }
+    SinkStats stats() const noexcept override { return SinkStats{}; }
+};
+
+} // namespace
+
+// 暂停只断扇出，不该停引擎：以前"停追踪"是停进程，界面跟着一起死（ADR-0051）
+FGB_TEST(engine_pause_stops_fanout_without_stopping_ticks) {
+    Engine engine;
+    auto* sink = new CountingSink();
+    engine.add_sink(std::unique_ptr<ISink>(sink));
+
+    engine.tick_once(1'000'000);
+    FGB_CHECK(sink->submits == 1);
+    FGB_CHECK(!engine.paused());
+
+    engine.set_paused(true);
+    FGB_CHECK(engine.paused());
+    engine.tick_once(2'000'000);
+    engine.tick_once(3'000'000);
+    FGB_CHECK(sink->submits == 1); // 暂停期间一帧都不往外发
+    // 引擎本身还在跑：tick 计数要涨，否则界面会以为引擎死了
+    FGB_CHECK(engine.stats().ticks == 3);
+
+    engine.set_paused(false);
+    engine.tick_once(4'000'000);
+    FGB_CHECK(sink->submits == 2); // 恢复是瞬时的，不需要重建任何东西
+}
+
 FGB_TEST(tick_stats_percentiles_are_sane) {
     TickStats stats;
     for (int i = 0; i < 100; ++i) {

@@ -48,6 +48,8 @@ constexpr UINT_PTR kRetryTimer    = 1;
 constexpr UINT_PTR kEngineTimer   = 2;
 constexpr UINT_PTR kRestartTimer  = 3;
 constexpr UINT_PTR kLoadingTimer  = 4;
+// 崩溃后的延迟拉起：和重启/加载两件事分开一个定时器，避免状态互相清掉
+constexpr UINT_PTR kCrashTimer    = 5;
 // 引擎拉起后通常 100 ms 内就能响应 /healthz；等 1.5 s 再试只是让首屏白等
 constexpr UINT kRetryIntervalMs   = 250;
 constexpr UINT kEnginePollMs      = 1000;
@@ -59,6 +61,15 @@ constexpr DWORD kEngineRestartExit = 3;
 constexpr DWORD kEngineApplyUpdateExit = 4;
 // 引擎跟随 SteamVR 退出（ADR-0047）：外壳连托盘一起收掉，用户关掉 SteamVR 就该看不到 FGB
 constexpr DWORD kEngineSteamVrExit = 5;
+// 界面/托盘主动停止引擎（ADR-0051）：和崩溃区分开，外壳不自动拉起
+constexpr DWORD kEngineUserStopExit = 6;
+
+// 崩溃自动拉起（ADR-0051）：退避 1s / 2s / 4s，60 秒窗口内最多 3 次。
+// 上限不是为了省事——模块每次都把引擎带崩时，无限重启只会把日志刷爆、让用户以为
+// 程序在正常工作，还不如停下来明确告诉他"反复崩溃"。
+constexpr int kMaxCrashRestarts    = 3;
+constexpr ULONGLONG kCrashWindowMs = 60000;
+constexpr ULONGLONG kStableRunMs   = 30000;
 
 // 托盘：图标回调消息与菜单项 id
 constexpr UINT kTrayCallback = WM_APP + 21;
@@ -87,6 +98,7 @@ struct Host {
     std::wstring browser_args;
     std::uint16_t port = 8787;
     bool navigated_ok       = false;
+    bool navigating         = false; // 有导航在飞：重试不能打断它
     bool engine_owned       = false;
     // 自己拉起的引擎：页面要等 /healthz 应答再导航，免得先吃一个错误页
     bool expect_engine      = false;
@@ -114,6 +126,9 @@ struct Host {
     bool tray_vmc_fallback = false;
     bool stop_requested    = false; // 我们自己点了「停止引擎」
     ULONGLONG engine_started_ms = 0;
+    // 崩溃重试计数：60 秒窗口内累计，引擎稳定跑过 30 秒就清零
+    int crash_restarts          = 0;
+    ULONGLONG crash_window_start = 0;
     HANDLE instance_mutex  = nullptr;
     UINT restore_message   = 0;
     UINT taskbar_created   = 0; // 资源管理器重启后要重新加回托盘图标
@@ -202,6 +217,7 @@ struct TrayText {
     const wchar_t* first_hide;
     const wchar_t* engine_failed;
     const wchar_t* vmc_fallback;
+    const wchar_t* engine_crashed;
 };
 
 // 托盘文案跟系统 UI 语言走：它是原生外壳，拿不到页面的 localStorage 选择
@@ -211,19 +227,22 @@ const TrayText& tray_text() {
         L"引擎运行中", L"引擎已停止",
         L"FaceGaze Bridge 仍在托盘运行，追踪继续；右键托盘图标可以退出。",
         L"引擎启动失败，右键托盘图标查看日志或重试。",
-        L"没有可用的 VRCFT 模块，已改用 VMC 输入重试。"};
+        L"没有可用的 VRCFT 模块，已改用 VMC 输入重试。",
+        L"引擎连续崩溃，已停止自动重启；右键托盘图标可查看日志并手动重试。"};
     static const TrayText en{
         L"Show window", L"Stop engine", L"Start engine", L"Restart engine", L"Exit",
         L"Engine running", L"Engine stopped",
         L"FaceGaze Bridge keeps running in the tray; tracking continues. Right-click to exit.",
         L"Engine failed to start. Right-click the tray icon to check the log or retry.",
-        L"No VRCFT module available; retrying with VMC input."};
+        L"No VRCFT module available; retrying with VMC input.",
+        L"The engine keeps crashing, so auto-restart is paused. Right-click the tray icon to check the log and retry."};
     static const TrayText ja{
         L"ウィンドウを表示", L"エンジンを停止", L"エンジンを起動", L"エンジンを再起動", L"終了",
         L"エンジン稼働中", L"エンジン停止",
         L"FaceGaze Bridge はトレイで動作を続けます。右クリックで終了できます。",
         L"エンジンの起動に失敗しました。トレイを右クリックしてログを確認するか再試行してください。",
-        L"利用できる VRCFT モジュールがないため、VMC 入力で再試行します。"};
+        L"利用できる VRCFT モジュールがないため、VMC 入力で再試行します。",
+        L"エンジンが繰り返しクラッシュしたため、自動再起動を停止しました。トレイを右クリックしてログを確認し、手動で再試行してください。"};
 
     switch (::GetUserDefaultUILanguage() & 0xFF) {
     case 0x04: // 中文
@@ -500,8 +519,60 @@ void navigate_once() {
         SetTimer(g_host.hwnd, kRetryTimer, kRetryIntervalMs, nullptr);
         return;
     }
+    // 一次只放一个导航。WebView2 冷启动加载页面可能比重试间隔长得多，半路再
+    // Navigate 会把上一次取消掉，NavigationCompleted 拿到 CONNECTION_ABORTED，
+    // 于是每 250 ms 自己打断自己，页面永远加载不出来（表现为一直"等待引擎…"）。
+    if (g_host.navigating) {
+        return;
+    }
     g_host.navigated_ok = false;
+    g_host.navigating   = true;
     g_host.webview->Navigate(g_host.url.c_str());
+}
+
+// ---------- 页面 → 外壳的直连通道（ADR-0051） ----------
+//
+// 页面上的所有命令都走 WebSocket，而 WS 是引擎提供的：引擎一死，页面就没有任何
+// 办法求救了（以前的表现是"重启引擎"按钮点了只弹一句"没发出去"）。WebView2 的
+// postMessage 桥不经过 HTTP，所以引擎退出后页面仍然能用它叫外壳干活。
+// 只传字符串命令，不为了四个单词的协议给外壳塞一个 JSON 解析器。
+
+void on_page_message(const std::wstring& command) {
+    if (command == L"restart_engine" || command == L"start_engine") {
+        trace_startup(L"页面请求拉起引擎");
+        if (g_host.engine_alive) {
+            // 活着就让它自己重启（退出码 3 → 原地拉起），页面不重新导航
+            (void)http_control(g_host.port, "/api/restart");
+            return;
+        }
+        if (!spawn_engine(g_host.default_source)) {
+            return;
+        }
+        if (g_host.navigated_ok) {
+            set_title(L"重启引擎…");
+            ::SetTimer(g_host.hwnd, kRestartTimer, 900, nullptr);
+        } else {
+            navigate_once();
+        }
+    } else if (command == L"open_log") {
+        // 页面自己打不开文件，日志路径也只有外壳知道（%LOCALAPPDATA% 下）
+        if (!g_host.engine_log.empty()) {
+            ::ShellExecuteW(nullptr, L"open", g_host.engine_log.c_str(), nullptr, nullptr,
+                            SW_SHOWNORMAL);
+        }
+    }
+}
+
+std::wstring page_message_text(ICoreWebView2WebMessageReceivedEventArgs* args) {
+    // 只接受字符串消息：页面那边发的是裸命令名，不是 JSON。非字符串（脚本传了对象）
+    // 时 Take 失败，直接当没收到，比为了几个单词在外壳里塞一个 JSON 解析器划算。
+    LPWSTR raw = nullptr;
+    if (FAILED(args->TryGetWebMessageAsString(&raw)) || raw == nullptr) {
+        return {};
+    }
+    std::wstring text{raw};
+    ::CoTaskMemFree(raw);
+    return text;
 }
 
 void on_controller_ready(HRESULT result, ICoreWebView2Controller* controller) {
@@ -545,11 +616,20 @@ void on_controller_ready(HRESULT result, ICoreWebView2Controller* controller) {
         settings->put_IsScriptEnabled(TRUE);
     }
 
-    g_host.webview->add_NavigationCompleted(
-        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+    g_host.webview->add_WebMessageReceived(
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                on_page_message(page_message_text(args));
+                return S_OK;
+            })
+            .Get(),
+        nullptr);
+
+    g_host.webview->add_NavigationCompleted(        Callback<ICoreWebView2NavigationCompletedEventHandler>(
             [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                 BOOL ok = FALSE;
                 args->get_IsSuccess(&ok);
+                g_host.navigating = false;
                 if (ok) {
                     g_host.navigated_ok = true;
                     set_title(L"");
@@ -969,11 +1049,20 @@ void on_engine_exit(DWORD exit_code) {
     g_host.engine_alive = false;
     update_tray_state();
 
-    // 分清"用户要它停"与"它启动失败了"：托盘菜单点了停止、界面点了停止、
-    // 或者它已经正常跑了 3 秒以上，都算前者。否则会对着"退出码 0"报启动失败。
+    // 稳定跑过 30 秒说明不是同一个问题在反复触发，崩溃计数可以清零了
+    if (g_host.engine_started_ms != 0 &&
+        ::GetTickCount64() - g_host.engine_started_ms > kStableRunMs) {
+        g_host.crash_restarts     = 0;
+        g_host.crash_window_start = 0;
+    }
+
+    // 分清"用户要它停"与"它自己炸了"：托盘点了停止、控制面用退出码 6 明确告知、
+    // 或者正常退 0 且已经跑够 3 秒（老引擎没有退出码 6，只能按这个兜底）。
+    // 其余非零退出码一律当崩溃——以前这里靠"跑够 3 秒就算人为停"一刀切，
+    // 结果是崩溃也走主动停止分支，窗口里剩一块连不上引擎的死页面。
     const bool intentional_stop =
-        g_host.stop_requested ||
-        (g_host.engine_started_ms != 0 &&
+        g_host.stop_requested || exit_code == kEngineUserStopExit ||
+        (exit_code == 0 && g_host.engine_started_ms != 0 &&
          ::GetTickCount64() - g_host.engine_started_ms > 3000);
     g_host.stop_requested = false;
 
@@ -1012,6 +1101,36 @@ void on_engine_exit(DWORD exit_code) {
         }
         quit_app();
         return;
+    }
+
+    // 崩溃：先按退避自动拉起。用户此刻多半正盯着页面，留一块连不上引擎的死窗口
+    // 比"多跑一次进程"糟糕得多（ADR-0051）。
+    if (!intentional_stop && exit_code != 0 && g_host.engine_owned && !g_host.quitting) {
+        const ULONGLONG now = ::GetTickCount64();
+        if (g_host.crash_window_start == 0 || now - g_host.crash_window_start > kCrashWindowMs) {
+            g_host.crash_window_start = now;
+            g_host.crash_restarts     = 0;
+        }
+        if (g_host.crash_restarts < kMaxCrashRestarts) {
+            const UINT delay = 1000u << g_host.crash_restarts; // 1s / 2s / 4s
+            ++g_host.crash_restarts;
+            wchar_t line[160];
+            std::swprintf(line, 160, L"引擎异常退出（退出码 %lu），%u 秒后自动重启（第 %d 次）",
+                          static_cast<unsigned long>(exit_code), delay / 1000u,
+                          g_host.crash_restarts);
+            trace_startup(line);
+            set_title(L"引擎异常退出，正在自动重启…");
+            ::SetTimer(g_host.hwnd, kCrashTimer, delay, nullptr);
+            return;
+        }
+        // 连续崩溃：停手并说清楚，比无限重启诚实——无限重启会把日志刷爆，
+        // 还会让用户误以为程序在正常工作
+        trace_startup(L"引擎连续崩溃，停止自动重启");
+        set_title(L"引擎反复崩溃");
+        if (g_host.tray_icon && !g_host.quitting) {
+            show_tray_balloon(tray_text().engine_crashed);
+            return;
+        }
     }
 
     if (intentional_stop || g_host.navigated_ok) {
@@ -1139,6 +1258,23 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             if (engine_present(g_host.port)) {
                 set_title(L"");
                 KillTimer(hwnd, kRestartTimer);
+            }
+        } else if (wparam == kCrashTimer) {
+            // 延迟到期：这时候才真的拉起，让连续的崩溃之间留出退避间隔
+            KillTimer(hwnd, kCrashTimer);
+            if (g_host.quitting || g_host.engine_alive) {
+                return 0;
+            }
+            if (spawn_engine(g_host.default_source)) {
+                // 页面还活着（只是断线）就交给它自己重连，别重新导航丢状态
+                if (g_host.navigated_ok) {
+                    set_title(L"重启引擎…");
+                    ::SetTimer(hwnd, kRestartTimer, 900, nullptr);
+                } else {
+                    navigate_once();
+                }
+            } else {
+                set_title(L"引擎启动失败");
             }
         } else if (wparam == kLoadingTimer) {
             if (g_host.webview_ready) {

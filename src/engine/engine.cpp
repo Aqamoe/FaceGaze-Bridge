@@ -325,6 +325,16 @@ void Engine::tick_once(std::uint64_t now_ns) {
 
     const std::uint64_t work_start = clock::now_ns();
 
+    // 暂停：仍然 poll 一次，只是把结果丢掉。模块型输入有自己的超时判定，长时间不被
+    // poll 会被当成宿主失联而自行停掉，恢复时就得重建整条链路；不发布也不扇出，
+    // 下游看到的就停在最后一份，等于"输出中断"，但界面和控制面完全不受影响。
+    if (paused_.load(std::memory_order_acquire)) {
+        FaceFrame discarded;
+        (void)merger_.poll(now_ns, discarded);
+        ++stats_.ticks;
+        return;
+    }
+
     // 先合并，再后处理，最后发布。
     // 顺序不能反：两个源频率不同时，"每个源各处理一遍"等于把滤波跑了两遍，
     // 参数会显得又慢又迟钝，而且很难看出是这里的锅。

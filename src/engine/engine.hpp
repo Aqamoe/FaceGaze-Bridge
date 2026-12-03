@@ -73,6 +73,11 @@ public:
     // 阻塞主循环，直到 should_stop 置位。定时精度由 clock 层保证。
     void run(const std::atomic<bool>& should_stop);
 
+    // 暂停/继续扇出（ADR-0051）。以前"停追踪"只能停进程，界面跟着一起死；
+    // 暂停保留控制面与输入源，只是不再往下游发，所以恢复是瞬时的、不会重连。
+    void set_paused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
+    bool paused() const noexcept { return paused_.load(std::memory_order_acquire); }
+
     // 单次 tick，供测试与嵌入式使用。
     void tick_once(std::uint64_t now_ns);
 
@@ -124,6 +129,8 @@ private:
     GazeState last_gaze_{};
     std::uint64_t sequence_ = 0;
     bool started_           = false;
+    // 控制面线程写、主循环读；暂停不碰源，避免模块因为长时间没被 poll 而自我判死
+    std::atomic<bool> paused_{false};
     EngineStats stats_{};
 };
 
