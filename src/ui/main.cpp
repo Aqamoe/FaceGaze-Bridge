@@ -99,6 +99,8 @@ struct Host {
     std::uint16_t port = 8787;
     bool navigated_ok       = false;
     bool navigating         = false; // 有导航在飞：重试不能打断它
+    // 导航失败会每 250 ms 重试一次：只记第一笔，否则日志被同一行刷满
+    bool nav_error_logged   = false;
     bool engine_owned       = false;
     // 自己拉起的引擎：页面要等 /healthz 应答再导航，免得先吃一个错误页
     bool expect_engine      = false;
@@ -676,13 +678,28 @@ void on_controller_ready(unsigned epoch, HRESULT result, ICoreWebView2Controller
                 g_host.navigating = false;
                 if (ok) {
                     g_host.navigated_ok = true;
+                    g_host.nav_error_logged = false;
                     set_title(L"");
                     KillTimer(g_host.hwnd, kRetryTimer);
                     trace_startup(L"页面已加载");
                 } else {
-                    // 引擎还没起来是最常见的原因：隔一会儿重试，而不是让用户看白屏
-                    set_title(L"等待引擎…");
-                    g_host.status = L"正在等待引擎";
+                    // 引擎还没起来是最常见的原因，但不总是：WebView2 侧起不来渲染进程
+                    // （提权运行、安全软件拦住子进程）时表现一样是"白屏 + 一直等待"。
+                    // 把错误码和引擎是否应答记下来，才分得清该修哪一头。
+                    COREWEBVIEW2_WEB_ERROR_STATUS code = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                    args->get_WebErrorStatus(&code);
+                    const bool engine_up = engine_present(g_host.port);
+                    if (!g_host.nav_error_logged) {
+                        g_host.nav_error_logged = true;
+                        wchar_t line[192];
+                        std::swprintf(line, 192,
+                                      L"页面加载失败（WebErrorStatus=%d，引擎%s）：重试中",
+                                      static_cast<int>(code), engine_up ? L"已应答" : L"未应答");
+                        trace_startup(line);
+                    }
+                    // 引擎明明在跑还写"等待引擎"会把人带偏，那条路本来是给引擎没起来用的
+                    set_title(engine_up ? L"页面加载失败，重试中…" : L"等待引擎…");
+                    g_host.status = engine_up ? L"正在重新加载页面" : L"正在等待引擎";
                     SetTimer(g_host.hwnd, kRetryTimer, kRetryIntervalMs, nullptr);
                 }
                 return S_OK;

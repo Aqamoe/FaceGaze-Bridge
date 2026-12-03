@@ -222,10 +222,20 @@ python tools/probe_module_actions.py
 # 别让探针写用户默认的 calibration.ini / outputs.ini
 # 已经有别的实例在跑时，必须给测试实例单独的 user-data，否则 CDP 端口不会监听；
 # 带 --debug-port 的实例不参与单实例检查，可以故意多开（ADR-0022 §4）
-"FaceGaze Bridge.exe" --user-data %TEMP%
-gb-wv --debug-port 9222
+"FaceGaze Bridge.exe" --port 8787 --debug-port 9222 --user-data %TEMP%\fgb-probe-udf
 python tools/probe_ui.py 9222 8787
+```
 
+**别从 agent/自动化会话里启动外壳**（2026-12-04 踩过）：那种进程是提权 + 受限作业里跑的，
+WebView2 的渲染进程起不来（任务管理器里只有 browser/gpu/utility/crashpad，**没有 renderer**），
+页面永远加载不出来，CDP 看到的目标 URL 为空、一 evaluate 就 `Target crashed`。
+这不是 `--debug-port` 的问题——不加任何参数、换成 `about:blank` 一样失败；用资源管理器
+（普通权限）启动同一个 exe 就一切正常。排查顺序：先看有没有 renderer 进程，再看
+`engine.log` 里新增的 `[shell] … 页面加载失败（WebErrorStatus=…，引擎已应答）`。
+需要在自动化里验界面时，用 Edge headless 打 `http://127.0.0.1:<panel>/index.html`
+（页面没有用 WebView2 专有 API），或者让用户双击一个带 `--debug-port` 的快捷方式。
+
+```powershell
 # 校准页离线渲染：不需要引擎和硬件。起 HTTP+WS mock 喂一份合成档案，用 Edge headless
 # 断言 88 行 / 9 组 / 176 个拇指 / 曲线浮层能开 / 自定义面板能展开 / 中文搜索命中 /
 # 合并卡选中后两侧区域一起高亮 / 镜像默认开启且真的改变渲染 / 复位取消选中
