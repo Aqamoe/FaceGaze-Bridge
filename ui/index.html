@@ -90,6 +90,16 @@
       <button class="btn ghost" id="ub-later" data-i18n="update.action.later">稍后</button>
     </div>
 
+    <!-- 引擎失联提示条：只在 WS 断开时出现。引擎退出后页面还能点，但命令都发不出去，
+         所以这里的按钮走 WebView2 消息桥（ADR-0051），不经过 HTTP。 -->
+    <div class="engine-bar" id="engine-bar" hidden>
+      <span class="chip err" data-i18n="engine.down.badge">引擎已断开</span>
+      <span class="grow" data-i18n="engine.down.text">追踪输出已中断。可以直接在这里重新启动引擎，不用关掉程序。</span>
+      <button class="btn primary" id="eb-restart" data-i18n="engine.down.restart">重新启动引擎</button>
+      <button class="btn ghost" id="eb-log" data-i18n="engine.down.log">打开日志</button>
+      <span class="muted" id="eb-hint" hidden data-i18n="engine.down.browser">浏览器里恢复不了引擎，请自行启动 FaceGaze Bridge.exe</span>
+    </div>
+
     <div class="content">
       <!-- 状态 -->
       <section class="page active" data-page="status">
@@ -924,8 +934,8 @@
                 <option value="error">error</option>
               </select>
             </b></div>
-            <button class="btn danger" id="s-quit" data-i18n="settings.engine.stop">停止引擎</button>
-            <p class="hint" data-i18n="settings.engine.stop.hint">停止后追踪输出立即中断；重新打开 FaceGaze Bridge 即可再次启动。</p>
+            <button class="btn" id="s-pause" data-i18n="settings.engine.pause">暂停追踪</button>
+            <p class="hint" data-i18n="settings.engine.pause.hint">暂停后输出立即中断，但引擎与界面保持在线，随时点「继续追踪」恢复。要彻底退出请用托盘菜单。</p>
           </article>
 
           <article class="card">

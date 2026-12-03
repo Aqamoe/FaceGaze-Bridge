@@ -16,6 +16,25 @@
 
 const $ = (id) => document.getElementById(id);
 
+// 外壳（FaceGaze Bridge.exe）的 WebView2 消息桥（ADR-0051）。
+//
+// 页面上的命令全都走 WebSocket，而 WebSocket 是引擎开的——引擎一退出这条路就断了，
+// 所以"重启引擎"按钮在断线时永远发不出去。这个桥不经过 HTTP，引擎死了它还在，
+// 是断线自救的唯一通道。纯浏览器打开页面时它是 undefined，功能自动降级为提示。
+const shell = (window.chrome && window.chrome.webview) ? window.chrome.webview : null;
+
+function shell_post(command) {
+  if (!shell) {
+    return false;
+  }
+  try {
+    shell.postMessage(command);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
 let toast_timer = null;
 function show_toast(text, kind) {
   const node = $("toast");
@@ -215,10 +234,13 @@ function set_lang(code) {
   }
   // 提示条的按钮文案是 JS 填的（随状态变），data-i18n 管不到，得重画一次
   render_update();
+  render_pause_button();
 }
 
 const state = {
   connected: false,
+  // 暂停状态只认服务端 status 里的 paused：页面自己记一份会在重连、多窗口时打架
+  paused: false,
   version: "",
   names: [],
   sent: [],
@@ -393,12 +415,66 @@ function send(payload) {
   return false;
 }
 
+// 重启引擎：引擎活着就走 WS（它能顺带把运行态收干净），断了就交给外壳去拉。
+// 以前这里只有 WS 一条路，于是"引擎已经死了"恰恰是重启命令最发不出去的时候。
+function request_restart_engine() {
+  if (send({ type: "restart_engine" })) {
+    return true;
+  }
+  return shell_post("restart_engine");
+}
+
 function set_link(up, text) {
   const led = $("link-state").querySelector(".led");
   led.className = "led" + (up === true ? " on" : up === false ? " off" : "");
   $("link-text").textContent = text;
   $("link-detail").textContent = ws_url();
   $("s-link").textContent = ws_url();
+  // 只有"确认连上"才收起失联条：连都没连上时（null）用户一样需要那个重启入口
+  set_engine_bar(up !== true);
+}
+
+// 断线提示条：引擎退出后页面还能操作，但所有命令都发不出去。与其让用户对着一堆
+// 点了没反应的按钮，不如把"引擎没了、可以从这儿拉起来"直接摆在顶上。
+function set_engine_bar(down) {
+  const bar = $("engine-bar");
+  if (!bar) {
+    return;
+  }
+  bar.hidden = !down;
+  const restart = $("eb-restart");
+  const log = $("eb-log");
+  // 浏览器里没有外壳可叫：与其给一个必然失败的按钮，不如直接说清该怎么办
+  if (restart) {
+    restart.hidden = !down || !shell;
+  }
+  if (log) {
+    log.hidden = !down || !shell;
+  }
+  const hint = $("eb-hint");
+  if (hint) {
+    hint.hidden = !down || !!shell;
+  }
+}
+
+// 暂停状态以服务端 status 推送为准：重连、多开窗口、托盘改了状态都能对齐
+function sync_paused(paused) {
+  if (state.paused === paused) {
+    return;
+  }
+  state.paused = paused;
+  render_pause_button();
+}
+
+function render_pause_button() {
+  const btn = $("s-pause");
+  if (!btn) {
+    return;
+  }
+  btn.textContent = state.paused ? t("settings.engine.resume") : t("settings.engine.pause");
+  // 暂停中给主色：用户过一会儿回来时最可能点的就是"继续追踪"
+  btn.className = "btn" + (state.paused ? " primary" : "");
+  btn.dataset.paused = state.paused ? "1" : "";
 }
 
 function handle(message) {
@@ -416,6 +492,7 @@ function handle(message) {
       ensure_param_desc_loaded();
       break;
     case "status":
+      sync_paused(!!message.paused);
       render_status(message);
       break;
     case "modules":
@@ -1894,8 +1971,8 @@ async function show_restart_prompt() {
     danger: false,
   });
   if (restart) {
-    // 断线时 send 会静默失败：弹窗点完没任何反应比"没生效"更让人迷惑
-    if (!send({ type: "restart_engine" })) {
+    // 断线时 WS 发不出去，回退到外壳消息桥；两条都不通才算真失败
+    if (!request_restart_engine()) {
       show_toast(t("modules.restart_prompt.offline"), "error");
     }
     return;
@@ -5721,7 +5798,9 @@ function wire() {
       message: t("modules.restart_confirm"),
       danger: false,
     })) {
-      send({ type: "restart_engine" });
+      if (!request_restart_engine()) {
+        show_toast(t("modules.restart_prompt.offline"), "error");
+      }
     }
   });
   $("import-select-all").addEventListener("change", () => {
@@ -5780,14 +5859,30 @@ function wire() {
     send({ type: "set_log_level", level: $("s-level").value });
   });
 
-  $("s-quit").addEventListener("click", async () => {
-    if (await ask_confirm({
-      title: t("settings.engine.stop"),
-      message: t("confirm.quit"),
-      danger: true,
-    })) {
-      send({ type: "quit" });
+  // 暂停/继续追踪（ADR-0051）：以前这里是「停止引擎」，点完引擎进程就没了，
+  // 页面跟着变成一块死界面——按钮把自己唯一的通道关掉了。暂停只断输出，
+  // 引擎和界面都在，恢复是瞬时的。
+  $("s-pause").addEventListener("click", () => {
+    const next = !state.paused;
+    if (!send({ type: "set_paused", paused: next })) {
+      show_toast(t("settings.engine.pause.offline"), "error");
+      return;
     }
+    // 状态以服务端 status 推送为准，这里只做乐观禁用，避免连点两下发两条相反命令
+    $("s-pause").disabled = true;
+    setTimeout(() => { $("s-pause").disabled = false; }, 600);
+  });
+
+  // 断线条上的两个按钮：都是走外壳，不需要引擎活着
+  $("eb-restart").addEventListener("click", () => {
+    if (!shell_post("restart_engine")) {
+      show_toast(t("engine.down.restart_failed"), "error");
+      return;
+    }
+    show_toast(t("engine.down.restarting"));
+  });
+  $("eb-log").addEventListener("click", () => {
+    shell_post("open_log");
   });
 
   // 语言选择器：选项来自 i18n.js 的 FGB_LANGS，选完立刻整页重画

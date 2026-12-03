@@ -186,6 +186,26 @@ body {
 }
 .update-bar .progress { max-width: 180px; }
 
+/* 引擎失联提示条：沿用更新条的骨架，换成错误色——它出现时所有命令都发不出去 */
+.engine-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 10px 30px;
+  border-bottom: 1px solid var(--line);
+  background: rgb(251 113 133 / .10);
+}
+.engine-bar .grow {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.engine-bar .btn { margin-top: 0; flex-shrink: 0; }
+
 .pill {
   display: inline-flex;
   align-items: center;

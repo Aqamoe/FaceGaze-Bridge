@@ -256,6 +256,12 @@ python tools/probe_calibration_profiles.py
 # 崩溃捕获：故意空指针子进程，检查 dmp/说明文件
 python tools/probe_crash.py
 
+# 引擎退出后的界面自救（ADR-0051）：自己起外壳 → 杀引擎 → 看外壳自动拉起 →
+# 连杀四次到上限 → 页面提示条的「重新启动引擎」→ 暂停/继续追踪
+python tools/probe_engine_recovery.py
+# 本机 WebView2 渲染进程会偶发崩溃，用浏览器模式只验页面（headless Edge + CDP）
+python tools/probe_engine_recovery.py --browser
+
 # 长跑：默认 10 分钟，--duration 28800 为 8 小时
 python tools/soak.py --duration 600
 
