@@ -176,7 +176,7 @@ function apply_l10n() {
   if (state.output_profiles) {
     render_output_profiles();
   }
-  // 存档下拉的选项文案（当前档案/新建/删除）是动态生成的，切语言要重建一次
+  // 存档下拉的选项文案（默认存档/新建/删除）是动态生成的，切语言要重建一次
   render_cal_archive();
   // 开关状态上挂着翻译文案（默认开启/已关闭），切语言时即使没连引擎也要刷新
   sync_output_form();
@@ -279,7 +279,7 @@ const state = {
   output_profiles: { profiles: [], active: "", dir: "" },
   profile_pending: null, // {action, name}：ack 回来时用本地化文案提示
   calibration_profiles: { profiles: [], paths: [], dir: "", available: false },
-  cal_selected: "",          // 当前编辑的存档名；空串 = 当前档案（calibration.ini）
+  cal_selected: "",          // 当前编辑的存档名；空串 = 默认存档（calibration.ini）
   cal_selected_prev: "",     // 切换/应用失败时退回上一个选择
   cal_profile_pending: null, // {action, name}：存档操作 ack 回来时提示
   update_info: null,
@@ -4254,7 +4254,7 @@ function sync_slider(id, value, digits) {
 }
 
 // 校准存档：下拉就是"现在在编辑哪一份档案"。
-//  - 「当前档案」= calibration.ini（启动档案），保存写它；
+//  - 「默认存档」= calibration.ini（启动档案），保存写它；
 //  - 命名存档 = 选中即应用（同时写成启动档案），保存写回那份文件；
 //  - 下拉底部的动作项负责新建（默认参数 / 复制当前）与删除。
 // 服务端不推 active：88 条滑杆每改一次都会让"当前等于哪份存档"失效；
@@ -4418,7 +4418,7 @@ function save_calibration_page() {
   }
   const name = state.cal_selected || "";
   state.cal_profile_pending = { action: "save", name };
-  // 选中命名存档时让保存写回那份文件；「当前档案」仍是原来的 save_calibration
+  // 选中命名存档时让保存写回那份文件；「默认存档」仍是原来的 save_calibration
   send(name ? { type: "save_calibration", profile: name } : { type: "save_calibration" });
 }
 

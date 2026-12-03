@@ -424,7 +424,7 @@ def main():
         print("ARCHIVE:", archive)
         if archive["cards"] != 0 or not archive["inToolbar"]:
             failures.append("存档仍不是工具条里的下拉（或还留着独立卡片）")
-        for text in ("当前档案", "夜间 直播", "默认"):
+        for text in ("默认存档", "夜间 直播", "默认"):
             if text not in archive["options"]:
                 failures.append(f"存档下拉缺项：{archive['options']}")
         if sum("新建" in text for text in archive["options"]) != 2:
