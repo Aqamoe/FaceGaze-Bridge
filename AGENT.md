@@ -218,13 +218,16 @@ python tools/probe_module_actions.py
 
 # 界面：通过 WebView2 远程调试端口跑 JS，验证页面真的渲染了数据
 # 包含 3D 模型加载、morph、区域高亮、原生模块库标签页、SteamVR 卡片（只读检测，不切换真实自启动）
-# 校准页/输出设置页会真的保存：引擎启动时加 --calibration 与 --outputs-config 指到临时文件，
-# 别让探针写用户默认的 calibration.ini / outputs.ini
-# 已经有别的实例在跑时，必须给测试实例单独的 user-data，否则 CDP 端口不会监听；
-# 带 --debug-port 的实例不参与单实例检查，可以故意多开（ADR-0022 §4）
-"FaceGaze Bridge.exe" --port 8787 --debug-port 9222 --user-data %TEMP%\fgb-probe-udf
+# 一键起一个"可调试"的面板：双击 tools\ui_debug.cmd（也可命令行传端口/路径）。
+# 它自己带 --debug-port 9222、独立 user-data、%TEMP% 下的临时校准/输出配置，
+# 引擎已在跑就 attach（会提示用的是真实配置），调试端口被占就直接拒绝，不会开错窗口。
+# 校准页/输出设置页会真的保存：自己拉起的引擎已经指到 %TEMP%，attach 的那份是用户的。
+tools\ui_debug.cmd [cdp端口] [面板端口] [界面程序路径]
 python tools/probe_ui.py 9222 8787
 ```
+
+带 `--debug-port` 的实例不参与单实例检查，可以故意多开（ADR-0022 §4）；
+但 CDP 端口一个只够一个页面，第二个请换端口（脚本会拦）。
 
 **别从 agent/自动化会话里启动外壳**（2026-12-04 踩过）：那种进程是提权 + 受限作业里跑的，
 WebView2 的渲染进程起不来（任务管理器里只有 browser/gpu/utility/crashpad，**没有 renderer**），
@@ -233,7 +236,7 @@ WebView2 的渲染进程起不来（任务管理器里只有 browser/gpu/utility
 （普通权限）启动同一个 exe 就一切正常。排查顺序：先看有没有 renderer 进程，再看
 `engine.log` 里新增的 `[shell] … 页面加载失败（WebErrorStatus=…，引擎已应答）`。
 需要在自动化里验界面时，用 Edge headless 打 `http://127.0.0.1:<panel>/index.html`
-（页面没有用 WebView2 专有 API），或者让用户双击一个带 `--debug-port` 的快捷方式。
+（页面没有用 WebView2 专有 API），或者双击 `tools\ui_debug.cmd` 自己起一个再连。
 
 ```powershell
 # 校准页离线渲染：不需要引擎和硬件。起 HTTP+WS mock 喂一份合成档案，用 Edge headless
