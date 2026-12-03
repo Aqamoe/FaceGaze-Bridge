@@ -88,7 +88,7 @@
 | 版本比较 | 已安装/有新版本用**语义版本比较**，不要字符串相等；包内版本可能比库条目新 |
 | 边界 | 最小窗口 1100×700 DIP 下布局可用；窄窗口侧栏只留图标；窗口尺寸按 DIP 缩放 |
 | 验证 | 界面改动必须用 `tools/probe_ui.py`（CDP）验证真实数据与交互，不能只靠截图或"看起来对" |
-| 关窗语义 | 关闭窗口 = 收进托盘，追踪继续；托盘「退出」才停引擎（[ADR-0022](docs/adr/0022-tray-shell-and-close-semantics.md)）。页面/文档不要再写"关窗即停" |
+| 关窗语义 | 关闭窗口 = 收进托盘，追踪继续；托盘「退出」才停引擎（[ADR-0022](docs/adr/0022-tray-shell-and-close-semantics.md)）。页面/文档不要再写"关窗即停"。**关窗会整套释放 WebView2**（再打开要冷启动一次，[ADR-0052](docs/adr/0052-release-webview-when-hidden.md)），最小化只停合成 |
 
 
 ## 3. 构建 / 测试 / 发布
@@ -261,6 +261,10 @@ python tools/probe_crash.py
 python tools/probe_engine_recovery.py
 # 本机 WebView2 渲染进程会偶发崩溃，用浏览器模式只验页面（headless Edge + CDP）
 python tools/probe_engine_recovery.py --browser
+
+# 关窗/最小化后的 WebView2 生命周期（ADR-0052）：关窗后 msedgewebview2 必须归零，
+# 引擎继续跑，托盘唤醒要能重建；最小化只停合成、不拆进程
+python tools/probe_shell_idle.py
 
 # 长跑：默认 10 分钟，--duration 28800 为 8 小时
 python tools/soak.py --duration 600

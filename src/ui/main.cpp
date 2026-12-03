@@ -121,6 +121,9 @@ struct Host {
     bool tray_icon         = false;
     bool quitting          = false; // 只有它为 true 时关窗才真的退出
     bool webview_requested = false; // 托盘启动时按需创建 WebView2，不先养两个浏览器进程
+    // 界面收起来时整套释放 WebView2（ADR-0052）。还在飞的 Create* 回调回来时凭这个号
+    // 判断自己属于上一轮，否则会把控制器挂到已经藏起来的窗口上，白养一个渲染进程。
+    unsigned webview_epoch = 0;
     bool close_hint_shown  = false;
     bool engine_alive      = false; // 托盘菜单据此显示"启动引擎"还是"停止引擎"
     bool tray_vmc_fallback = false;
@@ -330,21 +333,46 @@ void update_tray_state() {
     g_host.tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
 }
 
+// 界面收起来就整套放掉 WebView2（ADR-0052）。只 SW_HIDE 的话窗口看不见，页面还在跑
+// rAF 与 WebSocket，GPU 进程一直有 1–2% 占用、渲染进程常驻几十 MB（用户实测关窗后
+// 45 MB / 1.9% GPU）。控制器是渲染进程的根，环境是浏览器与 GPU 进程的根，两个都放掉
+// 才能让 msedgewebview2.exe 归零；代价是下次「显示窗口」重新冷启动一次（加载画面兜住）。
+void release_webview() {
+    // 先换号再动手：正在创建的回调看到旧号会自己作废并关掉控制器
+    ++g_host.webview_epoch;
+    if (g_host.hwnd != nullptr) {
+        KillTimer(g_host.hwnd, kLoadingTimer);
+        KillTimer(g_host.hwnd, kRetryTimer);
+    }
+    if (g_host.controller) {
+        g_host.controller->Close();
+        g_host.controller.Reset();
+    }
+    g_host.webview.Reset();
+    g_host.environment.Reset();
+    g_host.webview_ready      = false;
+    g_host.controller_started = false;
+    g_host.webview_requested  = false;
+    g_host.navigated_ok       = false;
+    g_host.navigating         = false;
+}
+
 void show_main_window() {
     if (g_host.hwnd == nullptr) {
         return;
     }
-    // WebView2 按需创建：托盘常驻时不该为了一个没打开的窗口先起两个浏览器进程
+    // WebView2 按需创建：托盘常驻时不该为了一个没打开的窗口先起两个浏览器进程。
+    // 关窗时已经整套释放过，这里等同于重新冷启动一次，加载画面负责这段空窗期。
     if (!g_host.webview_requested) {
         g_host.webview_requested = true;
+        g_host.status            = L"正在加载界面";
+        g_host.loading_tick      = 0;
+        ::SetTimer(g_host.hwnd, kLoadingTimer, kLoadingTickMs, nullptr);
+        ::InvalidateRect(g_host.hwnd, nullptr, FALSE);
         if (g_host.environment) {
             attach_webview();
         } else {
             create_environment();
-        }
-        if (!g_host.webview_ready) {
-            g_host.status = L"正在加载界面";
-            SetTimer(g_host.hwnd, kLoadingTimer, kLoadingTickMs, nullptr);
         }
     }
     ::ShowWindow(g_host.hwnd, SW_SHOWNORMAL);
@@ -357,6 +385,9 @@ void hide_main_window() {
         return;
     }
     ::ShowWindow(g_host.hwnd, SW_HIDE);
+    // 藏起来的同时把浏览器进程收掉：否则任务管理器里看到的是"关掉的程序还在吃内存和
+    // GPU"，而托盘常驻的理由只有"追踪不能停"，不包括"界面继续空转"
+    release_webview();
     if (!g_host.close_hint_shown) {
         // 第一次收进托盘必须说一句：否则用户以为"关掉就停了追踪"
         g_host.close_hint_shown = true;
@@ -575,7 +606,15 @@ std::wstring page_message_text(ICoreWebView2WebMessageReceivedEventArgs* args) {
     return text;
 }
 
-void on_controller_ready(HRESULT result, ICoreWebView2Controller* controller) {
+void on_controller_ready(unsigned epoch, HRESULT result, ICoreWebView2Controller* controller) {
+    if (epoch != g_host.webview_epoch) {
+        // 上一轮的创建：窗口已经收进托盘（release_webview 换了号）。留着它就是一个
+        // 用户看不见、却在后台跑页面的浏览器进程
+        if (controller != nullptr) {
+            controller->Close();
+        }
+        return;
+    }
     if (FAILED(result) || controller == nullptr) {
         wchar_t message[256];
         std::swprintf(message, 256,
@@ -618,15 +657,20 @@ void on_controller_ready(HRESULT result, ICoreWebView2Controller* controller) {
 
     g_host.webview->add_WebMessageReceived(
         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-            [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                on_page_message(page_message_text(args));
+            [epoch](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                if (epoch == g_host.webview_epoch) {
+                    on_page_message(page_message_text(args));
+                }
                 return S_OK;
             })
             .Get(),
         nullptr);
 
     g_host.webview->add_NavigationCompleted(        Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+            [epoch](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                if (epoch != g_host.webview_epoch) {
+                    return S_OK; // 已经换过一轮：这次导航的结果属于被关掉的页面
+                }
                 BOOL ok = FALSE;
                 args->get_IsSuccess(&ok);
                 g_host.navigating = false;
@@ -654,11 +698,12 @@ void attach_webview() {
         return;
     }
     g_host.controller_started = true;
+    const unsigned epoch      = g_host.webview_epoch;
     g_host.environment->CreateCoreWebView2Controller(
         g_host.hwnd,
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [](HRESULT controller_result, ICoreWebView2Controller* controller) -> HRESULT {
-                on_controller_ready(controller_result, controller);
+            [epoch](HRESULT controller_result, ICoreWebView2Controller* controller) -> HRESULT {
+                on_controller_ready(epoch, controller_result, controller);
                 return S_OK;
             })
             .Get());
@@ -677,7 +722,11 @@ HRESULT create_environment() {
         nullptr, g_host.user_data_dir.c_str(),
         environment_options ? environment_options.Get() : nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+            [epoch = g_host.webview_epoch](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+                if (epoch != g_host.webview_epoch) {
+                    // 环境是浏览器进程的根：这一份属于被关掉的那一轮，放掉就退出
+                    return S_OK;
+                }
                 if (FAILED(result) || env == nullptr) {
                     wchar_t message[256];
                     std::swprintf(message, 256,
@@ -1246,6 +1295,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             RECT bounds{};
             GetClientRect(hwnd, &bounds);
             g_host.controller->put_Bounds(bounds);
+            // 最小化时窗口不可见：让 WebView2 停止合成，GPU 占用跟着归零。
+            // 这里不拆控制器——最小化/还原是高频动作，页面状态（当前页、滚动位置）留着，
+            // 真的"关掉界面"走 WM_CLOSE → release_webview（ADR-0052）。
+            g_host.controller->put_IsVisible(wparam != SIZE_MINIMIZED);
         }
         return 0;
 
@@ -1320,12 +1373,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             return 0;
         }
         // WebView2 要求先关控制器再销毁窗口，否则会在退出时留下
-        // "msedgewebview2.exe 仍在运行"的尾巴
-        if (g_host.controller) {
-            g_host.controller->Close();
-            g_host.controller.Reset();
-        }
-        g_host.webview.Reset();
+        // "msedgewebview2.exe 仍在运行"的尾巴。release_webview 连环境一起放掉，
+        // 浏览器进程才有机会在进程退出前就开始收尾（安装器要等它，ADR-0036 §8）。
+        release_webview();
         DestroyWindow(hwnd);
         return 0;
 
@@ -1635,11 +1685,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         DispatchMessageW(&message);
     }
 
-    if (g_host.controller) {
-        g_host.controller->Close();
-        g_host.controller.Reset();
-    }
-    g_host.webview.Reset();
+    release_webview();
     remove_tray_icon();
 
     // Job 句柄一关，自己拉起的引擎（及其模块子进程）随之结束
