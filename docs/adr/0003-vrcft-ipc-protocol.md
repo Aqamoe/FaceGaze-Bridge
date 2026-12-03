@@ -16,7 +16,11 @@
 | MTU 常量 | 代码里写死 1500（`UdpFullDuplex.ETHERNET_FRAME_SIZE`） |
 | 超时 | 10 秒（`TIMEOUT_MILLISECONDS`） |
 
-**实测包长 432 字节，不触发分片。** 但 `SplitPacketChunk`（type=2）机制存在，超过 MTU 时会分片，实现时仍需处理。
+**ReplyUpdate 实测 432 字节，不触发分片；但 ReplyInit 会。** 模块初始化回复里内嵌了图标，
+VRCFTPicoModule 的 ReplyInit 是 8457 字节，超过 MTU 后被切成分片（type=2）。
+**VRCFT 5.4.5 的 ModuleProcess 不分片、直接发 8457 字节的单包；6.0.0 起改为分片。**
+宿主不实现重组就会表现为"握手/GetSupported 正常，但 Init 回复永远等不到"——
+模块侧一切正常（日志里已经打到 `使用端口：29765`），只是回复被拆成了我们不认识的包。
 
 ## 2. 包头（所有包）
 
@@ -256,9 +260,24 @@ _udpClient = new UdpClient(_port);              // 重新绑定同一端口
 若后续发现重试无效，再考虑在 FGB 侧实现**原生 PICO 接收**（直接解析 912 字节的原始包），绕过这个模块。
 那需要额外逆向 PICO 的包格式，属于 M5 之后的事。
 
+### SplitPacketChunk (2)
+
+分片头 16 字节，后面才是原包的一段字节：
+
+```
++8  : index    uint32   分片序号（从 0 开始）；最高位为 1 表示这是最后一片
++12 : chunkId  uint32   同一次分片的标识，用来区分相邻的两个大包
++16 : data     ...      原包的字节片段
+```
+
+实测（VRCFT 6.0.0 + VRCFTPicoModule 0.1.11）：每片数据 1356 字节，8457 字节的 ReplyInit
+被切成 6 个 1356 字节片 + 1 个 321 字节末片。重组后得到的是完整原包，再按普通包解析即可。
+
+乱序或丢片时本轮直接作废即可——ReplyInit 每次会话都会重发。
+
 ## 8. 待补
 
-- [ ] `SplitPacketChunk`（type=2）的分片格式 —— 目前包长 432 < MTU 未触发，需要构造大包场景
+- [x] `SplitPacketChunk`（type=2）的分片格式 —— 见上文，宿主已实现重组
 - [ ] `EventUpdateStatus`（type=204）的载荷格式
 - [ ] 连接 PICO 硬件时的真实数值范围（Gaze / Openness 的实际分布）
 - [ ] 连续运行时的丢包率与时间戳行为

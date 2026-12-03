@@ -98,6 +98,37 @@ FGB_TEST(vrcft_handshake_parse) {
     FGB_CHECK(!tampered.challenge_ok);
 }
 
+FGB_TEST(vrcft_split_chunk_parse) {
+    // magic(4) type=2(4) index(4) chunkId(4) data
+    std::array<std::byte, kSplitHeaderSize + 8> buf{};
+    std::memcpy(buf.data(), kMagic.data(), 4);
+    put_i32(buf.data() + 4, 2);
+    put_i32(buf.data() + 8, 0);
+    put_i32(buf.data() + 12, 0x0A0FAF76);
+    std::memcpy(buf.data() + kSplitHeaderSize, "PAYLOAD!", 8);
+
+    SplitChunk chunk{};
+    FGB_CHECK(parse_split_chunk(std::span<const std::byte>{buf.data(), buf.size()}, chunk));
+    FGB_CHECK(chunk.index == 0);
+    FGB_CHECK(!chunk.last);
+    FGB_CHECK(chunk.chunk_id == 0x0A0FAF76u);
+    FGB_CHECK(chunk.data.size() == 8);
+    FGB_CHECK(std::memcmp(chunk.data.data(), "PAYLOAD!", 8) == 0);
+
+    // 末片：index 最高位为 1，剥掉标志位后才是真实序号
+    put_i32(buf.data() + 8, static_cast<std::int32_t>(0x80000006u));
+    SplitChunk tail{};
+    FGB_CHECK(parse_split_chunk(std::span<const std::byte>{buf.data(), buf.size()}, tail));
+    FGB_CHECK(tail.last);
+    FGB_CHECK(tail.index == 6);
+
+    // 头不全 / 类型不对都必须拒绝
+    SplitChunk bad{};
+    FGB_CHECK(!parse_split_chunk(std::span<const std::byte>{buf.data(), kSplitHeaderSize - 1}, bad));
+    put_i32(buf.data() + 4, 301);
+    FGB_CHECK(!parse_split_chunk(std::span<const std::byte>{buf.data(), buf.size()}, bad));
+}
+
 FGB_TEST(vrcft_invalid_float_is_not_nan) {
     // INVALID_FLOAT 是 0x4F800000（4294967296.0f），不是 NaN
     const float invalid = 4294967295.0f;

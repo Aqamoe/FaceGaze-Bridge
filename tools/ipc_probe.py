@@ -62,6 +62,51 @@ def parse(data: bytes):
     return struct.unpack("<I", data[4:8])[0], data[8:]
 
 
+SPLIT_HEADER = 16
+SPLIT_LAST = 0x80000000
+
+
+class SplitAssembler:
+    """把 type=2 的分片拼回原包。
+
+    分片头: magic(4) type(4) index(4) chunkId(4)，index 最高位为 1 表示末片。
+    """
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._cid = None
+        self._next = 0
+
+    def feed(self, data: bytes):
+        if len(data) < SPLIT_HEADER:
+            return None
+        raw = struct.unpack("<I", data[8:12])[0]
+        index = raw & ~SPLIT_LAST
+        last = bool(raw & SPLIT_LAST)
+        cid = struct.unpack("<I", data[12:16])[0]
+
+        if cid != self._cid or index == 0:
+            self._cid = cid
+            self._buf.clear()
+            self._next = 0
+        if index != self._next:
+            self._buf.clear()
+            self._cid = None
+            self._next = 0
+            return None
+
+        self._buf += data[SPLIT_HEADER:]
+        self._next += 1
+        if not last:
+            return None
+
+        out = bytes(self._buf)
+        self._buf.clear()
+        self._cid = None
+        self._next = 0
+        return out
+
+
 def force_utf8_io() -> None:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -110,6 +155,7 @@ def main() -> int:
     peer = None
     handshake_ok = False
     supported = None
+    splitter = SplitAssembler()
     got_reply_update = 0
     init_sent_at = None
     teardown_sent = False
@@ -138,6 +184,22 @@ def main() -> int:
             if ptype is None:
                 print(f"[WARN] 非 VRCFT 包，{len(data)} 字节: {data[:16].hex(' ')}")
                 continue
+
+            # VRCFT 6.0 起，超过 MTU 的包（例如带内嵌图标的 ReplyInit）会被切成
+            # type=2 的分片。这里先攒片，凑齐后把整包交给后面的解析。
+            if ptype == 2:
+                chunk_index = struct.unpack("<I", data[8:12])[0]
+                assembled = splitter.feed(data)
+                print(f"[RECV] SplitPacketChunk       {len(data):4d} 字节  "
+                      f"index={chunk_index & 0x7FFFFFFF}"
+                      f"{' (末片)' if chunk_index & 0x80000000 else ''}")
+                if assembled is None:
+                    continue
+                data = assembled
+                ptype, body = parse(data)
+                if ptype is None:
+                    print(f"[WARN] 重组后的包无法解析，{len(data)} 字节")
+                    continue
 
             name = PACKET_TYPES.get(ptype, f"Unknown({ptype})")
             peer = addr

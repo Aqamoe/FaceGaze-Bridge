@@ -79,6 +79,12 @@ private:
     void log_event(std::span<const std::byte> packet) noexcept;
     void publish() noexcept;
 
+    // 把一个刚收进 rx_ 的 UDP 数据报整理成"完整包"：遇到分片就按 chunkId 累积，
+    // 凑齐后把结果搬回 rx_ 并返回总长度；还差片返回 0（调用方丢弃本包）。
+    // 不分片的数据报原样返回其长度。
+    std::size_t resolve_packet(std::size_t len) noexcept;
+    void reset_split() noexcept;
+
     VrcftSourceConfig config_;
     SandboxServer server_;
     ModuleHost host_;
@@ -87,6 +93,14 @@ private:
 
     std::array<std::byte, kMaxPacketSize> rx_{};
     std::size_t last_len_ = 0;
+
+    // 分片重组状态（只在 run_loop 线程里用）
+    std::array<std::byte, kMaxPacketSize> split_buf_{};
+    std::size_t split_len_      = 0;
+    std::uint32_t split_next_   = 0;
+    std::uint32_t split_id_     = 0;
+    bool split_active_          = false;
+    std::uint64_t split_dropped_ = 0; // 丢片/乱序次数，出问题时有据可查
 
     std::thread thread_;
     std::atomic<bool> running_{false};

@@ -4,6 +4,7 @@
 #include "base/log.hpp"
 
 #include <chrono>
+#include <cstring>
 
 namespace fgb::vrcft {
 namespace {
@@ -119,6 +120,64 @@ void VrcftSource::run_loop() noexcept {
     running_.store(false, std::memory_order_release);
 }
 
+void VrcftSource::reset_split() noexcept {
+    split_len_    = 0;
+    split_next_   = 0;
+    split_id_     = 0;
+    split_active_ = false;
+}
+
+std::size_t VrcftSource::resolve_packet(std::size_t len) noexcept {
+    if (len < kHeaderSize) {
+        return 0;
+    }
+    PacketHeader header{};
+    if (!parse_header(std::span<const std::byte>{rx_.data(), len}, header)) {
+        return 0;
+    }
+    if (header.type != PacketType::SplitPacketChunk) {
+        return len; // 常见情况：没分片，原样交给上层
+    }
+
+    SplitChunk chunk{};
+    if (!parse_split_chunk(std::span<const std::byte>{rx_.data(), len}, chunk)) {
+        reset_split();
+        return 0;
+    }
+
+    // 新一轮分片的判定：id 变了，或者又从第 0 片开始（上一轮丢片了）
+    if (!split_active_ || chunk.chunk_id != split_id_ || chunk.index == 0) {
+        split_active_ = true;
+        split_id_     = chunk.chunk_id;
+        split_len_    = 0;
+        split_next_   = 0;
+    }
+    if (chunk.index != split_next_ || split_len_ + chunk.data.size() > split_buf_.size()) {
+        // 乱序或超长：这一轮作废。ReplyInit 每次会话都会重发，不必抢救。
+        ++split_dropped_;
+        reset_split();
+        return 0;
+    }
+
+    std::memcpy(split_buf_.data() + split_len_, chunk.data.data(), chunk.data.size());
+    split_len_ += chunk.data.size();
+    ++split_next_;
+
+    if (!chunk.last) {
+        return 0; // 还没收齐，本包先不回给上层
+    }
+
+    if (split_len_ > rx_.size()) {
+        ++split_dropped_;
+        reset_split();
+        return 0;
+    }
+    std::memcpy(rx_.data(), split_buf_.data(), split_len_);
+    const std::size_t total = split_len_;
+    reset_split();
+    return total;
+}
+
 bool VrcftSource::wait_packet(PacketType expected, int timeout_ms) noexcept {
     const clock::Ns deadline = clock::now_ns() + ms_to_ns(timeout_ms);
     while (running_.load(std::memory_order_acquire) && clock::now_ns() < deadline) {
@@ -132,7 +191,11 @@ bool VrcftSource::wait_packet(PacketType expected, int timeout_ms) noexcept {
         if (!server_.peer().valid()) {
             server_.remember_peer(from);
         }
-        last_len_ = static_cast<std::size_t>(n);
+        const std::size_t resolved = resolve_packet(static_cast<std::size_t>(n));
+        if (resolved == 0) {
+            continue; // 分片还没收齐
+        }
+        last_len_ = resolved;
 
         PacketHeader header{};
         if (!parse_header(std::span<const std::byte>{rx_.data(), last_len_}, header)) {
@@ -198,7 +261,11 @@ void VrcftSource::drain_incoming() noexcept {
         if (!server_.peer().valid()) {
             server_.remember_peer(from);
         }
-        last_len_ = static_cast<std::size_t>(n);
+        const std::size_t resolved = resolve_packet(static_cast<std::size_t>(n));
+        if (resolved == 0) {
+            continue;
+        }
+        last_len_ = resolved;
         dispatch(std::span<const std::byte>{rx_.data(), last_len_});
     }
 }
@@ -267,6 +334,7 @@ bool VrcftSource::run_session() noexcept {
         return false;
     }
     server_.clear_peer();
+    reset_split(); // 新会话从零开始攒片，别把上一轮的残片带进来
 
     std::byte out[64];
 

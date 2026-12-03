@@ -144,6 +144,23 @@ bool parse_handshake(std::span<const std::byte> packet, HandshakeInfo& out) noex
     return out.challenge_ok;
 }
 
+bool parse_split_chunk(std::span<const std::byte> packet, SplitChunk& out) noexcept {
+    // magic(4) type(4) index(4) chunkId(4) data
+    if (packet.size() < kSplitHeaderSize) {
+        return false;
+    }
+    PacketHeader header{};
+    if (!parse_header(packet, header) || header.type != PacketType::SplitPacketChunk) {
+        return false;
+    }
+    const std::uint32_t raw_index = read_u32(packet.data() + 8);
+    out.last                      = (raw_index & kSplitLastFlag) != 0;
+    out.index                     = raw_index & ~kSplitLastFlag;
+    out.chunk_id                  = read_u32(packet.data() + 12);
+    out.data                      = packet.subspan(kSplitHeaderSize);
+    return true;
+}
+
 bool parse_reply_supported(std::span<const std::byte> packet, ReplySupported& out) noexcept {
     if (packet.size() < kHeaderSize + 1) {
         return false;
