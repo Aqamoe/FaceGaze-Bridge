@@ -87,6 +87,15 @@ if (-not $SkipTests) {
 if ($LASTEXITCODE -ne 0) { throw "cmake --install 失败" }
 
 $runtimeDest = Join-Path $DistDir "runtime/vrcft"
+# 已有上一版打出来的运行时压缩包时默认复用它：从本机安装的 VRCFT 抽取会把
+# 系统的当前版本带进发布包，而系统升级过一次就出过事（VRCFT 6.0 把大包改成
+# 分片发，所有模块的初始化都变成"等待回复超时"）。要换运行时版本时显式给
+# -RuntimeZip 或 -RuntimeSource。
+$pinnedZip = Join-Path $OutputDir "vrcft-runtime.zip"
+if (-not $RuntimeZip -and -not $RuntimeSource -and -not $SkipRuntime -and (Test-Path $pinnedZip)) {
+    $RuntimeZip = $pinnedZip
+    Write-Host "运行时：复用已有压缩包 $pinnedZip（不跟随本机 VRCFT 版本）"
+}
 if ($RuntimeZip) {
     New-Item -ItemType Directory -Force -Path $runtimeDest | Out-Null
     Expand-Archive -Path $RuntimeZip -DestinationPath $runtimeDest -Force

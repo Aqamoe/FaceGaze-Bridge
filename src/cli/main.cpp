@@ -1058,6 +1058,19 @@ int cmd_run(int argc, char** argv) {
                              "  或用 --module-exe 指定 ModuleProcess.exe 的路径。\n");
                 return false;
             }
+            // 用的是哪份运行时必须写进日志：系统装的 VRCFT 一升级，模块就可能和
+            // 宿主对不上（2026-11 的 6.0 把大包改成分片发，症状就是"初始化超时"）。
+            if (const auto runtime = fgb::vrcft::find_vrcft_runtime(); runtime.has_value()) {
+                if (runtime->origin == "bundled") {
+                    FGB_INFO("vrcft", "模块宿主运行时：%s（软件自带）",
+                             runtime->exe.string().c_str());
+                } else {
+                    FGB_WARN("vrcft",
+                             "模块宿主运行时：%s（来源 %s，非软件自带；系统 VRCFT 升级后"
+                             "可能与模块失配）",
+                             runtime->exe.string().c_str(), runtime->origin.c_str());
+                }
+            }
         }
 
         fgb::vrcft::VrcftSourceConfig cfg;
