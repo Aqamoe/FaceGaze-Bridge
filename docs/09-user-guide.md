@@ -405,6 +405,8 @@ tracking key 驱动 blendshape，**不再需要 `FT/v2/*` 参数**。这类头�
 - 「重新加载」从当前选中的那份重新读取；想把所有形状恢复成透传，用「新建：默认参数…」
   （它会同时写档并立即生效）——页面上不再单独放「恢复默认」按钮；
 - 「删除当前存档…」只删存档文件，当前生效的校准不受影响；
+- 选中的是哪一份会记在 `settings.ini` 的 `[calibration] archive` 里，下次打开软件
+  下拉直接停在那一项上（存档文件被删掉时退回「默认存档」）；
 - 存档在 `%LOCALAPPDATA%\FaceGazeBridge\calibration-profiles\*.ini`，格式与
   `calibration.ini` 相同（多一行 `[profile] name=`），可直接备份/复制；
 - 同名存档不会被「新建」覆盖（会报"已存在"）；要改内容就选中它再保存，

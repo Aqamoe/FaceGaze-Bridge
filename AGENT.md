@@ -418,7 +418,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | →UI | `params`（数值数组，顺序同 `catalog`） | 10 Hz |
 | →UI | `gaze`（方向/俯仰偏航/聚散/置信度/fixation/saccade/head_pose） | 30 Hz |
 | →UI | `calibration`（88 个形状的 lo/hi/active + 视线 + 路径 + 未保存标记） | 连接时 / 任何校准改动后 |
-| →UI | `calibration_profiles`（命名校准存档名 + 文件路径 + 目录） | 连接时 / 存/删存档后 |
+| →UI | `calibration_profiles`（命名校准存档名 + 文件路径 + 目录 + `selected`＝上次选中的存档） | 连接时 / 存/删存档后 / 切换选中后 |
 | →UI | `preview`（校准前 `raw[88]` + 校准后 `out[88]` + 视线 + seq） | 30 Hz，**只在校准页订阅时** |
 | →UI | `steamvr`（状态/原因/路径/registered/autolaunch/busy） | 连接时快照；每次检测/开关/移除完成后 |
 | →UI | `outputs_profiles`（预设名列表/active/dir） | 连接时 / 任何预设或保存值变更后 |

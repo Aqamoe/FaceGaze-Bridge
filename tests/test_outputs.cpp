@@ -332,14 +332,15 @@ FGB_TEST(settings_roundtrip_keeps_ui_values) {
     const fs::path path = temp.path / "settings.ini";
 
     config::EngineSettings settings;
-    settings.filter_enabled     = true;
-    settings.filter_min_cutoff  = 2.5f;
-    settings.filter_beta        = 0.85f;
-    settings.log_level          = "warn";
-    settings.gaze_calib_span    = "narrow";
-    settings.gaze_blink_hold    = false;
-    settings.gaze_blink_enter   = 0.40f;
-    settings.gaze_blink_tail_ms = 320.0f;
+    settings.filter_enabled         = true;
+    settings.filter_min_cutoff      = 2.5f;
+    settings.filter_beta            = 0.85f;
+    settings.log_level              = "warn";
+    settings.gaze_calib_span        = "narrow";
+    settings.calibration_archive    = "夜间低光";
+    settings.gaze_blink_hold        = false;
+    settings.gaze_blink_enter       = 0.40f;
+    settings.gaze_blink_tail_ms     = 320.0f;
     settings.gaze_blink_handoff_deg = 1.5f;
 
     std::string error;
@@ -353,6 +354,8 @@ FGB_TEST(settings_roundtrip_keeps_ui_values) {
     FGB_CHECK_NEAR(loaded.filter_beta, 0.85f, 1e-6f);
     FGB_CHECK(loaded.log_level == "warn");
     FGB_CHECK(loaded.gaze_calib_span == "narrow");
+    // 校准页上次选中的存档：重开软件下拉要停在它上面（存档名可以带中文）
+    FGB_CHECK(loaded.calibration_archive == "夜间低光");
     // 眨眼保持：关掉之后重启仍然关着（否则用户为了排障关掉的保护会自己回来）
     FGB_CHECK(!loaded.gaze_blink_hold);
     FGB_CHECK_NEAR(loaded.gaze_blink_enter, 0.40f, 1e-5f);

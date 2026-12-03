@@ -12,6 +12,9 @@ namespace {
 constexpr char kFilterSection[]    = "filter";
 constexpr char kLogSection[]       = "log";
 constexpr char kGazeCalibSection[] = "gaze_calib";
+// 校准存档的界面状态（上次选中的存档名）。不是校准参数本身——参数写在
+// calibration.ini 里；这里只记"下拉该停在哪一项"。
+constexpr char kCalibrationSection[] = "calibration";
 // 注视管线行为（不是标定参数）：眨眼保持。与 [gaze_calib] 分开，因为前者是
 // "怎么处理数据"，后者是"标定怎么采点"。
 constexpr char kGazeSection[] = "gaze";
@@ -89,6 +92,12 @@ bool load_settings(const std::filesystem::path& path, EngineSettings& out, std::
             if (entry.key == "span" && (value == "wide" || value == "narrow")) {
                 out.gaze_calib_span = value;
             }
+        } else if (entry.section == kCalibrationSection) {
+            // 存档名不设白名单：它就是文件名，带中文/空格都合法。
+            // 名字对应的文件不在了也不在这里判死——界面收到清单后会自己退回默认存档。
+            if (entry.key == "archive") {
+                out.calibration_archive = value;
+            }
         } else if (entry.section == kGazeSection) {
             if (entry.key == "blink_hold") {
                 out.gaze_blink_hold = parse_bool(value, out.gaze_blink_hold);
@@ -151,6 +160,11 @@ bool save_settings(const std::filesystem::path& path, const EngineSettings& sett
     if (!settings.gaze_calib_span.empty()) {
         writer.section(kGazeCalibSection);
         writer.kv("span", std::string_view{settings.gaze_calib_span});
+    }
+    // 选过存档才写：没选过（默认存档）时留空，手改文件的人不会看到一个空的段
+    if (!settings.calibration_archive.empty()) {
+        writer.section(kCalibrationSection);
+        writer.kv("archive", std::string_view{settings.calibration_archive});
     }
     // 总是写：这几项有明确默认值，写出来用户才知道可以调
     writer.section(kGazeSection);

@@ -217,6 +217,9 @@ private:
     // 把 ctx_.settings 写回 settings.ini；返回空串表示成功（没有路径可写也算成功）。
     // 界面没有"保存"按钮，所以每个改设置的命令都要走这里，否则重启就回到默认值。
     std::string persist_settings();
+    // 记住校准页下拉里选中的存档（空 = 默认存档）。下次启动界面停在这一项上，
+    // 否则每次重开都弹回默认存档，用户会以为自己选的存档没生效。
+    void remember_cal_archive(const std::string& name);
     // 写「SteamVR 退出后自动退出」并落盘；返回空串表示成功（没有路径可写也算成功）。
     // 自启动开关从关打到开时，这个函数会被顺手调用一次（ADR-0047）。
     std::string set_exit_with_steamvr(bool enabled);

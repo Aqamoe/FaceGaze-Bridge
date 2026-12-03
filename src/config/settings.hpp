@@ -26,6 +26,14 @@ struct EngineSettings {
     // 空 = 没设置过，用 wide。看不清边缘的用户可以选 narrow。
     std::string gaze_calib_span;
 
+    // 校准页上次选中的命名存档；空 = 默认存档（calibration.ini）。
+    //
+    // 【为什么要有】存档下拉表达的是"当前在编辑哪份文件"，而存档内容在选中时就已经
+    // 写进 calibration.ini 了，光看档案内容永远分不出它来自哪一份存档。不记住这一项，
+    // 每次打开软件下拉都弹回「默认存档」，用户会以为自己的存档没生效。
+    // 名字可以带中文/空格（与存档文件名同源）；对应文件被删掉时界面会退回默认存档。
+    std::string calibration_archive;
+
     // 眨眼保持（GazeStabilizer）：闭眼期间冻结注视点，避免眼动向量在眨眼时
     // 把点顶得上下跳。默认开——人眨眼时注视本来就不该动。
     bool gaze_blink_hold = true;

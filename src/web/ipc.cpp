@@ -1302,6 +1302,8 @@ void IpcServer::build_calibration(std::string& out) {
 
 // 命名校准存档清单。刻意不给 active：校准是 88 条滑杆实时改的，任何一次拖动都会
 // 让"当前等于某个存档"失效，而为了这个字段每帧重读所有存档并不值得；界面按选中项操作即可。
+// 给的是 selected：上次在下拉里选中哪一份（存在 settings.ini 里）。它不是"当前内容等于谁"，
+// 只是"这个文件是保存目标"——用户重开软件时下拉应该停在它上面，而不是弹回默认存档。
 void IpcServer::build_calibration_profiles(std::string& out) const {
     out.clear();
     std::vector<params::CalibrationArchive> archives;
@@ -1325,6 +1327,16 @@ void IpcServer::build_calibration_profiles(std::string& out) const {
         writer.str(archive.name);
     }
     writer.arr_end();
+    // 上次选中的存档（settings.ini 里记着）：界面首次打开时按下拉停在这一项。
+    // 只在清单里确实存在时才认，存档被外部删掉后不该再指着一个不存在的名字。
+    std::string selected;
+    for (const params::CalibrationArchive& archive : archives) {
+        if (archive.name == ctx_.settings.calibration_archive) {
+            selected = archive.name;
+            break;
+        }
+    }
+    writer.key("selected").str(selected);
     // 与 profiles 同序：界面要在路径那一行显示"当前选中的是哪个文件"
     writer.key("paths").arr_begin();
     for (const params::CalibrationArchive& archive : archives) {
@@ -2003,6 +2015,20 @@ std::string IpcServer::persist_settings() {
     return {};
 }
 
+// 选存档本身就是一次"立刻生效"的动作（存档内容已经写进 calibration.ini 了），
+// 所以这里写盘失败只留一条警告：让用户因为设置文件写不进去而收不到「已应用」的确认，
+// 只会把一个已经成功的操作说成失败。没选过/选回默认存档时记空串，等价于"下次停在默认"。
+void IpcServer::remember_cal_archive(const std::string& name) {
+    if (ctx_.settings.calibration_archive == name) {
+        return;
+    }
+    ctx_.settings.calibration_archive = name;
+    const std::string error           = persist_settings();
+    if (!error.empty()) {
+        FGB_WARN(kTag, "校准存档选择未能写入设置文件：%s", error.c_str());
+    }
+}
+
 std::string IpcServer::set_exit_with_steamvr(bool enabled) {
     if (ctx_.outputs.steamvr_exit_with_steamvr == enabled) {
         return {};
@@ -2030,6 +2056,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
     bool modules_dirty_only = false;
     bool library_touched    = false;
     bool calibration_changed = false;
+    // 存档清单或"选中的是哪一份"变了：重推 calibration_profiles，
+    // 多个页面/探针同时连着时下拉要一起跟过去（见 remember_cal_archive）
     bool calib_archives_touched = false;
     bool steamvr_touched     = false;
     bool outputs_touched     = false;
@@ -2382,6 +2410,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                                   : "校准已保存：" + path_to_utf8(ctx_.calib_path);
                 if (has_archive) {
                     calib_archives_touched = true;
+                    // 保存目标就是这份存档：一并记住，重启后下拉停在同一项
+                    remember_cal_archive(archive_name);
                 }
                 FGB_INFO(kTag, "校准档案已保存：%s（%zu 个形状）",
                          (has_archive ? archive_name : path_to_utf8(ctx_.calib_path)).c_str(),
@@ -2441,6 +2471,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                     calib_archives_touched = true;
                     ok                     = true;
                     ack_message            = "已新建存档「" + name + "」";
+                    // 新建即选中：内容和保存目标都是这一份，下拉与 settings.ini 一起跟过去
+                    remember_cal_archive(name);
                     FGB_INFO(kTag, "校准存档已新建：%s（source=%s，%zu 个形状）", name.c_str(),
                              source.c_str(), profile.active_shape_count());
                 }
@@ -2502,6 +2534,9 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                     calibration_changed    = true;
                     ok                     = true;
                     ack_message            = "已应用存档「" + name + "」";
+                    // 记住这份存档：重启后下拉要停在这里，否则用户会以为选择没保存
+                    remember_cal_archive(name);
+                    calib_archives_touched = true;
                     FGB_INFO(kTag, "校准存档已应用：%s → %s", name.c_str(),
                              path_to_utf8(ctx_.calib_path).c_str());
                 }
@@ -2510,6 +2545,10 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             ok                     = true;
             calib_archives_touched = true;
             ack_message            = "存档「" + name + "」已删除";
+            // 删掉的正是记住的那份：下次启动不能再停在一个不存在的选项上
+            if (ctx_.settings.calibration_archive == name) {
+                remember_cal_archive({});
+            }
         }
     } else if (has_type && type == "reload_calibration") {
         if (ctx_.calib == nullptr) {
@@ -2527,6 +2566,9 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                 calibration_changed = true;
                 ok                  = true;
                 ack_message         = "已重新加载校准档案";
+                // 下拉选的是「默认存档」：记住它，下次启动不要再弹回某份命名存档
+                remember_cal_archive({});
+                calib_archives_touched = true;
             }
         }
     } else if (has_type && type == "reset_calibration") {
@@ -4266,6 +4308,10 @@ bool IpcServer::import_calibration_file(const std::filesystem::path& source,
     ctx_.calib->set_profile(loaded);
     saved_profile_ = loaded;
     calib_loaded_  = true;
+    // 导入到某份存档 = 这份存档成了保存目标：与「应用存档」同样记住它
+    if (!profile_name.empty()) {
+        remember_cal_archive(profile_name);
+    }
     return true;
 }
 

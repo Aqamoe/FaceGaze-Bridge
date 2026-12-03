@@ -176,6 +176,9 @@ def main():
             print("FAIL 连接后没有收到 calibration_profiles")
             return 1
         print(f"初始存档：{initial.get('profiles')} dir={initial.get('dir')!r}")
+        if initial.get("selected"):
+            print(f"FAIL 初始选中项应为空（还没选过存档）：{initial.get('selected')!r}")
+            return 1
 
         # 「新建：默认参数」= 与恢复默认同一份透传档案，且创建后立刻生效
         send_json(sock, {"type": "create_calibration_profile", "name": NAME,
@@ -248,6 +251,15 @@ def main():
         if abs(shape["lo"] - 0.12) > 1e-3 or abs(shape["hi"] - 0.78) > 1e-3:
             print(f"FAIL 应用后 lo/hi 与存档不一致：{shape}")
             return 1
+        # 选中的存档要能被服务端记住：界面重开时下拉停在这一项，而不是弹回默认存档
+        picked, _ = wait_for(
+            sock,
+            lambda m: m.get("type") == "calibration_profiles" and m.get("selected") == NAME,
+            3.0, "应用后记住选中")
+        if picked is None:
+            print("FAIL 应用存档后服务端没有把选中项推回来")
+            return 1
+        print(f"选中 → {picked.get('selected')!r}")
         print(f"回读 → {calibration_path}")
 
         # 「新建：当前参数」= 把现在这套复制一份，应用后数值应当一致
@@ -354,6 +366,11 @@ def main():
                 print(f"FAIL 删除后列表里仍有该存档：{name}")
                 return 1
             print(f"删除 → {gone.get('profiles')}")
+
+        # 记住的那份被删掉后，选中项必须回到「默认存档」：重启不能停在不存在的名字上
+        if gone.get("selected"):
+            print(f"FAIL 存档删光后选中项没有回到默认：{gone.get('selected')!r}")
+            return 1
 
         remaining = [f for f in os.listdir(profiles_dir) if f.endswith(".ini")] \
             if os.path.isdir(profiles_dir) else []

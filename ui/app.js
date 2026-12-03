@@ -305,6 +305,7 @@ const state = {
   calibration_profiles: { profiles: [], paths: [], dir: "", available: false },
   cal_selected: "",          // 当前编辑的存档名；空串 = 默认存档（calibration.ini）
   cal_selected_prev: "",     // 切换/应用失败时退回上一个选择
+  cal_selected_ready: false, // 是否已经采用过服务端记住的选中存档（只在首条清单时一次）
   cal_profile_pending: null, // {action, name}：存档操作 ack 回来时提示
   update_info: null,
   update: null,              // 最近一次 update 快照（引擎是唯一事实来源）
@@ -541,6 +542,13 @@ function handle(message) {
         dir: message.dir || "",
         available: !!message.available,
       };
+      // 上次选中的存档由服务端存在 settings.ini 里：首条清单到达时按它初始化下拉，
+      // 否则每次打开软件都弹回「默认存档」（内容明明是那份存档的）。
+      // 只认第一条：之后的选择是用户在本页做的动作，不能被后续广播抢回去。
+      if (!state.cal_selected_ready) {
+        state.cal_selected = message.selected || "";
+        state.cal_selected_ready = true;
+      }
       render_cal_archive();
       break;
     case "calibration_file":
@@ -4386,7 +4394,8 @@ function sync_slider(id, value, digits) {
 //  - 命名存档 = 选中即应用（同时写成启动档案），保存写回那份文件；
 //  - 下拉底部的动作项负责新建（默认参数 / 复制当前）与删除。
 // 服务端不推 active：88 条滑杆每改一次都会让"当前等于哪份存档"失效；
-// 选中的存档已经写入启动档案，重启后仍是这一套，不需要靠高亮来确认。
+// 但会推 selected（上次选中哪份），打开软件时据此恢复下拉——存档内容在应用时就写进
+// calibration.ini 了，只看内容分不出来源，不记住这一项就每次弹回默认存档。
 const CAL_ARCHIVE_NEW_DEFAULT = "__new_default";
 const CAL_ARCHIVE_NEW_CURRENT = "__new_current";
 const CAL_ARCHIVE_DELETE = "__delete";

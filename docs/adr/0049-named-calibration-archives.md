@@ -112,6 +112,10 @@ active = 1
 - 应用/保存已经同时写 `calibration.ini`，重启后仍是这一套，
   不需要靠高亮来确认"现在用的是哪份"。
 
+> 后续修订：[ADR-0053](0053-remember-selected-calibration-archive.md) 把"上次选中哪一份"
+> 记进 `settings.ini` 并随 `calibration_profiles` 的 `selected` 下发。那仍是"保存目标"，
+> 不是本节拒绝的 `active`——不改这里的结论，只是让下拉在重开软件后停在原处。
+
 ## 验证
 
 ```
