@@ -400,6 +400,71 @@ FGB_TEST(calibration_archive_rejects_bad_name_and_skips_broken_files) {
 }
 
 // ---------------------------------------------------------------------------
+// 导入 / 导出（ADR-0050）
+// ---------------------------------------------------------------------------
+
+FGB_TEST(calibration_import_roundtrips_an_exported_file) {
+    const std::filesystem::path file = temp_path("exported-calib.ini");
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
+    std::filesystem::remove(std::filesystem::path{file}.concat(".bak"), ec);
+
+    CalibrationProfile original;
+    original.shapes[index_of(Shape::JawOpen)].lo     = 0.18f;
+    original.shapes[index_of(Shape::JawOpen)].hi     = 0.82f;
+    original.shapes[index_of(Shape::JawOpen)].active = true;
+    original.shapes[index_of(Shape::MouthCornerPullLeft)].active = false;
+    original.eyelid_gain                                    = 1.35f;
+    original.has_eye                                        = true;
+    original.eye_gain_x                                     = 1.2f;
+    // 自定义曲线也要过一遍：导出文件是给人看/给人转发的，丢了曲线就成了另一个效果
+    original.shapes[index_of(Shape::JawOpen)].curve         = kCurveCustomBase;
+    original.custom_curves[0].count                         = 4;
+    original.custom_curves[0].points[0]                     = {0.0f, 0.0f};
+    original.custom_curves[0].points[1]                     = {0.25f, 0.1f};
+    original.custom_curves[0].points[2]                     = {0.75f, 0.9f};
+    original.custom_curves[0].points[3]                     = {1.0f, 1.0f};
+
+    std::string error;
+    FGB_CHECK(save_profile_atomic(file, original, error, "探针 导出"));
+    FGB_CHECK(error.empty());
+
+    CalibrationProfile imported;
+    FGB_CHECK(import_profile_file(file, imported, error));
+    FGB_CHECK(error.empty());
+    FGB_CHECK(imported == original);
+}
+
+FGB_TEST(calibration_import_rejects_files_that_are_not_profiles) {
+    std::string error;
+
+    CalibrationProfile out;
+    FGB_CHECK(!import_profile_file(temp_path("no-such-file.ini"), out, error));
+    FGB_CHECK(!error.empty());
+
+    // 空文件：导入一个空文件等于悄悄把校准清空，必须拒绝
+    const std::filesystem::path empty = temp_path("empty-calib.ini");
+    { std::FILE* file = std::fopen(empty.string().c_str(), "wb"); FGB_CHECK(file != nullptr); if (file) std::fclose(file); }
+    error.clear();
+    FGB_CHECK(!import_profile_file(empty, out, error));
+    FGB_CHECK(!error.empty());
+
+    // 别的 json / ini 也不能被当成校准：读不懂就失败，不能"零个形状也算成功"
+    const std::filesystem::path other = temp_path("not-calib.ini");
+    {
+        std::FILE* file = std::fopen(other.string().c_str(), "wb");
+        FGB_CHECK(file != nullptr);
+        if (file != nullptr) {
+            std::fputs("[outputs]\nport = 9000\n", file);
+            std::fclose(file);
+        }
+    }
+    error.clear();
+    FGB_CHECK(!import_profile_file(other, out, error));
+    FGB_CHECK(!error.empty());
+}
+
+// ---------------------------------------------------------------------------
 // 眼睑增益（ADR-0038）
 // ---------------------------------------------------------------------------
 

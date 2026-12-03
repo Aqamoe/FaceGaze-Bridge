@@ -561,6 +561,34 @@ bool load_profile(const std::filesystem::path& path, CalibrationProfile& profile
     return ok && saw_any;
 }
 
+bool import_profile_file(const std::filesystem::path& source, CalibrationProfile& out,
+                         std::string& error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_regular_file(source, ec)) {
+        error = "文件不存在：" + path_to_utf8(source);
+        return false;
+    }
+    // 一份档案是十几 KB；大到 1 MB 的东西一定不是它，直接拒绝比慢慢解析更说得清
+    constexpr std::uintmax_t kMaxBytes = 1024 * 1024;
+    const std::uintmax_t size          = fs::file_size(source, ec);
+    if (ec || size == 0) {
+        error = "文件为空或无法读取：" + path_to_utf8(source);
+        return false;
+    }
+    if (size > kMaxBytes) {
+        error = "文件过大，不是校准档案：" + path_to_utf8(source);
+        return false;
+    }
+
+    std::string display_name;
+    if (!load_profile(source, out, &display_name)) {
+        error = "不是有效的校准档案（没有可识别的 [eye] / [shapes] 段）：" + path_to_utf8(source);
+        return false;
+    }
+    return true;
+}
+
 std::filesystem::path default_calibration_path() {
 #ifdef _WIN32
     // 用宽字符环境变量：中文用户名下窄字符路径会变成乱码，档案就写到别处去了

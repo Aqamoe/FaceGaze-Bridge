@@ -148,6 +148,13 @@ bool save_profile(const std::filesystem::path& path, const CalibrationProfile& p
 bool load_profile(const std::filesystem::path& path, CalibrationProfile& profile,
                   std::string* name = nullptr);
 
+// 从用户给的任意 .ini 导入一份档案（界面上的「导入…」，ADR-0050）。
+// 与 load_profile 的区别只在"这是不是一份档案"的判定：不存在、空文件、大到不可能是
+// 档案、一行都读不懂，都直接失败并给出人话原因——导入是用户手选的文件，
+// 不能像读启动档案那样容错到"读了一半也算成功"。
+bool import_profile_file(const std::filesystem::path& source, CalibrationProfile& out,
+                         std::string& error);
+
 // 界面保存用的路径：%LOCALAPPDATA%\FaceGazeBridge\calibration.ini。
 // --calibration 显式指定的档案优先于它（见 ADR-0021 §"默认路径与优先级"）。
 std::filesystem::path default_calibration_path();

@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <iterator>
 #include <thread>
@@ -382,6 +383,26 @@ std::string wide_to_utf8(const wchar_t* text) {
 std::string path_to_utf8(const std::filesystem::path& path) {
     const std::u8string text = path.u8string();
     return std::string{reinterpret_cast<const char*>(text.data()), text.size()};
+}
+
+// 导出对话框的建议文件名。选中存档时就用存档名：导出的文件在别处打开时一眼能认出是哪套；
+// 否则带日期时间——连着导出两次不该在同一个名字上互相覆盖。
+std::string calibration_export_name(const std::string& profile_name) {
+    if (!profile_name.empty()) {
+        return profile_name + ".ini";
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "calibration-%04d%02d%02d-%02d%02d.ini",
+                  local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour,
+                  local.tm_min);
+    return buffer;
 }
 
 } // namespace
@@ -2516,6 +2537,41 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             ok                  = true;
             ack_message         = "已恢复默认（全部形状透传）";
         }
+    } else if (has_type && (type == "export_calibration" || type == "import_calibration")) {
+        const bool is_export = type == "export_calibration";
+        std::string path_text;
+        std::string profile_name;
+        json::field_string(text, "path", path_text);
+        json::field_string(text, "profile", profile_name);
+        if (ctx_.calib == nullptr) {
+            error = "calibration not available";
+        } else if (calib_dialog_ != nullptr && calib_dialog_->running.load()) {
+            // 对话框已经开着：再弹一个只会让用户分不清哪个属于谁
+            error = "文件选择窗口已打开，请先完成或取消";
+        } else if (!path_text.empty()) {
+            // 探针/脚本：显式给路径就同步完成，不弹对话框（同 export_diagnostics）
+            std::string file_error;
+            const std::filesystem::path path = config::path_from_utf8(path_text);
+            const bool done = is_export ? export_calibration_file(path, profile_name, file_error)
+                                        : import_calibration_file(path, profile_name, file_error);
+            if (done) {
+                ok                     = true;
+                calibration_changed    = !is_export;
+                calib_archives_touched = !is_export && !profile_name.empty();
+                ack_message            = (is_export ? "已导出校准：" : "已导入校准：") + path_text;
+            } else {
+                error = file_error;
+            }
+        } else if (ctx_.calib_path.empty() && !is_export) {
+            // 导入必须落到启动档案上，没有可写的档案就别说"选个文件"
+            error = "no calibration path";
+        } else {
+            start_calibration_dialog(is_export,
+                                     is_export ? calibration_export_name(profile_name) : "",
+                                     profile_name);
+            ok          = true;
+            ack_message = is_export ? "请选择导出位置…" : "请选择要导入的校准档案…";
+        }
     } else if (has_type && type == "refresh_steamvr") {
         if (steamvr_ == nullptr) {
             error = "steamvr not available";
@@ -4032,6 +4088,165 @@ void IpcServer::poll_picker() {
     }
 }
 
+// ---- 校准档案导入 / 导出（ADR-0050）----
+//
+// 【为什么也要走系统对话框】
+// 校准档案是用户要拿去备份、发给别人的文件，"导出到应用数据目录再让你自己去拷"
+// 等于把一半活儿丢回给用户。页面也拿不到文件系统（http 源 + WebView2），
+// 所以对话框由引擎这一侧弹，和模块安装包选择用同一条路子。
+//
+// 【为什么导出用原子写】
+// 用户可以挑一个已有文件覆盖。写一半被杀掉就同时毁掉旧文件和新文件，
+// save_profile_atomic 的 tmp→bak→replace 是现成的、踩过的坑都在里面。
+void IpcServer::start_calibration_dialog(bool save, const std::string& suggested_name,
+                                         const std::string& profile_name) {
+    auto state          = std::make_shared<FileDialogState>();
+    state->save         = save;
+    state->profile_name = profile_name;
+    calib_dialog_       = state;
+#ifdef _WIN32
+    std::thread([state, suggested_name] {
+        ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        wchar_t file[MAX_PATH]{};
+        if (!suggested_name.empty()) {
+            ::MultiByteToWideChar(CP_UTF8, 0, suggested_name.c_str(), -1, file, MAX_PATH);
+        }
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner   = ::GetForegroundWindow();
+        dialog.lpstrFilter = L"校准档案 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0\0";
+        dialog.lpstrFile   = file;
+        dialog.nMaxFile    = MAX_PATH;
+        dialog.lpstrDefExt = L"ini";
+        dialog.lpstrTitle  = state->save ? L"导出校准" : L"导入校准";
+        dialog.Flags = state->save
+                           ? (OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR)
+                           : (OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR);
+        const BOOL picked =
+            state->save ? ::GetSaveFileNameW(&dialog) : ::GetOpenFileNameW(&dialog);
+        if (picked == TRUE) {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->path = wide_to_utf8(file);
+            state->ready.store(true);
+        }
+        state->running.store(false);
+        ::CoUninitialize();
+    }).detach();
+#else
+    // 其它平台没有对应对话框：直接当作"用户取消"，界面不会停在等待状态
+    state->running.store(false);
+#endif
+}
+
+void IpcServer::poll_calibration_dialog() {
+    if (!calib_dialog_ || calib_dialog_->running.load()) {
+        return;
+    }
+    const auto state = calib_dialog_;
+    calib_dialog_.reset();
+    // 取消：不弹提示。用户主动关掉的对话框，再回一句"已取消"只是噪音。
+    if (!state->ready.load()) {
+        return;
+    }
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        path = state->path;
+    }
+    if (path.empty()) {
+        return;
+    }
+    finish_calibration_file(state->save, path, state->profile_name);
+}
+
+void IpcServer::finish_calibration_file(bool save, const std::string& path,
+                                        const std::string& profile_name) {
+    std::string error;
+    const std::filesystem::path target = config::path_from_utf8(path);
+    const bool ok = save ? export_calibration_file(target, profile_name, error)
+                         : import_calibration_file(target, profile_name, error);
+
+    // 对话框是异步的，ack 早就回过了，结果只能自己推一条
+    std::string message;
+    JsonWriter writer{message};
+    writer.obj_begin();
+    writer.key("type").str("calibration_file");
+    writer.key("action").str(save ? "export" : "import");
+    writer.key("ok").boolean(ok);
+    writer.key("path").str(ok ? path : "");
+    if (!profile_name.empty()) {
+        writer.key("profile").str(profile_name);
+    }
+    if (!error.empty()) {
+        writer.key("error").str(error);
+    }
+    writer.obj_end();
+    server_.broadcast(message);
+
+    if (ok && save) {
+        FGB_INFO(kTag, "校准已导出：%s", path.c_str());
+    } else if (ok) {
+        broadcast_calibration();
+        if (!profile_name.empty()) {
+            broadcast_calibration_profiles();
+        }
+        FGB_INFO(kTag, "校准已导入：%s → %s", path.c_str(),
+                 path_to_utf8(ctx_.calib_path).c_str());
+    } else {
+        FGB_WARN(kTag, "校准%s失败：%s（%s）", save ? "导出" : "导入", path.c_str(),
+                 error.c_str());
+    }
+}
+
+bool IpcServer::export_calibration_file(const std::filesystem::path& target,
+                                        const std::string& profile_name, std::string& error) {
+    if (ctx_.calib == nullptr) {
+        error = "calibration not available";
+        return false;
+    }
+    if (target.empty()) {
+        error = "没有选择文件";
+        return false;
+    }
+    const params::CalibrationProfile profile = ctx_.calib->profile();
+    if (!params::save_profile_atomic(target, profile, error, profile_name)) {
+        return false;
+    }
+    return true;
+}
+
+bool IpcServer::import_calibration_file(const std::filesystem::path& source,
+                                        const std::string& profile_name, std::string& error) {
+    if (ctx_.calib == nullptr) {
+        error = "calibration not available";
+        return false;
+    }
+    if (ctx_.calib_path.empty()) {
+        error = "no calibration path";
+        return false;
+    }
+    // 文件层面的校验（存在/空/过大/读不懂）都在 params 里，单测直接覆盖那一条
+    params::CalibrationProfile loaded;
+    if (!params::import_profile_file(source, loaded, error)) {
+        return false;
+    }
+
+    // 选中存档时，导入等价于"把这套写进该存档并保存"：界面上的存档就是保存目标，
+    // 只改内存会让下拉指向的文件与页面显示的内容分叉（同 save_calibration 的理由）。
+    if (!profile_name.empty() && !ctx_.calib_archives_dir.empty() &&
+        !params::save_calibration_archive(ctx_.calib_archives_dir, profile_name, loaded, error)) {
+        return false;
+    }
+    if (!params::save_profile_atomic(ctx_.calib_path, loaded, error)) {
+        return false;
+    }
+
+    ctx_.calib->set_profile(loaded);
+    saved_profile_ = loaded;
+    calib_loaded_  = true;
+    return true;
+}
+
 void IpcServer::after_module_change(bool ok, const std::string& message) {
     if (ctx_.modules != nullptr) {
         ctx_.modules->rescan();
@@ -4061,6 +4276,7 @@ void IpcServer::pump(int timeout_ms) {
     server_.poll(timeout_ms);
     flush_logs();
     poll_picker();
+    poll_calibration_dialog();
 
     {
         std::lock_guard<std::mutex> lock(diag_mutex_);

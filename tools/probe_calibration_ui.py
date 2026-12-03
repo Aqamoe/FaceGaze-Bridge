@@ -191,6 +191,20 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                     if '"set_preview"' in text and '"enabled":true' in text:
                         sock.sendall(ws_frame(json.dumps(PREVIEW)))
+                    # 导入/导出：对话框在引擎那一侧，这里只回 ack 与结果，
+                    # 验证页面把"请选择…"和"已导出…"都显示出来
+                    if '"export_calibration"' in text:
+                        sock.sendall(ws_frame(json.dumps({
+                            "type": "ack", "command": "export_calibration", "ok": True,
+                            "message": "请选择导出位置…"})))
+                        time.sleep(0.2)
+                        sock.sendall(ws_frame(json.dumps({
+                            "type": "calibration_file", "action": "export", "ok": True,
+                            "path": "C:\\\\tmp\\\\probe-export.ini"})))
+                    if '"import_calibration"' in text:
+                        sock.sendall(ws_frame(json.dumps({
+                            "type": "ack", "command": "import_calibration", "ok": True,
+                            "message": "请选择要导入的校准档案…"})))
             except Exception:
                 return
 
@@ -310,7 +324,12 @@ def main():
                     .find(o => o.value === '__delete').disabled,
                 disabled: (document.querySelector('#cal-archive') || {}).disabled,
                 path: (document.querySelector('#cal-path') || {}).textContent,
-                saveText: (document.querySelector('#cal-save') || {}).textContent
+                saveText: (document.querySelector('#cal-save') || {}).textContent,
+                // 导入/导出也在同一条工具条里，且校准可用时不能是灰的
+                exportInToolbar: !!document.querySelector('.toolbar #cal-export'),
+                importInToolbar: !!document.querySelector('.toolbar #cal-import'),
+                exportDisabled: (document.querySelector('#cal-export') || {}).disabled,
+                importDisabled: (document.querySelector('#cal-import') || {}).disabled
             },
             dotProfile: (document.querySelector('#cal-dot-profile') || {}).textContent,
             // 档案一行最长（版本 + 分支 + 粗调），不许被裁到卡片外
@@ -394,6 +413,30 @@ def main():
             failures.append(f"默认应显示当前档案路径：{archive['path']!r}")
         if archive["saveText"] != "保存":
             failures.append(f"保存按钮文案不对：{archive['saveText']!r}")
+        if not (archive["exportInToolbar"] and archive["importInToolbar"]):
+            failures.append("导入/导出按钮不在工具条里")
+        if archive["exportDisabled"] or archive["importDisabled"]:
+            failures.append("校准可用时导入/导出按钮却是灰的")
+
+        # 导入 / 导出：点了要发对应命令（带当前存档名，空串 = 当前档案），
+        # 结果由 calibration_file 消息回报，toast 必须带上路径
+        RECEIVED.clear()
+        client.evaluate("document.querySelector('#cal-export').click()")
+        time.sleep(0.8)
+        export_toast = client.evaluate("document.querySelector('#toast').textContent")
+        sent = [m for m in RECEIVED if m.get("type") == "export_calibration"]
+        print("EXPORT:", export_toast, sent)
+        if not sent or sent[-1].get("profile") != "":
+            failures.append(f"点导出没有发出 export_calibration：{RECEIVED}")
+        if "probe-export.ini" not in (export_toast or ""):
+            failures.append(f"导出结果没有提示路径：{export_toast!r}")
+
+        client.evaluate("document.querySelector('#cal-import').click()")
+        time.sleep(0.8)
+        sent = [m for m in RECEIVED if m.get("type") == "import_calibration"]
+        print("IMPORT:", sent)
+        if not sent or sent[-1].get("profile") != "":
+            failures.append(f"点导入没有发出 import_calibration：{RECEIVED}")
 
         # 选择存档：先取消（必须退回原选择），再确认（必须真的发 apply）
         RECEIVED.clear()

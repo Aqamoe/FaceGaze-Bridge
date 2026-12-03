@@ -460,6 +460,23 @@ function handle(message) {
       };
       render_cal_archive();
       break;
+    case "calibration_file":
+      // 系统文件对话框是异步的：命令的 ack 只说"请选择…"，真正的结果在这里
+      if (message.ok) {
+        if (message.action === "import" && message.profile) {
+          show_toast(t("calibration.import.done_profile",
+            { name: message.profile, path: message.path || "" }));
+        } else {
+          show_toast(t(message.action === "export"
+            ? "calibration.export.done" : "calibration.import.done",
+            { path: message.path || "" }));
+        }
+      } else {
+        show_toast(t(message.action === "export"
+          ? "calibration.export.failed" : "calibration.import.failed",
+          { error: message.error || "?" }), "error");
+      }
+      break;
     case "preview":
       state.preview = message;
       if (state.view === "calibration") {
@@ -4399,6 +4416,23 @@ function save_calibration_page() {
   send(name ? { type: "save_calibration", profile: name } : { type: "save_calibration" });
 }
 
+// 导入/导出都在引擎那边弹系统文件对话框：页面只发命令，结果由 calibration_file 消息回报。
+// 对话框打开期间再点一次会被服务端拒（同一时间只允许一个对话框），页面不额外禁用按钮——
+// 用户很可能正拿它一边看着滑杆一边选文件。
+function export_calibration_page() {
+  if (!(state.calibration && state.calibration.available)) {
+    return;
+  }
+  send({ type: "export_calibration", profile: state.cal_selected || "" });
+}
+
+function import_calibration_page() {
+  if (!(state.calibration && state.calibration.available)) {
+    return;
+  }
+  send({ type: "import_calibration", profile: state.cal_selected || "" });
+}
+
 async function reload_calibration_page() {
   const dirty = state.calibration && state.calibration.dirty;
   if (dirty && !(await ask_confirm({
@@ -4424,7 +4458,8 @@ function render_calibration() {
     return;
   }
   const available = !!data.available;
-  for (const id of ["cal-save", "cal-reload", "cal-reset", "cal-eye-active",
+  for (const id of ["cal-save", "cal-reload", "cal-reset", "cal-export", "cal-import",
+    "cal-eye-active",
     "cal-eye-gain-x", "cal-eye-gain-y", "cal-eye-center-x", "cal-eye-center-y",
     "cal-eyelid-gain", "cal-eyelid-lo", "cal-eyelid-sep", "cal-eyelid-capture",
     "cal-eye-capture", "cal-eye-reset"]) {
@@ -5488,6 +5523,8 @@ function wire() {
     }
   });
   $("cal-archive").addEventListener("change", on_cal_archive_change);
+  $("cal-export").addEventListener("click", export_calibration_page);
+  $("cal-import").addEventListener("click", import_calibration_page);
 
   for (const id of ["cal-eye-gain-x", "cal-eye-gain-y", "cal-eye-center-x", "cal-eye-center-y",
     "cal-eyelid-gain", "cal-eyelid-lo", "cal-eyelid-sep"]) {

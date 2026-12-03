@@ -3,7 +3,8 @@
 自己拉起一个临时引擎（VMC 输入、临时 calibration.ini 与存档目录），通过 WebSocket 走一遍：
 新建默认参数存档（形状全透传）→ 重名新建被拒 → 改一条形状后保存到该存档 → 恢复默认 →
 应用存档（写回 calibration.ini）→ /api/calibration 回读 → 新建当前参数副本 → 非法名被拒 →
-删除 → 列表与目录都清空。
+删除 → 列表与目录都清空；中间还走一遍导出（显式 path）→ 恢复默认 → 导入 →
+非校准文件与不存在的文件被拒。
 
 不需要硬件，也不碰用户的默认 calibration.ini 与存档目录。
 
@@ -276,6 +277,57 @@ def main():
             return 1
         if abs(copy_shape["lo"] - 0.12) > 1e-3 or abs(copy_shape["hi"] - 0.78) > 1e-3:
             print(f"FAIL 副本内容与复制时不一致：{copy_shape}")
+            return 1
+
+        # ---- 导入 / 导出（ADR-0050）----
+        # 显式给 path 就不弹系统对话框：探针不能点对话框，走这条同步路径
+        export_path = os.path.join(tmpdir, "exported.ini")
+        send_json(sock, {"type": "export_calibration", "path": export_path,
+                         "profile": COPY_NAME})
+        ack, _ = wait_ack(sock, "export_calibration")
+        if not ack or not ack.get("ok") or not os.path.isfile(export_path):
+            print(f"FAIL 导出校准失败：{ack}")
+            return 1
+        with open(export_path, encoding="utf-8") as exported:
+            text = exported.read()
+        if "JawOpen" not in text or f"name = {COPY_NAME}" not in text:
+            print(f"FAIL 导出文件内容不对：{text[:200]!r}")
+            return 1
+        print(f"导出 → {ack.get('message')}")
+
+        # 恢复默认后导入：文件里那套必须真的回到内存与 calibration.ini
+        send_json(sock, {"type": "reset_calibration"})
+        wait_ack(sock, "reset_calibration")
+        send_json(sock, {"type": "import_calibration", "path": export_path})
+        ack, _ = wait_ack(sock, "import_calibration")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 导入校准失败：{ack}")
+            return 1
+        imported = jaw_shape(http_json(panel_port, "/api/calibration"))
+        if imported is None or not imported.get("active"):
+            print(f"FAIL 导入后 JawOpen 没有启用：{imported}")
+            return 1
+        if abs(imported["lo"] - 0.12) > 1e-3 or abs(imported["hi"] - 0.78) > 1e-3:
+            print(f"FAIL 导入后 lo/hi 与文件不一致：{imported}")
+            return 1
+        print(f"导入 → JawOpen: {imported}")
+
+        # 不是校准档案的文件必须拒绝：清空校准比报错难查得多
+        foreign_path = os.path.join(tmpdir, "not-a-profile.ini")
+        with open(foreign_path, "w", encoding="utf-8") as foreign:
+            foreign.write("[outputs]\nport = 9000\n")
+        send_json(sock, {"type": "import_calibration", "path": foreign_path})
+        ack, _ = wait_ack(sock, "import_calibration")
+        if ack is None or ack.get("ok"):
+            print(f"FAIL 非校准文件没有被拒绝：{ack}")
+            return 1
+        print(f"非校准文件被拒绝：{ack.get('error')}")
+
+        send_json(sock, {"type": "import_calibration",
+                         "path": os.path.join(tmpdir, "missing.ini")})
+        ack, _ = wait_ack(sock, "import_calibration")
+        if ack is None or ack.get("ok"):
+            print(f"FAIL 不存在的文件没有被拒绝：{ack}")
             return 1
 
         # 非法名称必须拒绝（路径分隔符不能进文件名）

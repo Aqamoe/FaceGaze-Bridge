@@ -194,6 +194,22 @@ private:
     void refresh_catalog();
     void poll_picker();
     void start_picker();
+
+    // ---- 校准档案导入 / 导出（ADR-0050）----
+    // 系统文件对话框是模态阻塞的，和模块安装包选择一样丢到后台线程，
+    // 结果在 pump() 里统一处理（WsServer 不是线程安全的）。
+    void start_calibration_dialog(bool save, const std::string& suggested_name,
+                                  const std::string& profile_name);
+    void poll_calibration_dialog();
+    // 导出：把内存里这套校准写到 target。profile_name 非空时一并写 `[profile] name=`，
+    // 文件在下拉里再导入时能回到同名存档。
+    bool export_calibration_file(const std::filesystem::path& target,
+                                 const std::string& profile_name, std::string& error);
+    // 导入：读文件 → 热加载 → 写回当前档案（选中存档时连它一起写），失败则原样不动。
+    bool import_calibration_file(const std::filesystem::path& source,
+                                 const std::string& profile_name, std::string& error);
+    void finish_calibration_file(bool save, const std::string& path,
+                                 const std::string& profile_name);
     void after_module_change(bool ok, const std::string& message);
     // 把 ctx_.settings 写回 settings.ini；返回空串表示成功（没有路径可写也算成功）。
     // 界面没有"保存"按钮，所以每个改设置的命令都要走这里，否则重启就回到默认值。
@@ -257,6 +273,17 @@ private:
         std::string path;
     };
 
+    // 校准导入/导出的文件对话框。profile_name 在对话框打开的那一刻定下：
+    // 用户等对话框时改了存档下拉，也不该把这次导出/导入写到别的文档上。
+    struct FileDialogState {
+        std::atomic<bool> running{true};
+        std::atomic<bool> ready{false};
+        std::mutex mutex;
+        std::string path;
+        bool save = false;
+        std::string profile_name;
+    };
+
     std::deque<LogLine> logs_;        // 待推送（UI 没连上时暂存，有上限）
     std::deque<LogLine> recent_logs_; // 最近若干行，新连接建立时补发
     std::mutex log_mutex_;
@@ -290,6 +317,7 @@ private:
     std::string last_vrcft_phase_  = "idle";
     std::string last_native_phase_ = "idle";
     std::shared_ptr<PickerState> picker_;
+    std::shared_ptr<FileDialogState> calib_dialog_;
     std::chrono::steady_clock::time_point last_library_push_{};
     std::chrono::steady_clock::time_point last_vrss_{};
     std::chrono::steady_clock::time_point last_gaze_calib_{};

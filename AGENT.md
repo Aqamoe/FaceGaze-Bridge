@@ -249,7 +249,8 @@ python tools/probe_sinks_stress.py --seconds 5
 # 输出预设：自己拉起临时引擎，走保存/应用/删除（会写临时 outputs.ini）
 python tools/probe_output_profiles.py
 
-# 校准存档：临时引擎上改形状 → 存存档 → 恢复默认 → 应用 → /api/calibration 回读 → 删除
+# 校准存档：临时引擎上改形状 → 存存档 → 恢复默认 → 应用 → /api/calibration 回读 →
+#           导出 → 恢复默认 → 导入 → 非校准文件被拒 → 删除
 python tools/probe_calibration_profiles.py
 
 # 崩溃捕获：故意空指针子进程，检查 dmp/说明文件
@@ -408,6 +409,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | UI→ | `refresh_native_library` / `install_native_library`（`id` + 可选 `version`） | 原生模块库（install 会先校验 sha256 与包内清单） |
 | UI→ | `set_preview` / `set_calibration_shape` / `set_calibration_eye` / `capture_calibration` / `save_calibration` / `reload_calibration` / `reset_calibration` | 校准（实时生效，显式保存） |
 | UI→ | `save_calibration`（可选 `profile` 名）/ `create_calibration_profile`（`source=default/current`）/ `apply_calibration_profile` / `delete_calibration_profile` / `save_calibration_profile` | 命名校准存档：保存写选中存档 + `calibration.ini`；应用/新建会热加载，不重启引擎 |
+| UI→ | `export_calibration` / `import_calibration`（可选 `path`、`profile`） | 校准档案导入导出（[ADR-0050](docs/adr/0050-calibration-file-import-export.md)）：系统文件对话框在后台线程弹，结果推 `calibration_file`；给 `path` 时同步完成（探针用） |
 | UI→ | `refresh_steamvr` / `set_steamvr_autolaunch` / `remove_steamvr_manifest` | SteamVR（后台线程执行，完成后推 `steamvr`） |
 | UI→ | `save_output_profile` / `apply_output_profile` / `delete_output_profile` | 命名输出预设（应用会写 outputs.ini，界面随后重启引擎） |
 | UI→ | `export_diagnostics`（可选 `out` 路径） | 后台导出诊断包，完成后推 `diagnostics` |
