@@ -288,7 +288,7 @@
 
       <!-- 校准 -->
       <section class="page" data-page="calibration">
-        <div class="toolbar">
+        <div class="toolbar cal-toolbar">
           <input id="cal-search" type="search" data-i18n-placeholder="calibration.search" placeholder="搜索形状，例如 Jaw / Mouth">
           <label class="switch"><input type="checkbox" id="cal-only-active"> <span data-i18n="calibration.only_active">只看已校准</span></label>
           <span class="pill warn" id="cal-dirty" hidden data-i18n="calibration.unsaved">未保存</span>
@@ -297,13 +297,12 @@
           <span class="muted mono" id="cal-path">—</span>
           <button class="btn" id="cal-save" data-i18n="calibration.save">保存</button>
           <button class="btn ghost" id="cal-reload" data-i18n="calibration.reload">重新加载</button>
-          <button class="btn ghost" id="cal-reset" data-i18n="calibration.reset">恢复默认</button>
-          <button class="btn ghost" id="cal-export"
-                  data-i18n="calibration.export"
-                  data-i18n-title="calibration.export_title">导出…</button>
           <button class="btn ghost" id="cal-import"
                   data-i18n="calibration.import"
                   data-i18n-title="calibration.import_title">导入…</button>
+          <button class="btn ghost" id="cal-export"
+                  data-i18n="calibration.export"
+                  data-i18n-title="calibration.export_title">导出…</button>
         </div>
 
         <div class="cal-layout">

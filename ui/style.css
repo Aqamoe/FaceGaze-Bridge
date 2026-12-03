@@ -352,8 +352,19 @@ body {
 
 .toolbar input[type="search"] { flex: 1; min-width: 220px; padding-right: 11px; }
 .toolbar input[type="search"]:focus { border-color: var(--acc); }
-/* 校准页的存档下拉：名称可能很长；路径那行允许省略，不能把按钮挤出视口 */
-#cal-archive { flex: 0 1 220px; min-width: 150px; }
+/* 校准工具条控件最多（搜索 + 只看已校准 + 未保存 + 存档下拉 + 路径 + 4 个动作），
+   最小窗口 1100 也要单排放下：搜索框与存档下拉可以收窄，按钮与外间距紧一点。
+   换行本身不禁止——真放不下时宁可换行，也不要按钮被压成竖排。 */
+.cal-toolbar { gap: 7px; }
+.cal-toolbar input[type="search"] { flex: 1 1 120px; min-width: 72px; }
+/* 存档名可能很长：宽度可收窄，完整路径在下拉的 tooltip 里 */
+.cal-toolbar #cal-archive { flex: 0 1 156px; min-width: 96px; }
+.cal-toolbar .btn { margin-top: 0; padding-left: 10px; padding-right: 10px; }
+/* 窗口窄时先牺牲那行文件名（它和下拉选中的是同一份档案，完整路径进了下拉的 tooltip） */
+@media (max-width: 1280px) {
+  .cal-toolbar #cal-path { display: none; }
+}
+/* 路径那行允许省略，不能把按钮挤出视口 */
 #cal-path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- 表单控件 ---------- */

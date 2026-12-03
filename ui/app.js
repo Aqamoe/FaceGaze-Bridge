@@ -4278,6 +4278,12 @@ function refresh_cal_archive_path() {
   const name = path ? path.split(/[\\/]/).pop() : "";
   $("cal-path").textContent = name || "—";
   $("cal-path").title = path || "";
+  // 窄窗口下这行文件名会藏起来（style.css）：把完整路径也挂到下拉上，
+  // 免得"看不出来在编辑哪个文件"变成无解的问题
+  const select = $("cal-archive");
+  if (select) {
+    select.title = path ? `${t("calibration.archive.title")}\n${path}` : t("calibration.archive.title");
+  }
 }
 
 function render_cal_archive() {
@@ -4458,7 +4464,7 @@ function render_calibration() {
     return;
   }
   const available = !!data.available;
-  for (const id of ["cal-save", "cal-reload", "cal-reset", "cal-export", "cal-import",
+  for (const id of ["cal-save", "cal-reload", "cal-import", "cal-export",
     "cal-eye-active",
     "cal-eye-gain-x", "cal-eye-gain-y", "cal-eye-center-x", "cal-eye-center-y",
     "cal-eyelid-gain", "cal-eyelid-lo", "cal-eyelid-sep", "cal-eyelid-capture",
@@ -5513,15 +5519,8 @@ function wire() {
 
   $("cal-save").addEventListener("click", save_calibration_page);
   $("cal-reload").addEventListener("click", reload_calibration_page);
-  $("cal-reset").addEventListener("click", async () => {
-    if (await ask_confirm({
-      title: t("calibration.reset"),
-      message: t("calibration.reset_confirm"),
-      danger: true,
-    })) {
-      send({ type: "reset_calibration" });
-    }
-  });
+  // 没有「恢复默认」按钮：全透传的干净档案用下拉里的「新建：默认参数…」得到，
+  // 那一步会同时写存档并立刻生效，比"只改内存、还要记得保存"少一个坑。
   $("cal-archive").addEventListener("change", on_cal_archive_change);
   $("cal-export").addEventListener("click", export_calibration_page);
   $("cal-import").addEventListener("click", import_calibration_page);

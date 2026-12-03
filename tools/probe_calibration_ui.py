@@ -262,7 +262,14 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except AttributeError:
         pass
-    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(tempfile.gettempdir(), "fgb-calib.png")
+    out = os.path.join(tempfile.gettempdir(), "fgb-calib.png")
+    # 第一个位置参数是截图路径；只给 --width 时别把它当成文件名（曾生成一个叫 --width 的文件）
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("--"):
+        out = sys.argv[1]
+    # --width：窗口越窄工具条越容易换排，验收最小宽度（1100）时用它
+    width = 1500
+    if "--width" in sys.argv:
+        width = int(sys.argv[sys.argv.index("--width") + 1])
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -277,7 +284,7 @@ def main():
         "--disable-extensions", "--hide-scrollbars",
         f"--user-data-dir={profile}",
         f"--remote-debugging-port={CDP_PORT}",
-        "--window-size=1500,1060",
+        f"--window-size={width},1060",
         f"http://127.0.0.1:{PORT}/index.html",
     ])
 
@@ -331,6 +338,25 @@ def main():
                 exportDisabled: (document.querySelector('#cal-export') || {}).disabled,
                 importDisabled: (document.querySelector('#cal-import') || {}).disabled
             },
+            // 工具条必须是一排：按钮顺序 = 保存 / 重载 / 导入 / 导出（没有「恢复默认」）
+            toolbar: (() => {
+                const bar = document.querySelector('[data-page="calibration"] .toolbar');
+                if (!bar) { return null; }
+                // 按垂直中线归组：align-items:center 下不同高度的控件 top 本来就不一样；
+                // display:none 的（窄窗口下藏起来的文件名）不参与排版，必须排除
+                const items = [...bar.children].filter(
+                    n => !n.hidden && n.getClientRects().length > 0);
+                const mids = items.map(n => {
+                    const r = n.getBoundingClientRect();
+                    return Math.round(r.top + r.height / 2);
+                });
+                return {
+                    items: items.length,
+                    rows: new Set(mids.map(m => Math.round(m / 8))).size,
+                    ids: [...bar.querySelectorAll('button')].map(b => b.id),
+                    mids
+                };
+            })(),
             dotProfile: (document.querySelector('#cal-dot-profile') || {}).textContent,
             // 档案一行最长（版本 + 分支 + 粗调），不许被裁到卡片外
             dotProfileFits: (() => {
@@ -413,6 +439,13 @@ def main():
             failures.append(f"默认应显示当前档案路径：{archive['path']!r}")
         if archive["saveText"] != "保存":
             failures.append(f"保存按钮文案不对：{archive['saveText']!r}")
+        # 工具条一排放下、按钮顺序固定：导入在导出左边，恢复默认已移除
+        bar = stats["toolbar"] or {}
+        print("TOOLBAR:", bar)
+        if bar.get("rows") != 1:
+            failures.append(f"校准工具条占了 {bar.get('rows')} 排，应该是一排")
+        if bar.get("ids") != ["cal-save", "cal-reload", "cal-import", "cal-export"]:
+            failures.append(f"工具条按钮顺序不对：{bar.get('ids')}")
         if not (archive["exportInToolbar"] and archive["importInToolbar"]):
             failures.append("导入/导出按钮不在工具条里")
         if archive["exportDisabled"] or archive["importDisabled"]:
