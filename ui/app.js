@@ -269,6 +269,8 @@ const state = {
   expanded_library: new Set(),
   library_tab: "vrcft",
   restarting: false,
+  modules_synced: false,     // 本次连接是否已收到过 modules：首帧只当基线，不弹重启提示
+  restart_prompted: false,   // 这轮"配置≠运行态"是否已经弹过窗，避免每条 modules 消息都弹
   outputs_dirty: false,
   pending_outputs_restart: false,
   vrss: null,
@@ -335,6 +337,9 @@ function connect() {
     state.connected = true;
     state.retry = 0;
     state.restarting = false;
+    // 新连接要把重启提示重新对齐：引擎刚从重启里回来时重启提示不能接着弹，
+    // 否则"重启了还是不一致"会变成一个自己按自己的循环。
+    state.modules_synced = false;
     set_restarting(false);
     set_link(true, t("link.connected"));
     // 引擎重启后新连接是干净的：校准页还开着就重新订阅预览
@@ -414,6 +419,7 @@ function handle(message) {
       render_status(message);
       break;
     case "modules":
+      prompt_restart_if_needed(message);
       state.modules = message;
       if (state.view === "modules") {
         render_modules();
@@ -1851,6 +1857,51 @@ function el(tag, className, text) {
 function format_state(key) {
   const style = MODULE_STATE_STYLES[key] !== undefined ? MODULE_STATE_STYLES[key] : "";
   return { text: t(`state.${key}`), cls: style };
+}
+
+// 换启动模块、增删实例、启停模块都要重启引擎才生效。服务端在 modules 消息里用
+// restart_needed 告诉我们"配置和运行态对不上"，这里在它由 false 变 true 的那一刻弹一次窗。
+//
+// 【为什么不是每条消息都弹】用户点「稍后」之后配置仍然没生效，每条消息都弹等于拿弹窗
+// 挡住他继续操作；卡片上方的常驻提醒会一直在，随时能点工具栏的「重启引擎」。
+// 【为什么首帧只当基线】引擎冷启动、界面重连时配置本来就可能和运行态不一致
+// （上次实例没起来、模块坏了），一进来就弹窗是骚扰，而且重启后仍不一致时会无限循环。
+function prompt_restart_if_needed(data) {
+  const needed = !!(data && data.restart_needed);
+  if (!state.modules_synced) {
+    state.modules_synced = true;
+    // 首帧已经不一致：当作"已经提示过"，等下一次改动再提醒
+    state.restart_prompted = needed;
+    return;
+  }
+  if (!needed) {
+    // 重启完成（或配置被改回一致）：下一轮改动可以重新提醒
+    state.restart_prompted = false;
+    return;
+  }
+  if (state.restart_prompted) {
+    return;
+  }
+  state.restart_prompted = true;
+  show_restart_prompt();
+}
+
+async function show_restart_prompt() {
+  const restart = await ask_confirm({
+    title: t("modules.restart_prompt.title"),
+    message: t("modules.restart_prompt.message"),
+    confirmText: t("modules.restart_prompt.confirm"),
+    danger: false,
+  });
+  if (restart) {
+    // 断线时 send 会静默失败：弹窗点完没任何反应比"没生效"更让人迷惑
+    if (!send({ type: "restart_engine" })) {
+      show_toast(t("modules.restart_prompt.offline"), "error");
+    }
+    return;
+  }
+  // 选了「稍后」也要给一句落地的指引：否则用户会以为刚才那步没生效
+  show_toast(t("modules.restart_prompt.later"));
 }
 
 function render_modules() {
