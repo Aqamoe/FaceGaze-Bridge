@@ -38,6 +38,8 @@ config::OutputOptions sample() {
     out.vrchat_enabled = false;
     out.eye_mode       = "both";
     out.params_mode    = "v1";
+    out.face_mode      = "native";
+    out.eye_endpoints  = "off";
     out.vmc_enabled  = true;
     out.vmc_host     = "127.0.0.3";
     out.vmc_port     = 39540;
@@ -96,6 +98,12 @@ FGB_TEST(outputs_validate_rejects_bad_values) {
 
     options = {};
     options.eye_mode = "warp";
+    FGB_CHECK(!config::validate_outputs(options, error));
+    FGB_CHECK(!error.empty());
+
+    // 眼动端点只认 auto / on / off：写错了宁可报错，也别静默退回默认
+    options = {};
+    options.eye_endpoints = "sometimes";
     FGB_CHECK(!config::validate_outputs(options, error));
     FGB_CHECK(!error.empty());
 
