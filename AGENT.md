@@ -263,8 +263,10 @@ python tools/probe_sinks_stress.py --seconds 5
 python tools/probe_output_profiles.py
 
 # 校准存档：临时引擎上改形状 → 存默认存档（写自己的 default 槽位）→ 新建默认参数存档 →
-#           切回默认存档（调校必须还在）→ 存存档 → 恢复默认 → 应用 → /api/calibration 回读 →
-#           导出 → 恢复默认 → 导入 → 非校准文件被拒 → 删掉选中的那份（必须切回默认存档）→ 删除
+#           切回默认存档（调校必须还在）→ 自动保存（无改动不写盘 / 有改动写回且不动 .bak /
+#           存到不存在的存档被拒）→ 存存档 → 恢复默认 → 应用 → /api/calibration 回读 →
+#           导出 → 恢复默认 → 导入 → 非校准文件被拒 → 删掉选中的那份（必须切回默认存档）→
+#           删除 → 改一条后直接 quit（退出兜底必须落盘）
 python tools/probe_calibration_profiles.py
 
 # 崩溃捕获：故意空指针子进程，检查 dmp/说明文件
@@ -365,6 +367,7 @@ gh run watch <id> --exit-status
 | `FindWindow` 找不到自家窗口 | 另一个进程里按类名找隐藏窗口返回 0，`EnumWindows` 却能看到 | 不要用 `FindWindow` 做单实例唤醒；用 `PostMessageW(HWND_BROADCAST, 注册消息)`（ADR-0022 §4） |
 | 校准档案写坏 | 保存时断电/被杀，档案变成半截，下次启动校准全丢 | 用 `save_profile_atomic()`：`.tmp` → 旧档案留 `.bak` → `MoveFileExW(REPLACE_EXISTING)` |
 | 校准页滑杆"动了没反应" | 勾了启用但 lo/hi 还是 0..0 | `set_calibration_shape` 在"启用且跨度近 0"时给 0..1 默认；`capture_calibration` 跨度不足会明确回 error |
+| 调完校准直接关软件，改动"没了" | 页面已销毁、退出路径没写盘 | 改动手上有两个落盘点：页面在离开校准页/切存档/关窗时发 `autosave_calibration`，引擎在 `cmd_run` 主循环结束后调 `flush_calibration()`（必须在 `engine.stop()` 之前）。自动保存不轮转 `.bak`，也不要为不存在的存档名造文件（[ADR-0055](docs/adr/0055-calibration-autosave.md)） |
 | 引擎在 24 秒后 CPU 100% | 回放 `--replay-loop` 到 EOF 后整份文件在同一 tick 里无限重放 | `ReplaySource::poll()` 的 `elapsed` 必须在循环内重算（loop 会重置 `t0_`） |
 | 页面一卡/暂停，引擎就不动了 | 阻塞 socket 的 `send` 等对端读；`accept` 在无连接时还会再阻塞一次 | 监听/客户端 socket 都设非阻塞；accept 一次只收一个；出站缓冲 + 写集合，慢客户端丢弃（`net/ws_server.cpp`） |
 | 3D 模型与映射表对不上 | morph/区域改名后页面请求不到，或选中高亮为空 | 跑 `python tools/check_face_model.py`；资产由 `tools/bake_gnm_head.py` 从 GNM 权重烘焙，morph/区域名是契约 |
@@ -421,7 +424,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | →UI | `status`（总帧率、tick、OSC、头像、滤波、`modules[]` 每实例状态、`sources[]` 每源贡献与每源 `fps`） | 10 Hz |
 | →UI | `params`（数值数组，顺序同 `catalog`） | 10 Hz |
 | →UI | `gaze`（方向/俯仰偏航/聚散/置信度/fixation/saccade/head_pose） | 30 Hz |
-| →UI | `calibration`（88 个形状的 lo/hi/active + 视线 + 路径 + 未保存标记） | 连接时 / 任何校准改动后 |
+| →UI | `calibration`（88 个形状的 lo/hi/active + 视线 + 路径 + `dirty` 位；页面不再画"未保存"红点） | 连接时 / 任何校准改动后 |
 | →UI | `calibration_profiles`（命名校准存档名 + 文件路径 + 目录 + `selected`＝上次选中的存档 + `default_path`＝「默认存档」自己的文件） | 连接时 / 存/删存档后 / 切换选中后 |
 | →UI | `preview`（校准前 `raw[88]` + 校准后 `out[88]` + 视线 + seq） | 30 Hz，**只在校准页订阅时** |
 | →UI | `steamvr`（状态/原因/路径/registered/autolaunch/busy） | 连接时快照；每次检测/开关/移除完成后 |
@@ -434,8 +437,8 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | UI→ | `import_module` / `import_modules`（逗号分隔 id）/ `import_all` / `install_module_archive` / `delete_module` / `open_modules_dir` / `open_module_page`（只允许已安装模块或模块库条目登记的 `http(s)` 页面） | 模块管理 |
 | UI→ | `refresh_library` / `install_library` / `restart_engine` | VRCFT 模块库与重启（退出码 3） |
 | UI→ | `refresh_native_library` / `install_native_library`（`id` + 可选 `version`） | 原生模块库（install 会先校验 sha256 与包内清单） |
-| UI→ | `set_preview` / `set_calibration_shape` / `set_calibration_eye` / `capture_calibration` / `save_calibration` / `reload_calibration` / `reset_calibration` | 校准（实时生效，显式保存） |
-| UI→ | `save_calibration`（可选 `profile` 名）/ `create_calibration_profile`（`source=default/current`）/ `apply_calibration_profile` / `delete_calibration_profile` / `save_calibration_profile` | 命名校准存档：保存写选中存档 + `calibration.ini`；应用/新建会热加载，不重启引擎。`calibration.ini` 只是启动镜像，默认存档的内容在 `calibration-default.ini`；删掉选中的那份会切回默认存档（[ADR-0054](docs/adr/0054-default-calibration-archive-slot.md)） |
+| UI→ | `set_preview` / `set_calibration_shape` / `set_calibration_eye` / `capture_calibration` / `save_calibration` / `reload_calibration` / `reset_calibration` | 校准（实时生效；改动在离开校准页/切存档/关窗/退出时自动落盘，ADR-0055） |
+| UI→ | `save_calibration`（可选 `profile` 名）/ `autosave_calibration`（可选 `profile` 名）/ `create_calibration_profile`（`source=default/current`）/ `apply_calibration_profile` / `delete_calibration_profile` / `save_calibration_profile` | 命名校准存档：保存写选中存档 + `calibration.ini`；应用/新建会热加载，不重启引擎。`autosave_calibration` 只在有改动时落盘、不动 `.bak`（[ADR-0055](docs/adr/0055-calibration-autosave.md)）。`calibration.ini` 只是启动镜像，默认存档的内容在 `calibration-default.ini`；删掉选中的那份会切回默认存档（[ADR-0054](docs/adr/0054-default-calibration-archive-slot.md)） |
 | UI→ | `export_calibration` / `import_calibration`（可选 `path`、`profile`） | 校准档案导入导出（[ADR-0050](docs/adr/0050-calibration-file-import-export.md)）：系统文件对话框在后台线程弹，结果推 `calibration_file`；给 `path` 时同步完成（探针用） |
 | UI→ | `refresh_steamvr` / `set_steamvr_autolaunch` / `remove_steamvr_manifest` | SteamVR（后台线程执行，完成后推 `steamvr`） |
 | UI→ | `save_output_profile` / `apply_output_profile` / `delete_output_profile` | 命名输出预设（应用会写 outputs.ini，界面随后重启引擎） |

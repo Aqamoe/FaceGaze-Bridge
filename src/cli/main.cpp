@@ -1680,6 +1680,12 @@ int cmd_run(int argc, char** argv) {
         }
     }
 
+    // 退出前兜底：关窗会释放 WebView2，页面那条自动保存不一定来得及发，未落盘的校准
+    // 只能在这里存（ADR-0055）。放在 engine.stop() 之前：applier 还活着，profile 才是最新那份。
+    if (ipc) {
+        ipc->flush_calibration();
+    }
+
     engine.stop();
     if (gaze_session) {
         gaze_session->cancel(); // 退出时收掉 overlay，不留一个悬空圆点

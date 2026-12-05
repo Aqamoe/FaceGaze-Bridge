@@ -618,7 +618,7 @@ bool save_profile_atomic(const std::string& path, const CalibrationProfile& prof
 }
 
 bool save_profile_atomic(const std::filesystem::path& target, const CalibrationProfile& profile,
-                         std::string& error, std::string_view name) {
+                         std::string& error, std::string_view name, bool rotate_backup) {
     namespace fs = std::filesystem;
     std::error_code ec;
 
@@ -637,8 +637,9 @@ bool save_profile_atomic(const std::filesystem::path& target, const CalibrationP
         return false;
     }
 
-    // 旧档案留一份 .bak：用户拖错了一条 lo/hi 之后，这是唯一能拿回来的东西
-    if (fs::exists(target, ec)) {
+    // 旧档案留一份 .bak：用户拖错了一条 lo/hi 之后，这是唯一能拿回来的东西。
+    // 自动保存不轮转它：那份 .bak 要保住"上一次手动保存前的样子"，不是"一秒前的自己"。
+    if (rotate_backup && fs::exists(target, ec)) {
         fs::path backup = target;
         backup += ".bak";
         fs::copy_file(target, backup, fs::copy_options::overwrite_existing, ec);
@@ -764,7 +765,8 @@ bool list_calibration_archives(const std::filesystem::path& dir,
 }
 
 bool save_calibration_archive(const std::filesystem::path& dir, std::string_view name,
-                              const CalibrationProfile& profile, std::string& error) {
+                              const CalibrationProfile& profile, std::string& error,
+                              bool rotate_backup) {
     error.clear();
     if (!config::validate_profile_name(name, error)) {
         // 校验器是输出预设那一套，文案里写的是"预设"；这里是存档，换掉免得读起来对不上
@@ -811,7 +813,7 @@ bool save_calibration_archive(const std::filesystem::path& dir, std::string_view
         }
     }
     // 走原子保存：存档覆盖同样会留 .bak，"存错了"这件事不分当前档案还是存档
-    return save_profile_atomic(target, profile, error, name);
+    return save_profile_atomic(target, profile, error, name, rotate_backup);
 }
 
 bool load_calibration_archive(const std::filesystem::path& file, CalibrationProfile& out,

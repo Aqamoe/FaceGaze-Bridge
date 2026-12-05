@@ -494,41 +494,27 @@ def main():
         if not sent or sent[-1].get("profile") != "":
             failures.append(f"点导入没有发出 import_calibration：{RECEIVED}")
 
-        # 选择存档：先取消（必须退回原选择），再确认（必须真的发 apply）
+        # 选择存档：不再弹"改动会丢弃"（ADR-0055）——先把改动自动存回当前目标，再应用新存档。
+        # 两条命令按发送顺序处理，服务端先写旧的、再切新的，所以自动保存必须带旧存档名。
         RECEIVED.clear()
         client.evaluate("""(() => {
             const s = document.querySelector('#cal-archive');
             s.value = '夜间 直播';
             s.dispatchEvent(new Event('change'));
         })()""")
-        time.sleep(0.4)
-        modal = json.loads(client.evaluate("""JSON.stringify({
-            open: !document.querySelector('#modal').hidden,
-            text: document.querySelector('#modal-message').textContent,
-            value: document.querySelector('#cal-archive').value
-        })"""))
-        print("SWITCH-MODAL:", modal)
-        if not modal["open"] or "夜间 直播" not in modal["text"]:
-            failures.append(f"有未保存改动时切换存档没有确认框：{modal}")
-        client.evaluate("document.querySelector('#modal-cancel').click()")
-        time.sleep(0.3)
-        back = client.evaluate("document.querySelector('#cal-archive').value")
-        if back != "":
-            failures.append(f"取消切换后下拉没有退回「当前档案」：{back!r}")
-        if any(m.get("type") == "apply_calibration_profile" for m in RECEIVED):
-            failures.append("取消切换却仍然发出了 apply_calibration_profile")
-
-        client.evaluate("""(() => {
-            const s = document.querySelector('#cal-archive');
-            s.value = '夜间 直播';
-            s.dispatchEvent(new Event('change'));
-        })()""")
-        time.sleep(0.4)
-        client.evaluate("document.querySelector('#modal-ok').click()")
         time.sleep(0.5)
-        sent = [m for m in RECEIVED if m.get("type") == "apply_calibration_profile"]
-        if not sent or sent[-1].get("name") != "夜间 直播":
-            failures.append(f"确认切换后没有发出带名字的 apply_calibration_profile：{RECEIVED}")
+        modal_open = client.evaluate("!document.querySelector('#modal').hidden")
+        saved = [m for m in RECEIVED if m.get("type") == "autosave_calibration"]
+        applied = [m for m in RECEIVED if m.get("type") == "apply_calibration_profile"]
+        print("SWITCH:", saved, applied, "modal=", modal_open)
+        if modal_open:
+            failures.append("切换存档不该再弹确认框（改动会自动保存）")
+        if not saved or saved[-1].get("profile") != "":
+            failures.append(f"切换存档前没有把改动自动存回原目标：{RECEIVED}")
+        if not applied or applied[-1].get("name") != "夜间 直播":
+            failures.append(f"切换存档没有发出带名字的 apply_calibration_profile：{RECEIVED}")
+        if RECEIVED.index(saved[-1]) > RECEIVED.index(applied[-1]):
+            failures.append("自动保存应排在 apply 之前（否则存的是新存档）")
         shown_path = client.evaluate("document.querySelector('#cal-path').textContent")
         if not (shown_path or "").endswith("night.ini"):
             failures.append(f"选中存档后路径没有跟着切换：{shown_path!r}")
@@ -578,6 +564,22 @@ def main():
             failures.append(f"新建后路径行没有跟着切到新存档：{after_create['path']!r}")
         if "新建 副本" not in after_create["options"]:
             failures.append(f"新建的存档没有进下拉：{after_create['options']}")
+
+        # 离开校准页 = 结束这次编辑：自动保存回当前目标，并且不再弹"改动会丢弃"（ADR-0055）
+        if client.evaluate("!!document.querySelector('#cal-dirty')"):
+            failures.append("工具条还留着「未保存」红点（自动保存后不该再有）")
+        RECEIVED.clear()
+        client.evaluate("document.querySelector('.nav-item[data-page=\"status\"]').click()")
+        time.sleep(0.5)
+        left_saved = [m for m in RECEIVED if m.get("type") == "autosave_calibration"]
+        left_modal = client.evaluate("!document.querySelector('#modal').hidden")
+        print("LEAVE:", left_saved, "modal=", left_modal)
+        if not left_saved or left_saved[-1].get("profile") != "新建 副本":
+            failures.append(f"离开校准页没有把改动自动存回当前存档：{RECEIVED}")
+        if left_modal:
+            failures.append("离开校准页不该再弹确认框")
+        client.evaluate("document.querySelector('.nav-item[data-page=\"calibration\"]').click()")
+        time.sleep(1.2)
 
         line = stats["dotProfile"] or ""
         if "1.20" not in line or "-8.0" not in line:

@@ -167,10 +167,13 @@ std::filesystem::path calibration_default_slot_path(const std::filesystem::path&
 
 // 先把内容写进 .tmp，再把旧档案留一份 .bak，最后替换正式文件。
 // 直接覆写有个很难看的失败模式：写到一半断电/被杀，档案变成半截，下次启动校准全丢。
+// rotate_backup=false 时不动 .bak：自动保存（ADR-0055）每秒都在写，让它轮转等于把
+// "上一次好档案"变成"一秒前的自己"，手动保存的后悔药就没了。
 bool save_profile_atomic(const std::string& path, const CalibrationProfile& profile,
                          std::string& error);
 bool save_profile_atomic(const std::filesystem::path& path, const CalibrationProfile& profile,
-                         std::string& error, std::string_view name = {});
+                         std::string& error, std::string_view name = {},
+                         bool rotate_backup = true);
 
 // ---- 命名存档（roadmap 校准 → 多套校准切换）----
 //
@@ -192,8 +195,10 @@ std::filesystem::path default_calibration_archive_dir();
 bool list_calibration_archives(const std::filesystem::path& dir,
                                std::vector<CalibrationArchive>& out, std::string& error);
 // 同名覆盖（旧内容留 .bak），没有同名就新建。
+// rotate_backup=false 用于自动保存：不轮转 .bak（同 save_profile_atomic 的理由）。
 bool save_calibration_archive(const std::filesystem::path& dir, std::string_view name,
-                              const CalibrationProfile& profile, std::string& error);
+                              const CalibrationProfile& profile, std::string& error,
+                              bool rotate_backup = true);
 bool load_calibration_archive(const std::filesystem::path& file, CalibrationProfile& out,
                               std::string& name, std::string& error);
 bool delete_calibration_archive(const std::filesystem::path& dir, std::string_view name,

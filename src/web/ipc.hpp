@@ -149,6 +149,10 @@ public:
     // 引擎主循环里每帧调用。内部自带节流：状态与参数各 10 Hz 推送。
     void pump(int timeout_ms);
 
+    // 退出前兜底：把还没写盘的那套校准存回"选中的那一份"（ADR-0055）。页面这时可能已经
+    // 销毁（关窗即释放 WebView2），退出路径的保存只能由引擎侧做，不能指望页面的自动保存。
+    void flush_calibration();
+
 private:
     struct LogLine {
         int level = 2;
@@ -228,6 +232,11 @@ private:
     // 选回默认存档（reload_calibration）、删掉正在编辑的那份存档。只删文件/只改选中项
     // 而内存还留着上一份内容，就会出现"显示默认存档、跑的是别的存档的参数"。
     bool apply_calib_default_slot(std::string& error);
+    // 把内存里这套校准写回 selected_name 那一份（空 = 默认存档槽），并同步启动镜像。
+    // rotate_backup=false 用于自动保存/退出兜底：不动 .bak（ADR-0055）。
+    // 选中的存档已经不存在时直接失败，绝不"顺手把它建回来"。
+    bool save_calibration_now(const std::string& selected_name, bool rotate_backup,
+                              std::string& error);
     // 启动时补齐默认存档槽：升级上来的用户只有 calibration.ini，它那一套就是默认存档。
     void seed_calib_default_slot();
     // 写「SteamVR 退出后自动退出」并落盘；返回空串表示成功（没有路径可写也算成功）。

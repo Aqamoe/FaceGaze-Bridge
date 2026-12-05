@@ -251,6 +251,60 @@ def main():
                 print("FAIL 切回默认存档后启动镜像与默认存档的内容不一致")
                 return 1
 
+        # ---- 自动保存（ADR-0055）----
+        # 页面在"离开校准页 / 切换存档 / 关窗"时会发这个；引擎退出前还会自己兜底一次。
+        # ① 没有改动时不该写盘（切页很频繁，白白刷新时间戳、搅乱 .bak 都不划算）
+        slot_mtime = os.stat(default_slot).st_mtime_ns
+        bak_path = default_slot + ".bak"
+        bak_mtime = os.stat(bak_path).st_mtime_ns if os.path.isfile(bak_path) else None
+        send_json(sock, {"type": "autosave_calibration", "profile": ""})
+        ack, _ = wait_ack(sock, "autosave_calibration")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 自动保存失败：{ack}")
+            return 1
+        if os.stat(default_slot).st_mtime_ns != slot_mtime:
+            print("FAIL 没有改动时自动保存也写了盘")
+            return 1
+
+        # ② 有改动：写到"选中的那一份"（这里是默认存档槽），但不轮转 .bak
+        send_json(sock, {"type": "set_calibration_shape", "name": "JawOpen",
+                         "lo": 0.22, "hi": 0.92, "active": True})
+        wait_ack(sock, "set_calibration_shape")
+        send_json(sock, {"type": "autosave_calibration", "profile": ""})
+        ack, _ = wait_ack(sock, "autosave_calibration")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 自动保存改动失败：{ack}")
+            return 1
+        with open(default_slot, encoding="utf-8") as slot_file:
+            slot_text = slot_file.read()
+        if "JawOpen = 0.2200 0.9200" not in slot_text:
+            print(f"FAIL 自动保存没有写进默认存档：\n{slot_text[:400]}")
+            return 1
+        if bak_mtime is not None and os.stat(bak_path).st_mtime_ns != bak_mtime:
+            print("FAIL 自动保存轮转了 .bak（手动保存的后悔药被冲掉了）")
+            return 1
+        print("自动保存 → 默认存档已更新，.bak 未动")
+
+        # ③ 选中的存档已经不存在时必须失败，不能"顺手把它建回来"
+        send_json(sock, {"type": "set_calibration_shape", "name": "JawOpen",
+                         "lo": 0.23, "hi": 0.93, "active": True})
+        wait_ack(sock, "set_calibration_shape")
+        ghost = "不存在的存档"
+        send_json(sock, {"type": "autosave_calibration", "profile": ghost})
+        ack, _ = wait_ack(sock, "autosave_calibration")
+        if ack is None or ack.get("ok"):
+            print(f"FAIL 自动保存到不存在的存档没有被拒绝：{ack}")
+            return 1
+        ghost_files = [f for f in os.listdir(profiles_dir)
+                       if f.startswith(ghost)] if os.path.isdir(profiles_dir) else []
+        if ghost_files:
+            print(f"FAIL 自动保存凭空造出了存档文件：{ghost_files}")
+            return 1
+        print(f"自动保存到不存在的存档被拒绝：{ack.get('error')}")
+        # 把这一条改动清掉，后面的用例从确定状态开始
+        send_json(sock, {"type": "autosave_calibration", "profile": ""})
+        wait_ack(sock, "autosave_calibration")
+
         # 重名新建必须拒绝：否则一次手滑就把旧存档抹了
         send_json(sock, {"type": "create_calibration_profile", "name": NAME,
                          "source": "default"})
@@ -482,6 +536,28 @@ def main():
         if remaining:
             print(f"FAIL 存档目录仍有残留：{remaining}")
             return 1
+
+        # ---- 退出兜底（ADR-0055）----
+        # 关窗会释放 WebView2，页面那条自动保存不一定来得及发：引擎退出前必须自己存一次，
+        # 否则"改了滑杆直接关软件"就白改了。
+        send_json(sock, {"type": "set_calibration_shape", "name": "JawOpen",
+                         "lo": 0.42, "hi": 0.66, "active": True})
+        ack, _ = wait_ack(sock, "set_calibration_shape")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 退出前的改动没设上：{ack}")
+            return 1
+        send_json(sock, {"type": "quit"})
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            print("FAIL 引擎收到 quit 后没有退出")
+            return 1
+        with open(default_slot, encoding="utf-8") as slot_file:
+            slot_text = slot_file.read()
+        if "JawOpen = 0.4200 0.6600" not in slot_text:
+            print(f"FAIL 退出时没有把未落盘的校准存下来：\n{slot_text[:400]}")
+            return 1
+        print("退出兜底 → 未落盘的校准已写回默认存档")
     except Exception as exc:  # noqa: BLE001
         print(f"FAIL {exc}")
         ok = False

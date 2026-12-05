@@ -312,6 +312,40 @@ FGB_TEST(calibration_atomic_save_keeps_previous_as_backup) {
     FGB_CHECK(!std::filesystem::exists(path + ".tmp"));
 }
 
+FGB_TEST(calibration_atomic_save_can_skip_backup_rotation) {
+    // 自动保存（ADR-0055）每次都轮转 .bak 的话，"上一次手动保存前的样子"会被
+    // "一秒前的自己"冲掉；rotate_backup=false 时必须保留原来那份 .bak。
+    const std::string path = temp_path("auto_calib.ini");
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::filesystem::remove(path + ".bak", ec);
+
+    CalibrationProfile manual;
+    manual.shapes[index_of(Shape::JawOpen)].lo     = 0.10f;
+    manual.shapes[index_of(Shape::JawOpen)].hi     = 0.90f;
+    manual.shapes[index_of(Shape::JawOpen)].active = true;
+
+    std::string error;
+    FGB_CHECK(save_profile_atomic(path, manual, error));
+    // 手动保存一次，制造出"上一版"
+    CalibrationProfile saved = manual;
+    saved.shapes[index_of(Shape::JawOpen)].hi = 0.80f;
+    FGB_CHECK(save_profile_atomic(path, saved, error));
+
+    CalibrationProfile autosaved = manual;
+    autosaved.shapes[index_of(Shape::JawOpen)].hi = 0.60f;
+    FGB_CHECK(save_profile_atomic(path, autosaved, error, {}, /*rotate_backup=*/false));
+
+    // 正式档案是最新的那份
+    CalibrationProfile loaded;
+    FGB_CHECK(load_profile(path, loaded));
+    FGB_CHECK(std::fabs(loaded.shapes[index_of(Shape::JawOpen)].hi - 0.60f) < 1e-3f);
+    // .bak 还是手动保存前那次（0.90），没被自动保存覆盖成 0.80
+    CalibrationProfile backup;
+    FGB_CHECK(load_profile(path + ".bak", backup));
+    FGB_CHECK(std::fabs(backup.shapes[index_of(Shape::JawOpen)].hi - 0.90f) < 1e-3f);
+}
+
 // ---------------------------------------------------------------------------
 // 命名存档
 // ---------------------------------------------------------------------------

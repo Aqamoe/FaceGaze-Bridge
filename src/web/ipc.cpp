@@ -2110,6 +2110,76 @@ bool IpcServer::apply_calib_default_slot(std::string& error) {
     return true;
 }
 
+// 保存的唯一实现：手动「保存」、页面自动保存、退出兜底都走这里，免得三处各写一遍
+// "先写存档再写镜像"（ADR-0054 的顺序要求）。selected_name 为空 = 默认存档槽。
+bool IpcServer::save_calibration_now(const std::string& selected_name, bool rotate_backup,
+                                     std::string& error) {
+    error.clear();
+    if (ctx_.calib == nullptr) {
+        error = "calibration not available";
+        return false;
+    }
+    if (ctx_.calib_path.empty()) {
+        error = "no calibration path";
+        return false;
+    }
+    const params::CalibrationProfile profile = ctx_.calib->profile();
+
+    if (!selected_name.empty()) {
+        // 存到一份已经不存在的存档上等于凭空把它复活（删掉的东西过一会儿自己回来了），
+        // 所以先确认它还在。自动保存是"顺手"发生的，更不能悄悄造文件。
+        std::vector<params::CalibrationArchive> archives;
+        std::string list_error;
+        if (!params::list_calibration_archives(ctx_.calib_archives_dir, archives, list_error)) {
+            error = list_error;
+            return false;
+        }
+        bool exists = false;
+        for (const params::CalibrationArchive& archive : archives) {
+            exists = exists || archive.name == selected_name;
+        }
+        if (!exists) {
+            error = "存档不存在：" + selected_name;
+            return false;
+        }
+        if (!params::save_calibration_archive(ctx_.calib_archives_dir, selected_name, profile,
+                                              error, rotate_backup)) {
+            return false;
+        }
+    } else if (!params::save_profile_atomic(calib_default_slot(), profile, error, {},
+                                            rotate_backup)) {
+        return false;
+    }
+
+    // 启动镜像：引擎下次启动读的是它，不跟过去这次保存就活不过重启
+    if (!params::save_profile_atomic(ctx_.calib_path, profile, error, {}, rotate_backup)) {
+        return false;
+    }
+    saved_profile_ = profile;
+    calib_loaded_  = true;
+    return true;
+}
+
+// 退出兜底（ADR-0055）。关窗就会释放 WebView2，页面那条"自动保存"不一定来得及发；
+// 引擎退出前这一把是"编辑不会白做"的最后一道保险。没有改动就不写盘。
+void IpcServer::flush_calibration() {
+    if (ctx_.calib == nullptr || ctx_.calib_path.empty()) {
+        return;
+    }
+    if (ctx_.calib->profile() == saved_profile_) {
+        return;
+    }
+    const std::string& name = ctx_.settings.calibration_archive;
+    std::string error;
+    if (!save_calibration_now(name, /*rotate_backup=*/false, error)) {
+        // 存不进去（磁盘满/只读/存档被删）不该把退出卡住，但用户得知道改动没落盘
+        FGB_WARN(kTag, "退出前自动保存校准失败：%s", error.c_str());
+        return;
+    }
+    FGB_INFO(kTag, "退出前已保存校准：%s",
+             name.empty() ? path_to_utf8(calib_default_slot()).c_str() : name.c_str());
+}
+
 std::string IpcServer::set_exit_with_steamvr(bool enabled) {
     if (ctx_.outputs.steamvr_exit_with_steamvr == enabled) {
         return {};
@@ -2464,46 +2534,45 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             }
         }
     } else if (has_type && type == "save_calibration") {
-        if (ctx_.calib == nullptr) {
-            error = "calibration not available";
-        } else if (ctx_.calib_path.empty()) {
-            error = "no calibration path";
-        } else {
-            const params::CalibrationProfile profile = ctx_.calib->profile();
-            // 下拉里选中了命名存档时，保存要写回那份存档：正常保存就是更新"当前这份存档"，
-            // 只写 calibration.ini 会让存档内容与界面上的选择分叉
-            std::string archive_name;
-            const bool has_archive =
-                json::field_string(text, "profile", archive_name) && !archive_name.empty();
-            // 选中「默认存档」时同理：它有自己的文件（ADR-0054），calibration.ini 只是
-            // 启动镜像——写镜像不写槽位，下次切回默认存档就回到上一份旧内容
-            const std::filesystem::path slot = calib_default_slot();
-            std::string save_error;
-            bool target_ok = true;
+        std::string archive_name;
+        const bool has_archive =
+            json::field_string(text, "profile", archive_name) && !archive_name.empty();
+        std::string save_error;
+        // 手动保存轮转 .bak：那是"上一次保存前的样子"，用户拖错之后靠它回退
+        if (save_calibration_now(archive_name, /*rotate_backup=*/true, save_error)) {
+            calibration_changed = true;
+            ok                  = true;
+            const std::string target =
+                has_archive ? archive_name : path_to_utf8(calib_default_slot());
+            ack_message = (has_archive ? "校准已保存到存档：" : "校准已保存：") + target;
             if (has_archive) {
-                target_ok = params::save_calibration_archive(ctx_.calib_archives_dir, archive_name,
-                                                             profile, save_error);
-            } else {
-                target_ok = params::save_profile_atomic(slot, profile, save_error);
+                calib_archives_touched = true;
+                // 保存目标就是这份存档：一并记住，重启后下拉停在同一项
+                remember_cal_archive(archive_name);
             }
-            if (!target_ok) {
-                // 先写"用户以为的那个文件"再写启动镜像：前面失败就整体失败，
-                // 避免两个文件内容不一致
-                error = save_error;
-            } else if (params::save_profile_atomic(ctx_.calib_path, profile, save_error)) {
-                saved_profile_      = profile;
-                calib_loaded_       = true;
+            FGB_INFO(kTag, "校准档案已保存：%s（%zu 个形状）", target.c_str(),
+                     ctx_.calib->profile().active_shape_count());
+        } else {
+            error = save_error;
+        }
+    } else if (has_type && type == "autosave_calibration") {
+        // 页面在"离开校准页 / 切换存档 / 关窗"时静默落盘（ADR-0055）：没有改动就不写，
+        // 免得每次切页都刷新文件时间、把 .bak 一起搅乱
+        std::string archive_name;
+        json::field_string(text, "profile", archive_name);
+        if (ctx_.calib == nullptr) {
+            ok = true;
+        } else if (ctx_.calib->profile() == saved_profile_) {
+            ok = true;
+        } else {
+            std::string save_error;
+            if (save_calibration_now(archive_name, /*rotate_backup=*/false, save_error)) {
                 calibration_changed = true;
                 ok                  = true;
-                const std::string target = has_archive ? archive_name : path_to_utf8(slot);
-                ack_message = (has_archive ? "校准已保存到存档：" : "校准已保存：") + target;
-                if (has_archive) {
+                ack_message         = "已自动保存校准";
+                if (!archive_name.empty()) {
                     calib_archives_touched = true;
-                    // 保存目标就是这份存档：一并记住，重启后下拉停在同一项
-                    remember_cal_archive(archive_name);
                 }
-                FGB_INFO(kTag, "校准档案已保存：%s（%zu 个形状）", target.c_str(),
-                         profile.active_shape_count());
             } else {
                 error = save_error;
             }

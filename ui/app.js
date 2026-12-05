@@ -4513,18 +4513,9 @@ async function on_cal_archive_change() {
     return;
   }
 
-  const dirty = !!(state.calibration && state.calibration.dirty);
-  if (dirty && !(await ask_confirm({
-    title: t("calibration.archive.switch"),
-    message: t("calibration.archive.switch_confirm", {
-      name: value || t("calibration.archive.current"),
-    }),
-    danger: true,
-  }))) {
-    render_cal_archive(); // 取消：下拉退回原来的选择
-    return;
-  }
-
+  // 切换 = "离开这一份"：先把还没落盘的改动写回当前目标，再应用新的（ADR-0055）。
+  // 两条命令按发送顺序处理，所以写的一定是切换前那份存档。
+  autosave_calibration();
   state.cal_selected_prev = previous;
   state.cal_selected = value;
   if (!value) {
@@ -4555,6 +4546,8 @@ async function create_cal_archive(source) {
     show_toast(t("calibration.archive.name_required"), "error");
     return;
   }
+  // 新建会立刻应用"全透传"或"当前这套"，当前存档的未落盘改动先写回去，别让新建顺手抹掉它
+  autosave_calibration();
   state.cal_profile_pending = { action: "create", name };
   send({ type: "create_calibration_profile", name, source });
 }
@@ -4603,15 +4596,18 @@ function import_calibration_page() {
   send({ type: "import_calibration", profile: state.cal_selected || "" });
 }
 
-async function reload_calibration_page() {
-  const dirty = state.calibration && state.calibration.dirty;
-  if (dirty && !(await ask_confirm({
-    title: t("calibration.reload"),
-    message: t("calibration.reload_confirm"),
-    danger: true,
-  }))) {
+// 自动保存（ADR-0055）：离开校准页 / 切换存档 / 关窗时把还没落盘的改动写回"选中的那一份"。
+// 服务端自己判断有没有改动、该写哪儿，页面不先看 dirty——少一处本地与远端会分叉的状态。
+function autosave_calibration() {
+  if (!(state.calibration && state.calibration.available)) {
     return;
   }
+  send({ type: "autosave_calibration", profile: state.cal_selected || "" });
+}
+
+function reload_calibration_page() {
+  // 自动保存之后磁盘就是内存那套，重新加载只剩一个用途：读入用户在外部手改过的文件。
+  // 所以不再问"会丢弃未保存的改动"——那种情况已经不存在了
   const name = state.cal_selected || "";
   if (name) {
     // 命名存档没有单独的"重读"命令：应用就是把它读出来并写成启动档案
@@ -4636,7 +4632,8 @@ function render_calibration() {
     $(id).disabled = !available;
   }
   render_cal_archive();
-  $("cal-dirty").hidden = !data.dirty;
+  // 不再有"未保存"标记（ADR-0055）：改动会在离开校准页/切换存档/关窗/退出时自动落盘，
+  // 一直挂着一个红点只会让用户以为又出了什么没存上的事。dirty 字段仍由服务端给，探针用。
 
   const shapes = data.shapes || [];
   // 语言也进签名：切语言后按钮上的「取当前」得跟着换；face_map 到了要补「仅数值」
@@ -5489,17 +5486,10 @@ async function switch_page(page) {
   if (state.view === page) {
     return;
   }
-  // 校准是"改了立即生效、保存才落盘"：走之前问一句，别让用户以为已经存下来了
-  if (state.view === "calibration" && state.calibration && state.calibration.dirty) {
-    const leave = await ask_confirm({
-      title: t("calibration.unsaved"),
-      message: t("calibration.leave_confirm"),
-      confirmText: t("calibration.leave_ok"),
-      danger: false,
-    });
-    if (!leave) {
-      return;
-    }
+  // 离开校准页 = 结束这次编辑：把改动写回选中的存档（ADR-0055）。不再问"改动会丢弃"——
+  // 用户离开后不会回来点保存，问了也只是多一次点击
+  if (state.view === "calibration") {
+    autosave_calibration();
   }
 
   state.view = page;
@@ -5959,6 +5949,16 @@ function wire() {
       state.socket.close();
     }
   });
+
+  // 关窗/收进托盘时 WebView2 会被整套释放（ADR-0052），页面随即消失：趁还能发消息
+  // 先落盘一次（ADR-0055）。visibilitychange 与 pagehide 都挂——不同 WebView2 版本
+  // 触发顺序不一样，多挂一个只是可能多发一条 autosave，服务端会按"没改动"跳过。
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      autosave_calibration();
+    }
+  });
+  window.addEventListener("pagehide", autosave_calibration);
 }
 
 // ---------- 自动更新（ADR-0036）----------

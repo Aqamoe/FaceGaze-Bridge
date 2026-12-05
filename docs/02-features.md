@@ -138,6 +138,9 @@ OSCQuery 不可用时回退到"日志头像 ID + 本地 JSON"。状态页「参�
 - 「取当前」把一个动作的瞬时值写成 lo 或 hi；视线可以"取当前视线为中心"
 - 保存到 `%LOCALAPPDATA%\FaceGazeBridge\calibration.ini`（原子写，旧版留 `.bak`），
   下次启动自动加载；`--calibration` 显式档案优先
+- 自动保存：离开校准页 / 切换存档 / 关窗 / 退出软件时把改动写回当前选中的存档，
+  引擎退出前还有一次兜底；「保存」仍在，表示"立刻落盘"，
+  见 [ADR-0055](adr/0055-calibration-autosave.md)
 - 命名存档：工具条下拉里直接切换/新建整套校准（`calibration-profiles\*.ini`），
   「保存」写回当前选中的存档，见 [ADR-0049](adr/0049-named-calibration-archives.md)；
   「默认存档」自己存在 `calibration-default.ini` 里，`calibration.ini` 只是启动镜像，
