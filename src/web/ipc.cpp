@@ -536,6 +536,10 @@ bool IpcServer::start(std::uint16_t port, std::string& error) {
         recent_logs_.push_back(std::move(line));
     });
 
+    // 「默认存档」的内容放在自己的文件里（ADR-0054）：升级上来的用户只有
+    // calibration.ini，那一套就是他眼里的默认存档，先原样抄一份过去。
+    seed_calib_default_slot();
+
     FGB_INFO(kTag, "控制面 IPC：ws://127.0.0.1:%u/ws", static_cast<unsigned>(server_.port()));
     if (!ctx_.ui_dir.empty()) {
         FGB_INFO(kTag, "界面页面：http://127.0.0.1:%u/（%s）", static_cast<unsigned>(server_.port()),
@@ -1246,6 +1250,8 @@ void IpcServer::build_calibration(std::string& out) {
     writer.key("type").str("calibration");
     writer.key("available").boolean(available);
     writer.key("path").str(path_to_utf8(ctx_.calib_path));
+    // 默认"启动档案"的路径；「默认存档」那份内容自己的文件另有其址，
+    // 见 calibration_profiles 的 default_path（ADR-0054）
     writer.key("default_path").str(path_to_utf8(params::default_calibration_path()));
     // dirty 是"内存里的档案和磁盘上的不一样"：界面据此决定要不要提示未保存
     writer.key("dirty").boolean(available && profile != saved_profile_);
@@ -1347,6 +1353,9 @@ void IpcServer::build_calibration_profiles(std::string& out) const {
         writer.str(path_to_utf8(archive.path));
     }
     writer.arr_end();
+    // 「默认存档」的落点（ADR-0054）：calibration.ini 是启动镜像，应用命名存档会被覆盖，
+    // 默认存档本身存在这份文件里。界面选中「默认存档」时路径行显示它。
+    writer.key("default_path").str(path_to_utf8(calib_default_slot()));
     writer.obj_end();
 }
 
@@ -2033,6 +2042,74 @@ void IpcServer::remember_cal_archive(const std::string& name) {
     }
 }
 
+// 「默认存档」这份存档自己的文件（ADR-0054）。calib_path 为空（极简测试环境）时
+// 返回空路径，调用方本来就都在 calib_path 非空的分支里。
+std::filesystem::path IpcServer::calib_default_slot() const {
+    return params::calibration_default_slot_path(ctx_.calib_path);
+}
+
+// 升级/首次运行：除 calibration.ini 之外没有默认存档槽，而 calibration.ini 里放的就是
+// 用户眼里的默认存档（旧版本没有独立槽位），原样抄一份过去，别让人一升级就少一套调校。
+// 已经存在就不动：槽位是默认存档唯一的权威副本，启动时覆盖等于每次重启都回滚。
+void IpcServer::seed_calib_default_slot() {
+    if (ctx_.calib_path.empty()) {
+        return;
+    }
+    const std::filesystem::path slot = calib_default_slot();
+    if (slot.empty()) {
+        return;
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(slot, ec)) {
+        return;
+    }
+    params::CalibrationProfile profile;
+    if (!params::load_profile(ctx_.calib_path, profile)) {
+        // calibration.ini 都读不出来时把内存里这套写过去：面板模式装的 applier
+        // 至少有一份全透传的档案，槽位有文件比空着好（空着会被当成"没保存过"）
+        if (ctx_.calib == nullptr) {
+            return;
+        }
+        profile = ctx_.calib->profile();
+    }
+    std::string error;
+    if (!params::save_profile_atomic(slot, profile, error)) {
+        FGB_WARN(kTag, "默认存档槽创建失败：%s", error.c_str());
+        return;
+    }
+    FGB_INFO(kTag, "默认存档槽已就位：%s", path_to_utf8(slot).c_str());
+}
+
+// 把「默认存档」读回内存（读的是它自己的槽位，不是 calibration.ini——后者可能刚被
+// 某份命名存档覆盖过），并把启动镜像同步成同一套：只改内存不写镜像，这次切换就活不过重启。
+// 调用方负责置 calibration_changed / ok / ack_message。
+bool IpcServer::apply_calib_default_slot(std::string& error) {
+    error.clear();
+    if (ctx_.calib == nullptr) {
+        error = "calibration not available";
+        return false;
+    }
+    if (ctx_.calib_path.empty()) {
+        error = "no calibration path";
+        return false;
+    }
+    const std::filesystem::path slot = calib_default_slot();
+    params::CalibrationProfile profile;
+    if (!params::load_profile(slot, profile)) {
+        error = "读取失败：" + path_to_utf8(slot);
+        return false;
+    }
+    std::string save_error;
+    if (!params::save_profile_atomic(ctx_.calib_path, profile, save_error)) {
+        error = save_error;
+        return false;
+    }
+    ctx_.calib->set_profile(profile);
+    saved_profile_ = profile;
+    calib_loaded_  = true;
+    return true;
+}
+
 std::string IpcServer::set_exit_with_steamvr(bool enabled) {
     if (ctx_.outputs.steamvr_exit_with_steamvr == enabled) {
         return {};
@@ -2398,27 +2475,34 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             std::string archive_name;
             const bool has_archive =
                 json::field_string(text, "profile", archive_name) && !archive_name.empty();
+            // 选中「默认存档」时同理：它有自己的文件（ADR-0054），calibration.ini 只是
+            // 启动镜像——写镜像不写槽位，下次切回默认存档就回到上一份旧内容
+            const std::filesystem::path slot = calib_default_slot();
             std::string save_error;
-            if (has_archive &&
-                !params::save_calibration_archive(ctx_.calib_archives_dir, archive_name, profile,
-                                                  save_error)) {
-                // 先写存档再写启动档案：存档失败就整体失败，避免两个文件内容不一致
+            bool target_ok = true;
+            if (has_archive) {
+                target_ok = params::save_calibration_archive(ctx_.calib_archives_dir, archive_name,
+                                                             profile, save_error);
+            } else {
+                target_ok = params::save_profile_atomic(slot, profile, save_error);
+            }
+            if (!target_ok) {
+                // 先写"用户以为的那个文件"再写启动镜像：前面失败就整体失败，
+                // 避免两个文件内容不一致
                 error = save_error;
             } else if (params::save_profile_atomic(ctx_.calib_path, profile, save_error)) {
                 saved_profile_      = profile;
                 calib_loaded_       = true;
                 calibration_changed = true;
                 ok                  = true;
-                ack_message = has_archive
-                                  ? "校准已保存到存档：" + archive_name
-                                  : "校准已保存：" + path_to_utf8(ctx_.calib_path);
+                const std::string target = has_archive ? archive_name : path_to_utf8(slot);
+                ack_message = (has_archive ? "校准已保存到存档：" : "校准已保存：") + target;
                 if (has_archive) {
                     calib_archives_touched = true;
                     // 保存目标就是这份存档：一并记住，重启后下拉停在同一项
                     remember_cal_archive(archive_name);
                 }
-                FGB_INFO(kTag, "校准档案已保存：%s（%zu 个形状）",
-                         (has_archive ? archive_name : path_to_utf8(ctx_.calib_path)).c_str(),
+                FGB_INFO(kTag, "校准档案已保存：%s（%zu 个形状）", target.c_str(),
                          profile.active_shape_count());
             } else {
                 error = save_error;
@@ -2468,6 +2552,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                                                        rollback_error);
                     error = save_error;
                 } else {
+                    // 这里只写启动镜像，不动默认存档槽（ADR-0054）：源就是"全透传"或
+                    // "当前这套"，都不属于默认存档，默认存档的调校必须原样留着
                     ctx_.calib->set_profile(profile);
                     saved_profile_         = profile;
                     calib_loaded_          = true;
@@ -2530,6 +2616,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                     error = "no calibration path";
                 } else if (!params::save_profile_atomic(ctx_.calib_path, loaded, save_error)) {
                     // 先写盘再热加载：写不进去就保持现状，不留下"界面换了、重启又回去了"
+                    // 写的是启动镜像，默认存档槽（calib_default_slot）不动——那份存档的
+                    // 调校跟这里的命名存档不是一套东西（ADR-0054）
                     error = save_error;
                 } else {
                     ctx_.calib->set_profile(loaded);
@@ -2545,13 +2633,33 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                              path_to_utf8(ctx_.calib_path).c_str());
                 }
             }
-        } else if (params::delete_calibration_archive(ctx_.calib_archives_dir, name, error)) {
-            ok                     = true;
-            calib_archives_touched = true;
-            ack_message            = "存档「" + name + "」已删除";
-            // 删掉的正是记住的那份：下次启动不能再停在一个不存在的选项上
-            if (ctx_.settings.calibration_archive == name) {
-                remember_cal_archive({});
+        } else if (type == "delete_calibration_profile") {
+            // 删掉的正是"正在编辑的那一份"时，界面会把它从选中项上摘掉、退回「默认存档」。
+            // 只删文件不清内存，就成了"显示默认存档、跑的是已删除存档的参数"——而且这时
+            // 按「保存」会把那份已删存档的内容写进默认存档槽，把真正的默认存档覆盖掉。
+            // 所以这里等价于一次"切回默认存档"：读槽位、写镜像、热加载（ADR-0054）。
+            const bool was_edited = ctx_.settings.calibration_archive == name;
+            std::string delete_error;
+            if (!params::delete_calibration_archive(ctx_.calib_archives_dir, name, delete_error)) {
+                error = delete_error;
+            } else {
+                ok                     = true;
+                calib_archives_touched = true;
+                if (!was_edited) {
+                    ack_message = "存档「" + name + "」已删除";
+                } else {
+                    // 删掉的那份已经不存在了：选中项必须回到默认存档，不能停在不存在的名字上
+                    remember_cal_archive({});
+                    std::string slot_error;
+                    if (apply_calib_default_slot(slot_error)) {
+                        calibration_changed = true;
+                        ack_message = "存档「" + name + "」已删除，已切回默认存档";
+                    } else {
+                        // 存档确实删掉了：切不回默认存档是另一件事，不能把删除报成失败
+                        ack_message = "存档「" + name + "」已删除（默认存档读取失败：" + slot_error +
+                                      "）";
+                    }
+                }
             }
         }
     } else if (has_type && type == "reload_calibration") {
@@ -2559,21 +2667,14 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             error = "calibration not available";
         } else if (ctx_.calib_path.empty()) {
             error = "no calibration path";
-        } else {
-            params::CalibrationProfile profile;
-            if (!params::load_profile(ctx_.calib_path, profile)) {
-                error = "读取失败：" + path_to_utf8(ctx_.calib_path);
-            } else {
-                ctx_.calib->set_profile(profile);
-                saved_profile_      = profile;
-                calib_loaded_       = true;
-                calibration_changed = true;
-                ok                  = true;
-                ack_message         = "已重新加载校准档案";
-                // 下拉选的是「默认存档」：记住它，下次启动不要再弹回某份命名存档
-                remember_cal_archive({});
-                calib_archives_touched = true;
-            }
+        } else if (apply_calib_default_slot(error)) {
+            // 这个命令只服务下拉里的「默认存档」（选中命名存档时界面走 apply_calibration_profile）
+            calibration_changed = true;
+            ok                  = true;
+            ack_message         = "已重新加载校准档案";
+            // 下拉选的是「默认存档」：记住它，下次启动不要再弹回某份命名存档
+            remember_cal_archive({});
+            calib_archives_touched = true;
         }
     } else if (has_type && type == "reset_calibration") {
         if (ctx_.calib == nullptr) {
@@ -4303,6 +4404,11 @@ bool IpcServer::import_calibration_file(const std::filesystem::path& source,
     // 只改内存会让下拉指向的文件与页面显示的内容分叉（同 save_calibration 的理由）。
     if (!profile_name.empty() && !ctx_.calib_archives_dir.empty() &&
         !params::save_calibration_archive(ctx_.calib_archives_dir, profile_name, loaded, error)) {
+        return false;
+    }
+    // 没选命名存档 = 导进「默认存档」：它有自己的槽位（ADR-0054），
+    // 只写启动镜像会让这次导入在下次切回默认存档时消失
+    if (profile_name.empty() && !params::save_profile_atomic(calib_default_slot(), loaded, error)) {
         return false;
     }
     if (!params::save_profile_atomic(ctx_.calib_path, loaded, error)) {

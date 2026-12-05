@@ -220,6 +220,16 @@ private:
     // 记住校准页下拉里选中的存档（空 = 默认存档）。下次启动界面停在这一项上，
     // 否则每次重开都弹回默认存档，用户会以为自己选的存档没生效。
     void remember_cal_archive(const std::string& name);
+    // 「默认存档」这份存档自己的文件（ADR-0054）。calibration.ini 只是启动镜像：
+    // 应用/新建任何命名存档都会把它覆盖成那份存档的内容，所以默认存档的修改必须
+    // 另存一份，切回来时读这一份，否则新建一次存档就把默认存档的调校抹掉了。
+    std::filesystem::path calib_default_slot() const;
+    // 把「默认存档」读回内存并同步写启动镜像。下拉退到「默认存档」的每条路径都要走它：
+    // 选回默认存档（reload_calibration）、删掉正在编辑的那份存档。只删文件/只改选中项
+    // 而内存还留着上一份内容，就会出现"显示默认存档、跑的是别的存档的参数"。
+    bool apply_calib_default_slot(std::string& error);
+    // 启动时补齐默认存档槽：升级上来的用户只有 calibration.ini，它那一套就是默认存档。
+    void seed_calib_default_slot();
     // 写「SteamVR 退出后自动退出」并落盘；返回空串表示成功（没有路径可写也算成功）。
     // 自启动开关从关打到开时，这个函数会被顺手调用一次（ADR-0047）。
     std::string set_exit_with_steamvr(bool enabled);

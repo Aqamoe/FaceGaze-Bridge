@@ -139,7 +139,10 @@ OSCQuery 不可用时回退到"日志头像 ID + 本地 JSON"。状态页「参�
 - 保存到 `%LOCALAPPDATA%\FaceGazeBridge\calibration.ini`（原子写，旧版留 `.bak`），
   下次启动自动加载；`--calibration` 显式档案优先
 - 命名存档：工具条下拉里直接切换/新建整套校准（`calibration-profiles\*.ini`），
-  「保存」写回当前选中的存档，见 [ADR-0049](adr/0049-named-calibration-archives.md)
+  「保存」写回当前选中的存档，见 [ADR-0049](adr/0049-named-calibration-archives.md)；
+  「默认存档」自己存在 `calibration-default.ini` 里，`calibration.ini` 只是启动镜像，
+  所以切换/新建命名存档不会动默认存档的调校，见
+  [ADR-0054](adr/0054-default-calibration-archive-slot.md)
 - 导入 / 导出：工具条两个按钮走系统文件对话框，把整套校准（含自定义曲线）写成
   一个可带走的 `.ini`，或从这样的文件读回来并立即生效，
   见 [ADR-0050](adr/0050-calibration-file-import-export.md)

@@ -599,6 +599,19 @@ std::filesystem::path default_calibration_path() {
     return std::filesystem::path{"calibration.ini"};
 }
 
+std::filesystem::path calibration_default_slot_path(const std::filesystem::path& calibration_path) {
+    if (calibration_path.empty()) {
+        return {};
+    }
+    // 同目录、同主名加 -default 后缀：--calibration 指到临时目录时也自动跟着走，
+    // 不会把默认存档写到用户的 %LOCALAPPDATA% 里去。全程走 path 的宽字符接口，
+    // 不经过窄字符串——中文用户名下的 ANSI 转换会变成乱码（ADR-0027 踩过）。
+    std::filesystem::path slot = calibration_path;
+    slot.replace_extension(); // 去掉 .ini
+    slot += config::path_from_utf8("-default.ini");
+    return slot;
+}
+
 bool save_profile_atomic(const std::string& path, const CalibrationProfile& profile,
                          std::string& error) {
     return save_profile_atomic(std::filesystem::path{path}, profile, error);

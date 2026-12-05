@@ -302,10 +302,13 @@ const state = {
   pending_vrss_run: false,
   output_profiles: { profiles: [], active: "", dir: "" },
   profile_pending: null, // {action, name}：ack 回来时用本地化文案提示
-  calibration_profiles: { profiles: [], paths: [], dir: "", available: false },
-  cal_selected: "",          // 当前编辑的存档名；空串 = 默认存档（calibration.ini）
+  calibration_profiles: { profiles: [], paths: [], dir: "", default_path: "", available: false },
+  cal_selected: "",          // 当前编辑的存档名；空串 = 默认存档（calibration-default.ini）
   cal_selected_prev: "",     // 切换/应用失败时退回上一个选择
   cal_selected_ready: false, // 是否已经采用过服务端记住的选中存档（只在首条清单时一次）
+  // 刚新建、清单广播还没到的那一份。ack 比 calibration_profiles 先到，
+  // 这时列表里还没有新名字，不认这一项就会把它当成"存档被删了"退回默认存档
+  cal_selected_pending: "",
   cal_profile_pending: null, // {action, name}：存档操作 ack 回来时提示
   update_info: null,
   update: null,              // 最近一次 update 快照（引擎是唯一事实来源）
@@ -540,6 +543,7 @@ function handle(message) {
         profiles: message.profiles || [],
         paths: message.paths || [],
         dir: message.dir || "",
+        default_path: message.default_path || "",
         available: !!message.available,
       };
       // 上次选中的存档由服务端存在 settings.ini 里：首条清单到达时按它初始化下拉，
@@ -549,6 +553,9 @@ function handle(message) {
         state.cal_selected = message.selected || "";
         state.cal_selected_ready = true;
       }
+      // 新建时先记下的那个名字只用于"ack 已回、清单未到"这一段：
+      // 清单一到就以服务端的列表为准（在不在里面都算有结论）
+      state.cal_selected_pending = "";
       render_cal_archive();
       break;
     case "calibration_file":
@@ -695,6 +702,7 @@ function handle(message) {
         state.cal_profile_pending = null;
         if (pending) {
           state.cal_selected = pending.name; // 新建即选中：列表广播随后到
+          state.cal_selected_pending = pending.name; // 列表里还没有它，先按名字挂着
         }
         show_toast(t("calibration.archive.created", { name: pending ? pending.name : "" }));
         render_cal_archive();
@@ -4392,8 +4400,9 @@ function sync_slider(id, value, digits) {
 }
 
 // 校准存档：下拉就是"现在在编辑哪一份档案"。
-//  - 「默认存档」= calibration.ini（启动档案），保存写它；
-//  - 命名存档 = 选中即应用（同时写成启动档案），保存写回那份文件；
+//  - 「默认存档」= calibration-default.ini（它自己那份），保存写它；
+//    calibration.ini 只是启动镜像，应用/新建命名存档只会覆盖镜像，见 ADR-0054；
+//  - 命名存档 = 选中即应用（同时写成启动镜像），保存写回那份文件；
 //  - 下拉底部的动作项负责新建（默认参数 / 复制当前）与删除。
 // 服务端不推 active：88 条滑杆每改一次都会让"当前等于哪份存档"失效；
 // 但会推 selected（上次选中哪份），打开软件时据此恢复下拉——存档内容在应用时就写进
@@ -4407,6 +4416,11 @@ function cal_archive_selected_path() {
   const index = (data.profiles || []).indexOf(state.cal_selected || "");
   if (index >= 0 && data.paths && data.paths[index]) {
     return data.paths[index];
+  }
+  // 「默认存档」有自己的文件：calibration.ini 只是启动镜像，切到命名存档时会被覆盖，
+  // 所以选中它时要把真正在编辑的那份显示出来，不能显示镜像（ADR-0054）
+  if (!state.cal_selected && data.default_path) {
+    return data.default_path;
   }
   return state.calibration ? (state.calibration.path || "") : "";
 }
@@ -4432,15 +4446,21 @@ function render_cal_archive() {
   }
   const data = state.calibration_profiles;
   const profiles = data.profiles || [];
+  // 刚新建的那份还没进清单（ack 先于 calibration_profiles 到达）：不能因为
+  // "列表里没有"就退回默认存档，否则用户看到的是"新建了却没选中"
+  const pending = state.cal_selected_pending;
   // 存档被删/被外部移走后不能停在一个不存在的选项上
-  if (state.cal_selected && !profiles.includes(state.cal_selected)) {
+  if (state.cal_selected && !profiles.includes(state.cal_selected) &&
+      state.cal_selected !== pending) {
     state.cal_selected = "";
   }
 
   // 校准每次改动都会重发 calibration，进而走到这里；选项没变就不要重建，
   // 否则用户正开着原生下拉时会被整个换掉
   const usable = !!(state.calibration && state.calibration.available) && data.available;
-  const signature = `${lang}|${profiles.join("\n")}|${state.cal_selected}|${usable}`;
+  const pending_name = pending && !profiles.includes(pending) ? pending : "";
+  const signature =
+    `${lang}|${profiles.join("\n")}|${state.cal_selected}|${usable}|${pending_name}`;
   if (select.dataset.signature !== signature) {
     select.innerHTML = "";
     const append = (value, text, disabled = false) => {
@@ -4453,6 +4473,11 @@ function render_cal_archive() {
     append("", t("calibration.archive.current"));
     for (const name of profiles) {
       append(name, name);
+    }
+    // 还没广播到的那个新名字先挂进表里：否则 select.value 落不到它身上，
+    // 下拉会先闪回「默认存档」，等清单到了才跳回来
+    if (pending_name) {
+      append(pending_name, pending_name);
     }
     append("", "────────", true); // 分隔项：disabled，不会被选中
     append(CAL_ARCHIVE_NEW_DEFAULT, t("calibration.archive.new_default"));

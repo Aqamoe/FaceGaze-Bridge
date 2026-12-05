@@ -262,8 +262,9 @@ python tools/probe_sinks_stress.py --seconds 5
 # 输出预设：自己拉起临时引擎，走保存/应用/删除（会写临时 outputs.ini）
 python tools/probe_output_profiles.py
 
-# 校准存档：临时引擎上改形状 → 存存档 → 恢复默认 → 应用 → /api/calibration 回读 →
-#           导出 → 恢复默认 → 导入 → 非校准文件被拒 → 删除
+# 校准存档：临时引擎上改形状 → 存默认存档（写自己的 default 槽位）→ 新建默认参数存档 →
+#           切回默认存档（调校必须还在）→ 存存档 → 恢复默认 → 应用 → /api/calibration 回读 →
+#           导出 → 恢复默认 → 导入 → 非校准文件被拒 → 删掉选中的那份（必须切回默认存档）→ 删除
 python tools/probe_calibration_profiles.py
 
 # 崩溃捕获：故意空指针子进程，检查 dmp/说明文件
@@ -341,6 +342,8 @@ gh run watch <id> --exit-status
 | 更新探针拿到 `eligible=false` | 页面能连上、提示条也在，但状态是"不是安装器装的" | 探针的第二台引擎没绑上 VMC 端口（默认 39539 被前一台占着）就退出了，外壳又拉起一台**不带** `--update-assume-installed` 的引擎。给探针引擎单独 `--vmc-port` |
 | 端口探测 | 首次启动要多等 2–3 s | 有的机器（防火墙/安全软件）对未监听端口的 SYN 静默丢弃，逐个 `/healthz` 会等满超时。先用 bind 判断有没有人监听，只对有人听的端口做健康检查 |
 | 截图偏移/尺寸不对 | 截出来的窗口错位 | PowerShell 先 `SetProcessDpiAwarenessContext(-4)` 再量窗口 |
+| 新建校准存档后下拉退回「默认存档」，默认存档的调校还像被重置了 | 新建后没选中新建的那份，页面停在默认存档上，而参数是全透传 | 两件事：`ack` 比 `calibration_profiles` 广播先到，页面不能在这段空窗里按"名字不在清单"把选中项清掉（`cal_selected_pending`）；默认存档有自己的文件，`calibration.ini` 只是启动镜像（[ADR-0054](docs/adr/0054-default-calibration-archive-slot.md)） |
+| 删掉选中的存档后下拉写着「默认存档」，参数却还是已删存档的 | 删文件只清了 `settings.archive`，内存/镜像没动 | 删的正是正在编辑的那份时，删完要立刻"切回默认存档"：`apply_calib_default_slot()`（读槽位→写镜像→热加载，与 `reload_calibration` 同一函数）。不补这一步，下一次「保存」会把已删存档的内容写进默认存档槽（[ADR-0054](docs/adr/0054-default-calibration-archive-slot.md) §6） |
 | `fgb.ini` 写盘 | 整份重写 | 加新键时必须**先读再写**，否则盖掉用户手改的内容 |
 | zip 安装 | 解压后目录结构不对/越界 | 用系统 `tar.exe` 解压，再校验路径/符号链接/体积；不要自己拼 zip 解析 |
 | 模块更新失败 | 提示"正在被占用" | 引擎加载模块时 DLL 被锁。正常路径由 IPC 先 `stop_source` 再装（用户确认即授权），装完自动拉起；仍失败说明是**别的进程**占着 DLL，报错要指明这一点 |
@@ -419,7 +422,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | →UI | `params`（数值数组，顺序同 `catalog`） | 10 Hz |
 | →UI | `gaze`（方向/俯仰偏航/聚散/置信度/fixation/saccade/head_pose） | 30 Hz |
 | →UI | `calibration`（88 个形状的 lo/hi/active + 视线 + 路径 + 未保存标记） | 连接时 / 任何校准改动后 |
-| →UI | `calibration_profiles`（命名校准存档名 + 文件路径 + 目录 + `selected`＝上次选中的存档） | 连接时 / 存/删存档后 / 切换选中后 |
+| →UI | `calibration_profiles`（命名校准存档名 + 文件路径 + 目录 + `selected`＝上次选中的存档 + `default_path`＝「默认存档」自己的文件） | 连接时 / 存/删存档后 / 切换选中后 |
 | →UI | `preview`（校准前 `raw[88]` + 校准后 `out[88]` + 视线 + seq） | 30 Hz，**只在校准页订阅时** |
 | →UI | `steamvr`（状态/原因/路径/registered/autolaunch/busy） | 连接时快照；每次检测/开关/移除完成后 |
 | →UI | `outputs_profiles`（预设名列表/active/dir） | 连接时 / 任何预设或保存值变更后 |
@@ -432,7 +435,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | UI→ | `refresh_library` / `install_library` / `restart_engine` | VRCFT 模块库与重启（退出码 3） |
 | UI→ | `refresh_native_library` / `install_native_library`（`id` + 可选 `version`） | 原生模块库（install 会先校验 sha256 与包内清单） |
 | UI→ | `set_preview` / `set_calibration_shape` / `set_calibration_eye` / `capture_calibration` / `save_calibration` / `reload_calibration` / `reset_calibration` | 校准（实时生效，显式保存） |
-| UI→ | `save_calibration`（可选 `profile` 名）/ `create_calibration_profile`（`source=default/current`）/ `apply_calibration_profile` / `delete_calibration_profile` / `save_calibration_profile` | 命名校准存档：保存写选中存档 + `calibration.ini`；应用/新建会热加载，不重启引擎 |
+| UI→ | `save_calibration`（可选 `profile` 名）/ `create_calibration_profile`（`source=default/current`）/ `apply_calibration_profile` / `delete_calibration_profile` / `save_calibration_profile` | 命名校准存档：保存写选中存档 + `calibration.ini`；应用/新建会热加载，不重启引擎。`calibration.ini` 只是启动镜像，默认存档的内容在 `calibration-default.ini`；删掉选中的那份会切回默认存档（[ADR-0054](docs/adr/0054-default-calibration-archive-slot.md)） |
 | UI→ | `export_calibration` / `import_calibration`（可选 `path`、`profile`） | 校准档案导入导出（[ADR-0050](docs/adr/0050-calibration-file-import-export.md)）：系统文件对话框在后台线程弹，结果推 `calibration_file`；给 `path` 时同步完成（探针用） |
 | UI→ | `refresh_steamvr` / `set_steamvr_autolaunch` / `remove_steamvr_manifest` | SteamVR（后台线程执行，完成后推 `steamvr`） |
 | UI→ | `save_output_profile` / `apply_output_profile` / `delete_output_profile` | 命名输出预设（应用会写 outputs.ini，界面随后重启引擎） |

@@ -370,6 +370,26 @@ FGB_TEST(calibration_archive_roundtrip_lists_and_overwrites) {
     FGB_CHECK(archives.empty());
 }
 
+FGB_TEST(calibration_default_slot_sits_next_to_the_startup_profile) {
+    // 「默认存档」自己的文件与启动镜像同目录、同主名加 -default（ADR-0054）：
+    // 应用/新建命名存档只覆盖镜像，默认存档的调校靠这份文件活下来
+    const std::filesystem::path base = temp_path("default-slot");
+    const std::filesystem::path slot = calibration_default_slot_path(base / "calibration.ini");
+    FGB_CHECK(slot != base / "calibration.ini");
+    // 不能拿 path::string() 拼期望值：CI 的 ANSI 代码页表示不了中文路径（ADR-0027）
+    FGB_CHECK(slot.parent_path() == base);
+    FGB_CHECK(slot.filename() == std::filesystem::path{"calibration-default.ini"});
+
+    // --calibration 指到别处时槽位跟着走，不会写回用户的 %LOCALAPPDATA%
+    const std::filesystem::path custom =
+        calibration_default_slot_path(base / "夜间 直播.ini");
+    FGB_CHECK(custom.parent_path() == base);
+    FGB_CHECK(custom.filename() == std::filesystem::path{"夜间 直播-default.ini"});
+
+    // 没有启动档案（极简测试环境）时没有槽位可算
+    FGB_CHECK(calibration_default_slot_path({}).empty());
+}
+
 FGB_TEST(calibration_archive_rejects_bad_name_and_skips_broken_files) {
     const std::filesystem::path dir = temp_path("archive-bad-name");
     std::error_code ec;

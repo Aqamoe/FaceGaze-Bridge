@@ -68,13 +68,16 @@ def build_calibration():
 
 
 CALIBRATION = build_calibration()
-# 存档清单：两条中文名，验证下拉没把名字弄丢、路径跟着选择走
+# 存档清单：两条中文名，验证下拉没把名字弄丢、路径跟着选择走。
+# default_path 是「默认存档」自己的文件（ADR-0054）：calibration.ini 只是启动镜像，
+# 选中默认存档时路径行要显示它，否则用户改的其实不是它显示的那份文件。
 CALIBRATION_PROFILES = {
     "type": "calibration_profiles", "available": True,
     "dir": "C:/probe/calibration-profiles",
     "profiles": ["夜间 直播", "默认"],
     "paths": ["C:/probe/calibration-profiles/night.ini",
               "C:/probe/calibration-profiles/default.ini"],
+    "default_path": "C:/probe/calibration-default.ini",
 }
 # 页面发出的命令：存档下拉必须真的按选择发 apply/reload，而不是只改 UI
 RECEIVED = []
@@ -191,6 +194,26 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                     if '"set_preview"' in text and '"enabled":true' in text:
                         sock.sendall(ws_frame(json.dumps(PREVIEW)))
+                    # 新建存档：ack 先到、清单广播后到。真实引擎就是这个顺序，
+                    # 页面必须在这段空窗里也把下拉停在新建的那一份上
+                    if '"create_calibration_profile"' in text:
+                        try:
+                            asked = json.loads(text).get("name", "")
+                        except ValueError:
+                            asked = ""
+                        sock.sendall(ws_frame(json.dumps({
+                            "type": "ack", "command": "create_calibration_profile", "ok": True,
+                            "message": f"已新建存档「{asked}」"})))
+                        time.sleep(0.05)
+                        sock.sendall(ws_frame(json.dumps({
+                            "type": "calibration_profiles", "available": True,
+                            "dir": "C:/probe/calibration-profiles",
+                            "profiles": ["夜间 直播", "默认", asked],
+                            "paths": ["C:/probe/calibration-profiles/night.ini",
+                                      "C:/probe/calibration-profiles/default.ini",
+                                      f"C:/probe/calibration-profiles/{asked}.ini"],
+                            "default_path": "C:/probe/calibration-default.ini",
+                            "selected": asked})))
                     # 导入/导出：对话框在引擎那一侧，这里只回 ack 与结果，
                     # 验证页面把"请选择…"和"已导出…"都显示出来
                     if '"export_calibration"' in text:
@@ -435,8 +458,8 @@ def main():
             failures.append("存档可用时下拉仍是灰的")
         if not archive["deleteDisabled"]:
             failures.append("未选中命名存档时删除动作应不可用")
-        if not (archive["path"] or "").endswith("calibration.ini"):
-            failures.append(f"默认应显示当前档案路径：{archive['path']!r}")
+        if not (archive["path"] or "").endswith("calibration-default.ini"):
+            failures.append(f"默认存档应显示它自己的文件路径：{archive['path']!r}")
         if archive["saveText"] != "保存":
             failures.append(f"保存按钮文案不对：{archive['saveText']!r}")
         # 工具条一排放下、按钮顺序固定：导入在导出左边，恢复默认已移除
@@ -538,6 +561,24 @@ def main():
             failures.append(f"新建当前参数没有发出正确的 create 命令：{RECEIVED}")
         if not client.evaluate("document.querySelector('#modal-input').hidden"):
             failures.append("新建弹窗关闭后输入框没有藏起来")
+
+        # 新建即选中：ack 先到（此刻清单里还没有这个名字）、广播后到。中间那一段
+        # 不能退回「默认存档」——否则用户看到的是"新建了却没选中，默认存档的参数还
+        # 变成了新建时的默认值"（真实反馈过的 bug）
+        time.sleep(0.9)
+        after_create = json.loads(client.evaluate("""JSON.stringify({
+            value: document.querySelector('#cal-archive').value,
+            path: document.querySelector('#cal-path').textContent,
+            options: [...document.querySelectorAll('#cal-archive option')].map(o => o.textContent)
+        })"""))
+        print("AFTER-CREATE:", after_create)
+        if after_create["value"] != "新建 副本":
+            failures.append(f"新建后下拉没有选中新建的存档：{after_create}")
+        if not (after_create["path"] or "").endswith("新建 副本.ini"):
+            failures.append(f"新建后路径行没有跟着切到新存档：{after_create['path']!r}")
+        if "新建 副本" not in after_create["options"]:
+            failures.append(f"新建的存档没有进下拉：{after_create['options']}")
+
         line = stats["dotProfile"] or ""
         if "1.20" not in line or "-8.0" not in line:
             failures.append(f"档案一行没有显示标定时的粗调：{line}")

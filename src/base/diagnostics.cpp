@@ -203,6 +203,9 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
     const std::filesystem::path local = local_appdata() / "FaceGazeBridge";
     copy_if_exists(local / "engine.log", staging / "engine.log");
     copy_if_exists(local / "calibration.ini", staging / "calibration.ini");
+    // 「默认存档」自己的那份（ADR-0054）：排查"改了默认存档却好像没生效"要看它，
+    // 只看启动镜像 calibration.ini 会以为用户什么都没改
+    copy_if_exists(local / "calibration-default.ini", staging / "calibration-default.ini");
     copy_if_exists(local / "outputs.ini", staging / "outputs.ini");
     copy_if_exists(local / "modules.ini", staging / "modules.ini");
     copy_if_exists(local / "library.json", staging / "library.json");

@@ -159,6 +159,12 @@ bool import_profile_file(const std::filesystem::path& source, CalibrationProfile
 // --calibration 显式指定的档案优先于它（见 ADR-0021 §"默认路径与优先级"）。
 std::filesystem::path default_calibration_path();
 
+// 「默认存档」自己那份内容（ADR-0054）：calibration.ini 是引擎启动时读的镜像，切换命名
+// 存档会把它覆盖成那份存档的内容。默认存档的修改若只放在 calibration.ini 里，一次
+// 「新建：默认参数…」就再也拿不回来，所以它另存一份同目录、同名加 -default 后缀的文件，
+// 切回默认存档时读这一份。calibration_path 为空时返回空路径。
+std::filesystem::path calibration_default_slot_path(const std::filesystem::path& calibration_path);
+
 // 先把内容写进 .tmp，再把旧档案留一份 .bak，最后替换正式文件。
 // 直接覆写有个很难看的失败模式：写到一半断电/被杀，档案变成半截，下次启动校准全丢。
 bool save_profile_atomic(const std::string& path, const CalibrationProfile& profile,
@@ -173,6 +179,8 @@ bool save_profile_atomic(const std::filesystem::path& path, const CalibrationPro
 // 往 calibration.ini 里塞多节：清单/删除/备份都是文件操作，坏掉一份也不影响当前档案。
 //
 // "当前生效"仍然只有 calibration.ini 一份：应用存档 = 把存档内容写成当前档案并热加载。
+// 「默认存档」不是 calibration.ini 本身，而是 calibration_default_slot_path() 那份（ADR-0054）：
+// 否则应用任何命名存档都会把它顶掉。
 struct CalibrationArchive {
     std::string name;
     std::filesystem::path path;

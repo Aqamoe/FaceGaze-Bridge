@@ -1,9 +1,11 @@
 """命名校准存档的 IPC 探针。
 
 自己拉起一个临时引擎（VMC 输入、临时 calibration.ini 与存档目录），通过 WebSocket 走一遍：
-新建默认参数存档（形状全透传）→ 重名新建被拒 → 改一条形状后保存到该存档 → 恢复默认 →
+先在默认存档里调一条形状并保存（写的是默认存档自己的槽位）→ 新建默认参数存档（形状全透传，
+默认存档的调校必须原样留着，切回来还在）→ 重名新建被拒 → 改一条形状后保存到该存档 → 恢复默认 →
 应用存档（写回 calibration.ini）→ /api/calibration 回读 → 新建当前参数副本 → 非法名被拒 →
-删除 → 列表与目录都清空；中间还走一遍导出（显式 path）→ 恢复默认 → 导入 →
+删掉"正在编辑的那份"（必须切回默认存档，不能继续跑已删存档的参数）→ 删掉其它存档（当前校准不变）→
+列表与目录都清空；中间还走一遍导出（显式 path）→ 恢复默认 → 导入 →
 非校准文件与不存在的文件被拒。
 
 不需要硬件，也不碰用户的默认 calibration.ini 与存档目录。
@@ -143,6 +145,8 @@ def main():
     vrchat_port = free_udp_port()
     tmpdir = tempfile.mkdtemp(prefix="fgb-calib-archive-probe-")
     calibration_path = os.path.join(tmpdir, "calibration.ini")
+    # 「默认存档」自己的文件（ADR-0054）：与启动镜像同目录、同主名加 -default
+    default_slot = os.path.join(tmpdir, "calibration-default.ini")
     profiles_dir = os.path.join(tmpdir, "profiles")
 
     proc = subprocess.Popen([
@@ -179,6 +183,27 @@ def main():
         if initial.get("selected"):
             print(f"FAIL 初始选中项应为空（还没选过存档）：{initial.get('selected')!r}")
             return 1
+        if not (initial.get("default_path") or "").endswith("calibration-default.ini"):
+            print(f"FAIL 清单里没给出默认存档自己的文件：{initial.get('default_path')!r}")
+            return 1
+
+        # 先在「默认存档」里调一套（lo/hi 故意与后面命名存档的值不同，回读时分得清是谁），
+        # 不带 profile 的保存写的就是默认存档，它必须落进自己的槽位（ADR-0054）
+        send_json(sock, {"type": "set_calibration_shape", "name": "JawOpen",
+                         "lo": 0.20, "hi": 0.90, "active": True})
+        ack, _ = wait_ack(sock, "set_calibration_shape")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 设置默认存档的形状失败：{ack}")
+            return 1
+        send_json(sock, {"type": "save_calibration"})
+        ack, _ = wait_ack(sock, "save_calibration")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 保存默认存档失败：{ack}")
+            return 1
+        if not os.path.isfile(default_slot):
+            print(f"FAIL 保存默认存档没有写它自己的文件：{default_slot}")
+            return 1
+        print(f"默认存档已保存 → {ack.get('message')}")
 
         # 「新建：默认参数」= 与恢复默认同一份透传档案，且创建后立刻生效
         send_json(sock, {"type": "create_calibration_profile", "name": NAME,
@@ -199,6 +224,32 @@ def main():
             print("FAIL 新建后列表里没有新存档")
             return 1
         print(f"新建默认 → {listed.get('profiles')}，形状全部透传")
+        # 新建即选中：服务端要把这一份记成保存目标，界面重启后才停在这里
+        if listed.get("selected") != NAME:
+            print(f"FAIL 新建后选中项没有跟过去：{listed.get('selected')!r}")
+            return 1
+
+        # 新建存档不能动默认存档：切回默认存档必须拿回刚才那套（0.20/0.90），
+        # 而不是新建时那份全透传，也不是别的存档
+        send_json(sock, {"type": "reload_calibration"})
+        ack, _ = wait_ack(sock, "reload_calibration")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 切回默认存档失败：{ack}")
+            return 1
+        back = jaw_shape(http_json(panel_port, "/api/calibration"))
+        print(f"切回默认存档 → JawOpen: {back}")
+        if back is None or not back.get("active"):
+            print(f"FAIL 新建存档之后默认存档的调校丢了：{back}")
+            return 1
+        if abs(back["lo"] - 0.20) > 1e-3 or abs(back["hi"] - 0.90) > 1e-3:
+            print(f"FAIL 切回默认存档拿到的不是它自己那套：{back}")
+            return 1
+        # 启动镜像必须跟着变成同一套：引擎下次启动读的是 calibration.ini，
+        # 镜像不跟过去的话"重启后还是默认存档"就是假的
+        with open(calibration_path, "rb") as mirror, open(default_slot, "rb") as slot_file:
+            if mirror.read() != slot_file.read():
+                print("FAIL 切回默认存档后启动镜像与默认存档的内容不一致")
+                return 1
 
         # 重名新建必须拒绝：否则一次手滑就把旧存档抹了
         send_json(sock, {"type": "create_calibration_profile", "name": NAME,
@@ -351,21 +402,75 @@ def main():
             return 1
         print(f"非法名称被拒绝：{ack.get('error')}")
 
-        for name in (NAME, COPY_NAME):
-            send_json(sock, {"type": "delete_calibration_profile", "name": name})
-            ack, _ = wait_ack(sock, "delete_calibration_profile")
-            if not ack or not ack.get("ok"):
-                print(f"FAIL 删除存档失败：{ack}")
+        # 删掉"正在编辑的那一份"：下拉回到默认存档，内存也必须回到默认存档那套，
+        # 否则界面写着默认存档、跑的还是已删存档的参数；再按保存就把已删存档的内容
+        # 写进默认存档槽（ADR-0054 §6）。
+        # 先把默认存档改成一组独有的值（0.30/0.85），才分得清现在跑的是谁。
+        send_json(sock, {"type": "set_calibration_shape", "name": "JawOpen",
+                         "lo": 0.30, "hi": 0.85, "active": True})
+        wait_ack(sock, "set_calibration_shape")
+        send_json(sock, {"type": "save_calibration"})
+        ack, _ = wait_ack(sock, "save_calibration")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 保存默认存档失败：{ack}")
+            return 1
+        send_json(sock, {"type": "apply_calibration_profile", "name": NAME})
+        ack, _ = wait_ack(sock, "apply_calibration_profile")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 切到存档失败：{ack}")
+            return 1
+        before_delete = jaw_shape(http_json(panel_port, "/api/calibration"))
+        if before_delete is None or abs(before_delete["lo"] - 0.12) > 1e-3:
+            print(f"FAIL 删除前应跑着存档自己那套：{before_delete}")
+            return 1
+
+        send_json(sock, {"type": "delete_calibration_profile", "name": NAME})
+        ack, _ = wait_ack(sock, "delete_calibration_profile")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 删除正在编辑的存档失败：{ack}")
+            return 1
+        print(f"删除正在编辑的存档 → {ack.get('message')}")
+        after_delete = jaw_shape(http_json(panel_port, "/api/calibration"))
+        print(f"删除后 → JawOpen: {after_delete}")
+        if after_delete is None or not after_delete.get("active"):
+            print(f"FAIL 删除选中的存档后没有回到默认存档：{after_delete}")
+            return 1
+        if abs(after_delete["lo"] - 0.30) > 1e-3 or abs(after_delete["hi"] - 0.85) > 1e-3:
+            print(f"FAIL 删除选中的存档后参数还是已删存档那套：{after_delete}")
+            return 1
+        gone, _ = wait_for(
+            sock,
+            lambda m: m.get("type") == "calibration_profiles"
+            and NAME not in m.get("profiles", []),
+            3.0, "删除选中存档后的列表")
+        if gone is None or gone.get("selected"):
+            print(f"FAIL 删除后选中项没有回到默认存档：{gone and gone.get('selected')!r}")
+            return 1
+        # 启动镜像也得跟着回到默认存档那套，不然重启后又变回已删存档
+        with open(calibration_path, "rb") as mirror, open(default_slot, "rb") as slot_file:
+            if mirror.read() != slot_file.read():
+                print("FAIL 删除选中的存档后启动镜像没有回到默认存档")
                 return 1
-            gone, _ = wait_for(
-                sock,
-                lambda m: m.get("type") == "calibration_profiles"
-                and name not in m.get("profiles", []),
-                3.0, "删除后的列表")
-            if gone is None:
-                print(f"FAIL 删除后列表里仍有该存档：{name}")
-                return 1
-            print(f"删除 → {gone.get('profiles')}")
+
+        # 剩下那份（不是当前编辑的）删掉：只是列表少一项，当前校准不该被换掉
+        send_json(sock, {"type": "delete_calibration_profile", "name": COPY_NAME})
+        ack, _ = wait_ack(sock, "delete_calibration_profile")
+        if not ack or not ack.get("ok"):
+            print(f"FAIL 删除副本失败：{ack}")
+            return 1
+        gone, _ = wait_for(
+            sock,
+            lambda m: m.get("type") == "calibration_profiles"
+            and COPY_NAME not in m.get("profiles", []),
+            3.0, "删除副本后的列表")
+        if gone is None:
+            print(f"FAIL 删除后列表里仍有副本：{gone}")
+            return 1
+        kept = jaw_shape(http_json(panel_port, "/api/calibration"))
+        if kept is None or abs(kept["lo"] - 0.30) > 1e-3:
+            print(f"FAIL 删掉别的存档时当前校准被换掉了：{kept}")
+            return 1
+        print(f"删除 → {gone.get('profiles')}")
 
         # 记住的那份被删掉后，选中项必须回到「默认存档」：重启不能停在不存在的名字上
         if gone.get("selected"):
