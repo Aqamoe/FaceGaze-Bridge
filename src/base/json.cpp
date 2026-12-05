@@ -1,5 +1,7 @@
 #include "base/json.hpp"
 
+#include "base/paths.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -34,27 +36,59 @@ std::size_t find_value_after(std::string_view text, std::string_view key) {
 
 void append_escaped(std::string& out, std::string_view text) {
     out.push_back('"');
-    for (const char c : text) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const char c = text[i];
         switch (c) {
         case '"':
             out.append("\\\"");
-            break;
+            ++i;
+            continue;
         case '\\':
             out.append("\\\\");
-            break;
+            ++i;
+            continue;
         case '\n':
             out.append("\\n");
-            break;
+            ++i;
+            continue;
         case '\r':
             out.append("\\r");
-            break;
+            ++i;
+            continue;
         case '\t':
             out.append("\\t");
-            break;
+            ++i;
+            continue;
         default:
-            out.push_back(c);
             break;
         }
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if (byte < 0x20) {
+            // JSON 规范要求 U+0000..U+001F 一律转义；日志行里偶尔会带 \x1b 之类的
+            // ANSI 转义，原样写出去浏览器会直接判整条消息非法。
+            char buffer[8];
+            std::snprintf(buffer, sizeof(buffer), "\\u%04x", byte);
+            out.append(buffer);
+            ++i;
+            continue;
+        }
+        if (byte < 0x80) {
+            out.push_back(c);
+            ++i;
+            continue;
+        }
+        // 非 ASCII 必须是合法 UTF-8：Windows 上 path::string() 给的是 ANSI 字节
+        // （中文系统 GBK），混进来会让浏览器把整条 WS 消息判成非法并断链——界面
+        // 于是显示「引擎已断开 / 未找到 VRCFT 运行时」。坏字节换成 U+FFFD 保命。
+        const std::size_t length = fgb::paths::utf8_sequence_length(text, i);
+        if (length == 0) {
+            out.append("\xEF\xBF\xBD");
+            ++i;
+            continue;
+        }
+        out.append(text.substr(i, length));
+        i += length;
     }
     out.push_back('"');
 }

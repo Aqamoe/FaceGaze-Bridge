@@ -2,6 +2,8 @@
 
 #include "config/ini.hpp"
 
+#include "base/paths.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -514,22 +516,7 @@ std::filesystem::path default_profiles_dir() {
 }
 
 std::filesystem::path path_from_utf8(std::string_view text) {
-#ifdef _WIN32
-    if (text.empty()) {
-        return {};
-    }
-    const int length = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
-                                             static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) {
-        return {}; // 非法 UTF-8：交给调用方按"路径不可用"处理，不猜编码
-    }
-    std::wstring wide(static_cast<std::size_t>(length), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(),
-                          length);
-    return std::filesystem::path{wide};
-#else
-    return std::filesystem::path{std::string{text}};
-#endif
+    return fgb::paths::from_utf8(text);
 }
 
 bool validate_profile_name(std::string_view name, std::string& error) {

@@ -1,6 +1,7 @@
 #include "base/crash.hpp"
 
 #include "base/log.hpp"
+#include "base/paths.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -170,7 +171,7 @@ void install(const std::filesystem::path& crash_dir, std::string_view version) {
         }
         std::_Exit(3); // terminate 处理器必须终止进程；不能用 abort() 再次进入
     });
-    FGB_INFO(kTag, "崩溃转储目录：%s", g_crash_dir.string().c_str());
+    FGB_INFO(kTag, "崩溃转储目录：%s", fgb::paths::to_utf8(g_crash_dir).c_str());
 #endif
 }
 

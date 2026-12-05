@@ -2,6 +2,7 @@
 
 #include "base/json_value.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "base/process_stats.hpp"
 #include "vrss/identity.hpp"
 #include "vrss/paths.hpp"
@@ -269,7 +270,8 @@ bool Runtime::export_geometry(HmdGeometry& out, std::string& error) {
         std::error_code remove_error;
         std::filesystem::remove(target, remove_error);
         const std::string arguments = "\"" + target.string() + "\"" + extra;
-        FGB_INFO("vrss", "运行 %s %s", exporter_exe().string().c_str(), arguments.c_str());
+        FGB_INFO("vrss", "运行 %s %s", fgb::paths::to_utf8(exporter_exe()).c_str(),
+                 arguments.c_str());
         int code = 0;
         std::string output;
         if (!run_capture(exporter_exe(), arguments, 10000, code, output) || code != 0 ||

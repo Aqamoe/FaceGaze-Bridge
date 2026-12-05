@@ -2,6 +2,7 @@
 #include "base/crash.hpp"
 #include "base/diagnostics.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "engine/engine.hpp"
 #include "capture/capture_file.hpp"
 #include "config/osc_map.hpp"
@@ -646,7 +647,7 @@ int cmd_run(int argc, char** argv) {
             if (v.empty()) {
                 return 2;
             }
-            ui_dir = std::filesystem::path{std::string{v}};
+            ui_dir = fgb::paths::from_native(v);
         } else if (arg == "--calibration") {
             calibration_path = std::string{next_value(arg)};
         } else if (arg == "--calibration-profiles") {
@@ -654,7 +655,8 @@ int cmd_run(int argc, char** argv) {
             if (v.empty()) {
                 return 2;
             }
-            calibration_profiles_dir = fgb::config::path_from_utf8(v);
+            // argv 是系统窄编码（中文系统 GBK），不是 UTF-8：按 UTF-8 解会把中文路径解成空。
+            calibration_profiles_dir = fgb::paths::from_native(v);
         } else if (arg == "--filter") {
             filter_enabled = (next_value(arg) != "off");
         } else if (arg == "--filter-cutoff") {
@@ -690,7 +692,7 @@ int cmd_run(int argc, char** argv) {
         } else if (arg == "--native-host-exe") {
             const auto v = next_value(arg);
             if (!v.empty()) {
-                native_host_exe = std::filesystem::path{std::string{v}};
+                native_host_exe = fgb::paths::from_native(v);
             }
         } else if (arg == "--no-host-restart") {
             host_auto_restart = false;
@@ -850,7 +852,7 @@ int cmd_run(int argc, char** argv) {
             if (v.empty()) {
                 return 2;
             }
-            outputs_profiles_dir = fgb::config::path_from_utf8(v);
+            outputs_profiles_dir = fgb::paths::from_native(v);
         } else if (arg == "--no-oscquery") {
             vrchat_cfg.use_oscquery = false;
         } else if (arg == "--oscquery-url") {
@@ -969,7 +971,8 @@ int cmd_run(int argc, char** argv) {
         if (!loaded) {
             std::error_code ec;
             if (std::filesystem::exists(osc_map_path, ec)) {
-                std::fprintf(stderr, "OSC 映射表读取失败 (%s): %s\n", osc_map_path.string().c_str(),
+                std::fprintf(stderr, "OSC 映射表读取失败 (%s): %s\n",
+                             fgb::paths::to_utf8(osc_map_path).c_str(),
                              map_error.c_str());
                 return 2;
             }
@@ -977,11 +980,11 @@ int cmd_run(int argc, char** argv) {
             map.port = osc_port_override != 0 ? osc_port_override : map.port;
             if (!fgb::config::save_osc_map(osc_map_path, map, map_error)) {
                 std::fprintf(stderr, "无法创建 OSC 映射表 (%s): %s\n",
-                             osc_map_path.string().c_str(), map_error.c_str());
+                             fgb::paths::to_utf8(osc_map_path).c_str(), map_error.c_str());
                 return 2;
             }
             FGB_WARN("osc", "已生成空的映射表 %s；填好「地址 = 形状」后重启引擎",
-                     osc_map_path.string().c_str());
+                     fgb::paths::to_utf8(osc_map_path).c_str());
         }
         osc_cfg.mappings      = std::move(map.mappings);
         osc_cfg.port          = osc_port_override != 0 ? osc_port_override : map.port;
@@ -1033,7 +1036,7 @@ int cmd_run(int argc, char** argv) {
                 }
                 auto host_source = std::make_unique<fgb::NativeHostSource>(host_cfg);
                 FGB_INFO("native-host", "%s 使用宿主进程：%s", display.c_str(),
-                         host_exe.string().c_str());
+                         fgb::paths::to_utf8(host_exe).c_str());
 
                 fgb::web::RunningModule running;
                 running.display_name = display;
@@ -1047,7 +1050,8 @@ int cmd_run(int argc, char** argv) {
                 source_names.push_back(display);
                 return true;
             }
-            FGB_WARN("native-host", "找不到 %s，%s 回退进程内加载", host_exe.string().c_str(),
+            FGB_WARN("native-host", "找不到 %s，%s 回退进程内加载",
+                     fgb::paths::to_utf8(host_exe).c_str(),
                      display.c_str());
         }
 
@@ -1091,12 +1095,12 @@ int cmd_run(int argc, char** argv) {
             if (const auto runtime = fgb::vrcft::find_vrcft_runtime(); runtime.has_value()) {
                 if (runtime->origin == "bundled") {
                     FGB_INFO("vrcft", "模块宿主运行时：%s（软件自带）",
-                             runtime->exe.string().c_str());
+                             fgb::paths::to_utf8(runtime->exe).c_str());
                 } else {
                     FGB_WARN("vrcft",
                              "模块宿主运行时：%s（来源 %s，非软件自带；系统 VRCFT 升级后"
                              "可能与模块失配）",
-                             runtime->exe.string().c_str(), runtime->origin.c_str());
+                             fgb::paths::to_utf8(runtime->exe).c_str(), runtime->origin.c_str());
                 }
             }
         }
@@ -1239,7 +1243,7 @@ int cmd_run(int argc, char** argv) {
                     // "多字节字符紧跟 %" 会把那个 % 当成 MBCS 尾字节吃掉，报 C4474「参数太多」，
                     // /WX 下直接编译失败。不跟编译器的这个 bug 较劲。
                     const std::string message = "模块「" + module->name + "」的目录里找不到 DLL\n  " +
-                                                module->directory.string() + "\n";
+                                                fgb::paths::to_utf8(module->directory) + "\n";
                     std::fputs(message.c_str(), stderr);
                     if (panel_port != 0) {
                         continue;
@@ -2210,11 +2214,11 @@ int cmd_modules(int argc, char** argv) {
         return 2;
     }
 
-    std::printf("模块仓：%s\n", registry.store_dir().string().c_str());
-    std::printf("状态文件：%s\n", registry.state_path().string().c_str());
+    std::printf("模块仓：%s\n", fgb::paths::to_utf8(registry.store_dir()).c_str());
+    std::printf("状态文件：%s\n", fgb::paths::to_utf8(registry.state_path()).c_str());
     const auto runtime = fgb::vrcft::find_vrcft_runtime();
     if (runtime.has_value()) {
-        std::printf("VRCFT 运行时：%s\n", runtime->exe.string().c_str());
+        std::printf("VRCFT 运行时：%s\n", fgb::paths::to_utf8(runtime->exe).c_str());
     } else {
         std::printf("VRCFT 运行时：未找到（A 层模块无法启动，先用 fgb-cli modules import 或装 VRCFT）\n");
     }
@@ -2258,7 +2262,7 @@ int cmd_diag(int argc, char** argv) {
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--out" && i + 1 < argc) {
-            request.output = std::filesystem::path{argv[++i]};
+            request.output = fgb::paths::from_native(argv[++i]);
         }
     }
 
@@ -2270,7 +2274,7 @@ int cmd_diag(int argc, char** argv) {
         std::fprintf(stderr, "导出诊断包失败：%s\n", error.c_str());
         return 1;
     }
-    std::printf("诊断包：%s\n", request.output.string().c_str());
+    std::printf("诊断包：%s\n", fgb::paths::to_utf8(request.output).c_str());
     return 0;
 }
 

@@ -2,6 +2,7 @@
 
 #include "base/json.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "config/ini.hpp"
 #include "fgb_module_api.h"
 
@@ -692,7 +693,7 @@ void ModuleRegistry::load_state() {
         return;
     }
     std::unordered_map<std::string, bool> host_flags;
-    config::ini_load(state_path_.string(), [this, &host_flags](const config::IniEntry& entry) {
+    config::ini_load(state_path_, [this, &host_flags](const config::IniEntry& entry) {
         if (entry.section == "state" && entry.key == "active") {
             active_id_ = entry.value;
             return;
@@ -772,8 +773,8 @@ void ModuleRegistry::save_state() const {
     }
 
     config::IniWriter writer;
-    if (!writer.open(state_path_.string())) {
-        FGB_WARN(kTag, "模块状态写不进去：%s", state_path_.string().c_str());
+    if (!writer.open(state_path_)) {
+        FGB_WARN(kTag, "模块状态写不进去：%s", fgb::paths::to_utf8(state_path_).c_str());
         return;
     }
     writer.comment("FaceGaze Bridge 模块状态（自动生成，可手改）");
@@ -845,7 +846,7 @@ ModuleInfo ModuleRegistry::scan_directory(const std::filesystem::path& dir,
                                           const std::string& origin) const {
     ModuleInfo info;
     info.directory = dir;
-    info.id        = dir.filename().string();
+    info.id        = fgb::paths::to_utf8(dir.filename());
     info.name      = info.id;
     info.source    = origin;
 
@@ -860,7 +861,7 @@ ModuleInfo ModuleRegistry::scan_directory(const std::filesystem::path& dir,
         info.kind = is_native ? ModuleKind::native : ModuleKind::vrcft;
     }
     if (info.id.empty()) {
-        info.id = dir.filename().string();
+        info.id = fgb::paths::to_utf8(dir.filename());
     }
     if (info.name.empty()) {
         info.name = info.id;
@@ -871,7 +872,7 @@ ModuleInfo ModuleRegistry::scan_directory(const std::filesystem::path& dir,
     }
     if (!info.metadata_ok && !info.dll.empty()) {
         // 没有 module.json：用 DLL 名当 id/显示名，别用临时目录名
-        info.id   = info.dll.stem().string();
+        info.id   = fgb::paths::to_utf8(info.dll.stem());
         info.name = info.id;
     }
     info.broken = info.dll.empty();
@@ -885,7 +886,7 @@ ModuleInfo ModuleRegistry::scan_dll(const std::filesystem::path& dll,
     ModuleInfo info;
     info.directory = dll.parent_path();
     info.dll       = dll;
-    info.id        = dll.stem().string();
+    info.id        = fgb::paths::to_utf8(dll.stem());
     info.name      = info.id;
     info.source    = origin;
     info.loose     = true;
@@ -1211,7 +1212,7 @@ bool ModuleRegistry::extract_zip(const std::filesystem::path& archive,
         }
         const std::filesystem::path relative = std::filesystem::relative(canonical, root, ec);
         if (ec || (!relative.empty() && *relative.begin() == "..")) {
-            error = "压缩包包含越界路径：" + entry.path().string();
+            error = "压缩包包含越界路径：" + fgb::paths::to_utf8(entry.path());
             return false;
         }
         if (entry.is_symlink(ec)) {
@@ -1254,7 +1255,7 @@ bool ModuleRegistry::peek_package_id(const std::filesystem::path& path, std::str
         const std::string extension = lower(path.extension().string());
         if (extension == ".dll") {
             // 裸 DLL 安装时没有清单，ID 就是文件名（与 scan_directory 的兜底一致）
-            id = path.stem().string();
+            id = fgb::paths::to_utf8(path.stem());
         } else if (extension == ".zip") {
             const std::filesystem::path temp =
                 store_dir_ / (".tmp-peek-" + std::to_string(
@@ -1345,7 +1346,7 @@ bool ModuleRegistry::install_directory(const std::filesystem::path& source_dir,
 
     std::string id = info.id;
     if (id.empty()) {
-        id = info.dll.stem().string();
+        id = fgb::paths::to_utf8(info.dll.stem());
     }
     if (!valid_module_id(id)) {
         error = "模块 ID 含有非法字符，拒绝安装";
@@ -1396,7 +1397,7 @@ bool ModuleRegistry::install_directory(const std::filesystem::path& source_dir,
         writer.key("ModuleDescription").str(info.description);
         writer.key("UsageInstructions").str(info.usage);
         writer.key("ModulePageUrl").str(info.page_url);
-        writer.key("DllFileName").str(info.dll.filename().string());
+        writer.key("DllFileName").str(fgb::paths::to_utf8(info.dll.filename()));
         if (metadata != nullptr && !metadata->download_url.empty()) {
             writer.key("DownloadUrl").str(metadata->download_url);
         }
@@ -1453,7 +1454,7 @@ bool ModuleRegistry::install_directory(const std::filesystem::path& source_dir,
         std::error_code cleanup_ec;
         std::filesystem::remove_all(backup, cleanup_ec);
         if (cleanup_ec) {
-            FGB_WARN(kTag, "旧版本目录未能删除：%s", backup.string().c_str());
+            FGB_WARN(kTag, "旧版本目录未能删除：%s", fgb::paths::to_utf8(backup).c_str());
         }
     }
 

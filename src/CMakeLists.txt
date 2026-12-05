@@ -6,6 +6,7 @@ add_library(fgb_base STATIC
     base/json.cpp
     base/json_value.cpp
     base/hash.cpp
+    base/paths.cpp
     base/process_stats.cpp
     base/crash.cpp
     base/diagnostics.cpp)

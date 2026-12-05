@@ -20,6 +20,7 @@ add_executable(fgb-tests
     test_crash.cpp
     test_ws.cpp
     test_json.cpp
+    test_paths.cpp
     test_modules.cpp
     test_library.cpp
     test_native_library.cpp

@@ -2,6 +2,7 @@
 
 #include "base/clock.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -49,9 +50,10 @@ bool VrcftSource::start() {
         capture_t0_ = 0;
         if (!recorder_.open(config_.record_path.string())) {
             // 录制失败不该阻断面捕本身，只告警
-            FGB_WARN(kTag, "无法创建录制文件 %s，本次不录制", config_.record_path.string().c_str());
+            FGB_WARN(kTag, "无法创建录制文件 %s，本次不录制",
+                     fgb::paths::to_utf8(config_.record_path).c_str());
         } else {
-            FGB_INFO(kTag, "录制到 %s", config_.record_path.string().c_str());
+            FGB_INFO(kTag, "录制到 %s", fgb::paths::to_utf8(config_.record_path).c_str());
         }
     }
 

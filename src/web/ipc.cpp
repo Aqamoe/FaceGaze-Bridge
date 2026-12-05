@@ -3,6 +3,7 @@
 #include "base/diagnostics.hpp"
 #include "base/json.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "base/clock.hpp"
 #include "net/update_check.hpp"
 #include "params/avatar_config.hpp"
@@ -385,10 +386,10 @@ std::string wide_to_utf8(const wchar_t* text) {
 }
 #endif
 
-// 路径给界面显示用：Windows 上 path::string() 对中文路径会抛异常，统一走 UTF-8
+// 路径给界面/日志用：Windows 上 path::string() 按 ANSI 代码页转，中文路径会变成 GBK
+// 字节——写进 JSON 后浏览器判成非法 UTF-8，整条 WS 消息被丢、连接被断。统一走 UTF-8。
 std::string path_to_utf8(const std::filesystem::path& path) {
-    const std::u8string text = path.u8string();
-    return std::string{reinterpret_cast<const char*>(text.data()), text.size()};
+    return fgb::paths::to_utf8(path);
 }
 
 // 导出对话框的建议文件名。选中存档时就用存档名：导出的文件在别处打开时一眼能认出是哪套；
@@ -546,7 +547,7 @@ bool IpcServer::start(std::uint16_t port, std::string& error) {
     FGB_INFO(kTag, "控制面 IPC：ws://127.0.0.1:%u/ws", static_cast<unsigned>(server_.port()));
     if (!ctx_.ui_dir.empty()) {
         FGB_INFO(kTag, "界面页面：http://127.0.0.1:%u/（%s）", static_cast<unsigned>(server_.port()),
-                 ctx_.ui_dir.string().c_str());
+                 path_to_utf8(ctx_.ui_dir).c_str());
     }
     return true;
 }
@@ -1493,7 +1494,7 @@ void IpcServer::build_output_profiles(std::string& out) const {
     JsonWriter writer{out};
     writer.obj_begin();
     writer.key("type").str("outputs_profiles");
-    writer.key("dir").str(ctx_.outputs_profiles_dir.string());
+    writer.key("dir").str(path_to_utf8(ctx_.outputs_profiles_dir));
     writer.key("active").str(active);
     if (!error.empty()) {
         writer.key("error").str(error);
@@ -1602,7 +1603,7 @@ void IpcServer::start_diagnostics_export(const std::filesystem::path& output) {
         writer.obj_begin();
         writer.key("type").str("diagnostics");
         writer.key("ok").boolean(ok);
-        writer.key("path").str(ok ? request.output.string() : "");
+        writer.key("path").str(ok ? path_to_utf8(request.output) : std::string{});
         if (!error.empty()) {
             writer.key("error").str(error);
         }
@@ -1615,7 +1616,7 @@ void IpcServer::start_diagnostics_export(const std::filesystem::path& output) {
         }
         diag_running_.store(false, std::memory_order_release);
         if (ok) {
-            FGB_INFO(kTag, "诊断包已导出：%s", request.output.string().c_str());
+            FGB_INFO(kTag, "诊断包已导出：%s", path_to_utf8(request.output).c_str());
         } else {
             FGB_WARN(kTag, "诊断包导出失败：%s", error.c_str());
         }
@@ -1656,9 +1657,10 @@ void IpcServer::build_modules(std::string& out) {
 
     const vrcft::ModuleRegistry* registry = ctx_.modules;
     writer.key("active").str(ctx_.active_module_id);
-    writer.key("store").str(registry != nullptr ? registry->store_dir().string() : std::string{});
+    writer.key("store").str(registry != nullptr ? path_to_utf8(registry->store_dir())
+                                               : std::string{});
     writer.key("state_path")
-        .str(registry != nullptr ? registry->state_path().string() : std::string{});
+        .str(registry != nullptr ? path_to_utf8(registry->state_path()) : std::string{});
     writer.key("picking").boolean(picker_ != nullptr && picker_->running.load());
     // 这个字段描述的是"注册表中的选择是否有对应实例在跑"，不是某个实例的状态
     const bool selected_running =
@@ -1738,7 +1740,7 @@ void IpcServer::build_modules(std::string& out) {
     const auto runtime = vrcft::find_vrcft_runtime();
     writer.key("runtime").obj_begin();
     writer.key("available").boolean(runtime.has_value());
-    writer.key("path").str(runtime.has_value() ? runtime->exe.string() : std::string{});
+    writer.key("path").str(runtime.has_value() ? path_to_utf8(runtime->exe) : std::string{});
     writer.key("origin").str(runtime.has_value() ? runtime->origin : std::string{});
     writer.obj_end();
 
@@ -1755,8 +1757,8 @@ void IpcServer::build_modules(std::string& out) {
             writer.key("page").str(module.page_url);
             // 没有图标文件也可能从 DLL 资源里取；让界面先请求，404 时自然回退头像
             writer.key("icon").boolean(!module.icon.empty() || !module.dll.empty());
-            writer.key("dir").str(module.directory.string());
-            writer.key("dll").str(module.dll.string());
+            writer.key("dir").str(path_to_utf8(module.directory));
+            writer.key("dll").str(path_to_utf8(module.dll));
             writer.key("metadata").boolean(module.metadata_ok);
             writer.key("broken").boolean(module.broken);
             writer.key("active").boolean(module.active);
@@ -1817,7 +1819,7 @@ void IpcServer::build_modules(std::string& out) {
             writer.key("description").str(candidate.info.description);
             writer.key("broken").boolean(candidate.info.broken);
             writer.key("origin").str(candidate.origin);
-            writer.key("dir").str(candidate.info.directory.string());
+            writer.key("dir").str(path_to_utf8(candidate.info.directory));
             writer.obj_end();
         }
     }
@@ -4283,10 +4285,20 @@ void IpcServer::poll_picker() {
     const auto state = picker_;
     picker_.reset();
     if (state->ready.load() && ctx_.modules != nullptr) {
-        std::string path;
+        std::string text;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
-            path = state->path;
+            text = state->path;
+        }
+        // 对话框给的是 UTF-8（wide_to_utf8）。直接塞进 path 参数会被当成 ANSI 代码页，
+        // 中文路径（比如放在「D:\面捕工具\」下的 zip）就变成不存在的文件。
+        const std::filesystem::path path = fgb::paths::from_utf8(text);
+        if (path.empty()) {
+            std::string message;
+            build_modules(message);
+            server_.broadcast(message);
+            broadcast_notice(false, "安装包路径无法识别（不是合法 UTF-8）");
+            return;
         }
 
         // 手动装包同样可能是覆盖升级：先探出目标模块，它要是正跑着就先停实例，
