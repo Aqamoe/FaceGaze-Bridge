@@ -495,6 +495,8 @@
             <h2 data-i18n="output.state.title">当前状态</h2>
             <div class="kv"><span data-i18n="output.mode">参数集</span><b id="o-mode">—</b></div>
             <div class="kv"><span data-i18n="output.eye">眼追模式</span><b id="o-eye">—</b></div>
+            <div class="kv"><span data-i18n="output.eye_live">眼动通道</span><b id="o-eye-live">—</b></div>
+            <div class="kv"><span data-i18n="output.eye_angle_live">眼动角度</span><b id="o-eye-angle-live">—</b></div>
             <div class="kv"><span data-i18n="output.face">表情通道</span><b id="o-face">—</b></div>
             <div class="kv"><span data-i18n="output.target_count">OSC 目标数</span><b id="o-targets">—</b></div>
             <div class="kv"><span data-i18n="output.matched">绑定条数</span><b id="o-matched">—</b></div>
@@ -564,6 +566,11 @@
                   <option value="auto" data-i18n="output.eye_endpoints.auto">auto（blob 已带眼动就不重复发）</option>
                   <option value="on" data-i18n="output.eye_endpoints.on">on（总是发 /tracking/eye/*）</option>
                   <option value="off" data-i18n="output.eye_endpoints.off">off（从不发）</option>
+                </select></label>
+              <label class="out-row"><span data-i18n="output.eye_angles">眼动角度来源</span>
+                <select id="o-eye-angles">
+                  <option value="eyes" data-i18n="output.eye_angles.eyes">eyes（只用眼睛通道原始角度）</option>
+                  <option value="gaze" data-i18n="output.eye_angles.gaze">gaze（有独立注视通道时跟随注视管线）</option>
                 </select></label>
             </div>
             <p class="hint" data-i18n="output.osc.hint">表情与眼追参数经 /avatar/parameters/* 发送，VRChat 侧需开启 OSC。</p>

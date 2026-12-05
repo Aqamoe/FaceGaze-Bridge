@@ -140,6 +140,42 @@ FGB_TEST(v1_eyelid_expanded_is_weighted) {
     FGB_CHECK(squeezed < -0.5f);
 }
 
+// ADR-0042 P1.6：v1 legacy 的 look 参数与 v2 同一口径——本帧有独立注视通道时读
+// GazeState 的逐眼角度，只有眼睛通道（或开关关掉 gaze=nullptr）时退回眼睛通道。
+FGB_TEST(v1_eye_gaze_reads_gaze_channel_angles) {
+    FaceFrame frame = make_frame();
+    frame.eyes.left.gazePitchYawDeg  = {5.0f, 5.0f};
+    frame.eyes.right.gazePitchYawDeg = {5.0f, 5.0f};
+
+    GazeState gaze;
+    gaze.valid           = true;
+    gaze.left_valid      = true;
+    gaze.right_valid     = true;
+    gaze.dir_space       = GazeDirSpace::calibrated;
+    gaze.left_pitch_deg  = 20.0f;
+    gaze.left_yaw_deg    = 30.0f;
+    gaze.right_pitch_deg = 20.0f;
+    gaze.right_yaw_deg   = 30.0f;
+
+    // 只有眼睛通道时，GazeState 是眼睛反算出来的，不能用来驱动眼睛
+    // （ADR-0042 P1.6 的 2026-12-05 修正：避免标定 + 稳定化之后眨眼跳变）
+    const EvalContext without_channel{frame, 30.0f, &gaze};
+    bool found = false;
+    FGB_CHECK(std::fabs(value_of("LeftEyeX", without_channel, found) - 5.0f / 30.0f) < 1e-4f);
+
+    frame.add_channel(channel::kGaze);
+    const EvalContext with_gaze{frame, 30.0f, &gaze};
+    FGB_CHECK(std::fabs(value_of("LeftEyeX", with_gaze, found) - 1.0f) < 1e-4f);
+    FGB_CHECK(found);
+    FGB_CHECK(std::fabs(value_of("LeftEyeY", with_gaze, found) - 20.0f / 30.0f) < 1e-4f);
+    FGB_CHECK(std::fabs(value_of("EyesX", with_gaze, found) - 1.0f) < 1e-4f);
+    FGB_CHECK(std::fabs(value_of("EyesY", with_gaze, found) - 20.0f / 30.0f) < 1e-4f);
+
+    // 关掉来源：回到眼睛通道的 5°/5°
+    const EvalContext eyes_only{frame, 30.0f};
+    FGB_CHECK(std::fabs(value_of("LeftEyeX", eyes_only, found) - 5.0f / 30.0f) < 1e-4f);
+}
+
 FGB_TEST(v1_tongue_steps_are_contiguous) {
     FaceFrame frame = make_frame();
     const EvalContext ctx{frame};

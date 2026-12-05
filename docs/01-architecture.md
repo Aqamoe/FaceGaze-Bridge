@@ -751,6 +751,12 @@ SourceMerger ──▶ GazeNormalizer ──▶ GazeCalibrator ──▶ GazeSta
 - **标定是纯函数**，可单测、可回放；平滑必须在标定之后（阈值单位是视口比例才可解释）；
 - **空间标签只降不升**：`source` < `viewport`（模块声明或几何投影）< `calibrated`（FGB 拟合）；
 - **sink 不做校准**：sink 里出现 gain/offset/flip 即违规；VRSS 只做"视口点 → NDC"一次换算；
+- **头像眼动与 VRSS 同源**：v1/v2 的 look 参数、原生面捕 blob 的前 14 字节、
+  `/tracking/eye/*` 四处共用 `eye_look_angles_deg()`——**本帧有独立注视通道**
+  （`has_channel(kGaze)`）且不在眨眼保持期时读 `GazeState` 的逐眼角度，否则读眼睛通道；
+  眼睛反算出来的注视不参与头像眼动（会二次加工，2026-12-05 实测眨眼跳变）。
+  默认 `eye_angles = eyes`，输出页「当前状态」显示这一帧实际用的通道与角度来源，
+  见 [ADR-0042](adr/0042-unified-gaze-pipeline.md) §6；
 - 驱动侧的两眼视差补偿（`stereo_offset`）属于**显示路径**，不进 `GazeProfile`。
 
 标定档案 `gaze.ini` 与 `calibration.ini` 分开：形状校准跟人不跟头显，注视标定跟头显和佩戴位置。

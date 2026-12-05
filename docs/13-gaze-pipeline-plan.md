@@ -87,7 +87,7 @@ SourceMerger ──▶ GazeNormalizer ──▶ GazeCalibrator ──▶ GazeSta
 | P1.3 | `GazeProfile` 结构 + 读写（`gaze.ini`，带版本、残差、HMD 身份） | 新增 `src/params/gaze_profile.{hpp,cpp}` |
 | P1.4 | `GazeCalibrator`：按 `profile.source_kind` 选转换器（源点→仿射 / 角度→角度校正+几何投影 / viewport 直通）；无档案时按 §1.1 规则降级 | 新增 `src/core/process/gaze_calibrator.{hpp,cpp}` |
 | P1.5 | 引擎接线：两段挂在合并之后、`compute_gaze` 之前；`GazeEstimator` 保持在稳定化位置 | `src/engine/engine.{hpp,cpp}` |
-| P1.6 | 消费端改造：VRSS 只做点→NDC；WS/SHM/UDP 输出 `point_space`；面捕 look 读规范角度 | `sinks/*`、`params/v1_params.cpp` |
+| P1.6 | 消费端改造：VRSS 只做点→NDC；WS/SHM/UDP 输出 `point_space`；面捕 look 读规范角度（2026-12-05 落地并修正：`eye_look_angles_deg` 统一 v1/v2/blob/端点，**只认独立注视通道**、眨眼保持期回退，开关 `eye_angles` 默认 `eyes`） | `sinks/*`、`params/v1_params.cpp`、`core/model/gaze.hpp` |
 | P1.7 | **推迟到 P2 之后**：VRSS 参数收敛（删 `allow_source_points`、`flip_y`、四个 gain/offset；`stereo_offset` 归显示侧） | `outputs.*`、`vrss_gaze_sink.*`、`ui/` |
 | P1.8 | 单测：标签规则、单眼失效不连坐、档案分支不匹配不套用、档案读写往返 | `tests/test_gaze_pipeline.cpp` |
 
@@ -168,7 +168,8 @@ SourceMerger ──▶ GazeNormalizer ──▶ GazeCalibrator ──▶ GazeSta
 - [ ] P2：连续两次标定差异 < 2%；退化输入不崩
 - [ ] P3：`/api/gaze`/WS/SHM/UDP 字段一致；SDK 文档说明"不得自行校准"
 - [ ] 回归：`fgb-tests` 全绿；`probe_ipc`、`probe_ui`、`probe_vrss_flow` 通过
-- [ ] 真机：VRSS 高质量区跟随，两眼重合；面捕 look 与 VRSS 同源（同一帧改增益两者同时变）
+- [ ] 真机：VRSS 高质量区跟随，两眼重合；**有独立注视通道**时面捕 look 与 VRSS 同源
+  （同一帧改增益两者同时变）；只有眼睛通道时 look 不随标定变（默认 `eyes`，眨眼不跳）
 
 
 ---

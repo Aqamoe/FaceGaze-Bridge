@@ -111,4 +111,52 @@ struct GazeState {
     float fixation_ms       = 0.0f;
 };
 
+// 头像眼动（v1/v2 look 参数、原生 blob、/tracking/eye/*）用哪套逐眼角度。
+//
+// 【为什么要有这条函数】
+// ADR-0042 P1.6：面捕 look 参数必须和 VRSS 同源，否则圆盘标定跑完之后是
+// "VRSS 跟着走、眼球不动"——两条出口各自一套角度，用户没法判断哪边错了。
+//
+// 【只认独立注视通道，不认眼睛反算出来的注视】
+// 2026-12-05 实测：只有眼睛通道的模块（面捕角度）经 `assemble_gaze` 反算出
+// `GazeState`，再拿回来喂头像眼动，眨眼时眼球会跳一下——反算 + 标定 + 稳定化
+// 这条链上每一段都假设"注视数据够干净"，而眼睛反算的注视并不满足。
+// 所以判据是 `frame.has_channel(channel::kGaze)`：**只有模块真的声明了 GAZE、
+// 给了注视方向，才走 GazeState**；只有 EYES 的源直接读眼睛通道，中间不绕。
+// 这也顺带消灭了一种隐形不一致：眼睛反算时 `GazeState` 的角度本来就是眼睛通道
+// 那几个数（`assemble_gaze` 的回退分支），绕过去除了被标定和稳定化二次加工之外
+// 没有任何收益。
+//
+// 【为什么不等 dir_space == calibrated】
+// 原生注视通道本身就是权威角度，没有标定档案时它照样比眼睛反算靠谱（那是模块
+// 自己的方向估计）；要求"必须先标定"会让新装用户看不到任何变化。
+//
+// 【为什么跳过 blink_hold】
+// 眨眼保持是注视点的策略（见 GazeStabilizer 头注释）：保持期把角度冻在闭眼前的值上，
+// 而且冻结值绕过了 OneEuro。头像眼动照抄这份冻结值，就从"眨眼时眼睛不被顶上去"
+// 变成"眨眼时眼球被钉住"——那是另一件事，也是 GazeStabilizer 明确不碰眼动参数的原因。
+// 保持期回退到眼睛通道，等于这段策略对头像输出仍然不起作用。
+//
+// 角度单位是度，约定与 dir_to_pitch_yaw_deg 一致：pitch 正 = 向上、yaw 正 = 向右。
+inline bool eye_look_uses_gaze(const FaceFrame& frame, const GazeState* gaze,
+                               bool right_eye) noexcept {
+    if (gaze == nullptr || gaze->blink_hold) {
+        return false;
+    }
+    // 没有独立注视通道 = 这个 GazeState 是眼睛反算出来的，不能拿来回头驱动眼睛
+    if (!frame.has_channel(channel::kGaze)) {
+        return false;
+    }
+    return right_eye ? gaze->right_valid : gaze->left_valid;
+}
+
+inline Vec2 eye_look_angles_deg(const FaceFrame& frame, const GazeState* gaze,
+                                bool right_eye) noexcept {
+    if (eye_look_uses_gaze(frame, gaze, right_eye)) {
+        return right_eye ? Vec2{gaze->right_pitch_deg, gaze->right_yaw_deg}
+                         : Vec2{gaze->left_pitch_deg, gaze->left_yaw_deg};
+    }
+    return right_eye ? frame.eyes.right.gazePitchYawDeg : frame.eyes.left.gazePitchYawDeg;
+}
+
 } // namespace fgb

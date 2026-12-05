@@ -17,6 +17,7 @@
 #pragma once
 
 #include "core/model/frame.hpp"
+#include "core/model/gaze.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,20 @@ namespace fgb::params {
 struct EvalContext {
     const FaceFrame& frame;
     float eye_full_scale_deg = 30.0f;
+    // 同一帧的规范注视（Engine 产物）。nullptr = 只用眼睛通道：
+    //   - `--dump-params` 离线导出（算子只有原始帧）；
+    //   - 输出设置里「眼动角度来源」选 eyes；
+    //   - 界面预览没有引擎时。
+    // 非空也不代表一定采用：只有**本帧带独立注视通道**、该眼有效、且不在眨眼保持期
+    // 才走它（眼睛反算出来的注视不算），判定全部集中在 core/model/gaze.hpp 的
+    // eye_look_uses_gaze / eye_look_angles_deg（ADR-0042 P1.6）。
+    const GazeState* gaze = nullptr;
+
+    // 逐眼注视角度（度）。眼动参数的唯一取值入口，v1/v2/blob/端点都走它，
+    // 避免三条出口各自实现一遍"有没有标定"的判断。
+    Vec2 eye_look_deg(bool right_eye) const noexcept {
+        return eye_look_angles_deg(frame, gaze, right_eye);
+    }
 };
 
 enum class ParamKind : std::uint8_t {

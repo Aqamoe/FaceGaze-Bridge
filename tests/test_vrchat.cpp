@@ -49,12 +49,27 @@ FGB_TEST(face_mode_parsing) {
     FGB_CHECK(std::string_view{to_string(FaceOutputMode::parameters)} == "parameters");
 }
 
+FGB_TEST(eye_angle_source_roundtrip) {
+    // 开关的文本形式与 outputs.ini / IPC 一致，写错了必须拒绝（不静默退回默认）
+    EyeAngleSource source = EyeAngleSource::gaze;
+    FGB_CHECK(parse_eye_angle_source("eyes", source));
+    FGB_CHECK(source == EyeAngleSource::eyes);
+    FGB_CHECK(std::string_view{to_string(source)} == "eyes");
+
+    FGB_CHECK(parse_eye_angle_source("gaze", source));
+    FGB_CHECK(source == EyeAngleSource::gaze);
+    FGB_CHECK(std::string_view{to_string(source)} == "gaze");
+
+    FGB_CHECK(!parse_eye_angle_source("GAZE", source));
+    FGB_CHECK(!parse_eye_angle_source("eye", source));
+}
+
 FGB_TEST(native_face_payload_is_zero_for_neutral_frame) {
     // 中性帧 = 睁眼正视、无瞳孔、无表情。整包必须全 0，
     // 否则用户会看到"不说话也在动脸"。
     const FaceFrame frame = FaceFrame::neutral();
     std::array<std::uint8_t, kNativeFaceBytes> bytes{};
-    build_native_face_payload(frame, 30.0f, bytes);
+    build_native_face_payload(frame, nullptr, 30.0f, bytes);
 
     bool all_zero = true;
     for (std::uint8_t value : bytes) {
@@ -78,7 +93,7 @@ FGB_TEST(native_face_payload_layout) {
     frame.set_shape(Shape::TongueOut, 0.5f);
 
     std::array<std::uint8_t, kNativeFaceBytes> bytes{};
-    build_native_face_payload(frame, 30.0f, bytes);
+    build_native_face_payload(frame, nullptr, 30.0f, bytes);
 
     // 0-7：LookOut/In/Up/Down × Right/Left；左右眼的"向外"方向相反
     FGB_CHECK(bytes[0] == 255); // EyeLookOutRight = +yaw
@@ -109,6 +124,48 @@ FGB_TEST(native_face_payload_layout) {
     FGB_CHECK(bytes[kNativeFaceBytes - 1] == 0); // NeckFlexLeft
 }
 
+// ADR-0042 P1.6（2026-12-05 修正）：blob 里的眼动字节与 v1/v2 参数同一口径——
+// **本帧有独立注视通道**时才用 GazeState 的逐眼角度，否则用眼睛通道
+// （眼睛反算出来的注视不能回头驱动眼睛，否则眨眼看得出跳变）。
+FGB_TEST(native_face_payload_uses_gaze_channel) {
+    FaceFrame frame = FaceFrame::neutral(); // 眼睛通道正视，形状全 0
+
+    GazeState gaze;
+    gaze.valid           = true;
+    gaze.left_valid      = true;
+    gaze.right_valid     = true;
+    gaze.dir_space       = GazeDirSpace::calibrated;
+    gaze.left_pitch_deg  = 15.0f;
+    gaze.left_yaw_deg    = 0.0f;
+    gaze.right_pitch_deg = 15.0f;
+    gaze.right_yaw_deg   = 0.0f;
+
+    // 没有独立注视通道：GazeState 是眼睛反算的，正视帧的眼动字节必须还是 0
+    std::array<std::uint8_t, kNativeFaceBytes> no_channel{};
+    build_native_face_payload(frame, &gaze, 30.0f, no_channel);
+    FGB_CHECK(no_channel[2] == 0);
+    FGB_CHECK(no_channel[6] == 0);
+
+    // 有注视通道：blob 的眼动字节跟着规范化角度走
+    frame.add_channel(channel::kGaze);
+    std::array<std::uint8_t, kNativeFaceBytes> with_gaze{};
+    build_native_face_payload(frame, &gaze, 30.0f, with_gaze);
+    FGB_CHECK(with_gaze[2] == 128); // EyeLookUpRight = +pitch (15/30)
+    FGB_CHECK(with_gaze[6] == 128); // EyeLookUpLeft = +pitch
+
+    // 开关关掉：正视帧的眼动字节回到 0
+    std::array<std::uint8_t, kNativeFaceBytes> eyes_only{};
+    build_native_face_payload(frame, nullptr, 30.0f, eyes_only);
+    FGB_CHECK(eyes_only[2] == 0);
+    FGB_CHECK(eyes_only[6] == 0);
+
+    // 眨眼保持期：注视点冻结是策略，不能钉住眼球
+    gaze.blink_hold = true;
+    std::array<std::uint8_t, kNativeFaceBytes> held{};
+    build_native_face_payload(frame, &gaze, 30.0f, held);
+    FGB_CHECK(held[2] == 0);
+}
+
 FGB_TEST(native_face_payload_pupil_from_diameter) {
     // 只给毫米直径时按 VRCFT 口径：5 mm 中性，10 mm 满放大，0 没有意义
     FaceFrame frame = FaceFrame::neutral();
@@ -118,7 +175,7 @@ FGB_TEST(native_face_payload_pupil_from_diameter) {
     frame.eyes.left.pupilDiameterMm  = 2.5f;
 
     std::array<std::uint8_t, kNativeFaceBytes> bytes{};
-    build_native_face_payload(frame, 30.0f, bytes);
+    build_native_face_payload(frame, nullptr, 30.0f, bytes);
 
     FGB_CHECK(bytes[10] == 255); // EyeDilationRight
     FGB_CHECK(bytes[12] == 0);   // EyeConstrictRight
@@ -344,4 +401,70 @@ FGB_TEST(vrchat_sink_auto_falls_back_to_params_without_avatar_info) {
                           });
     FGB_CHECK(!seen_face);
     FGB_CHECK(seen_param);
+}
+
+// 输出页要能回答"眼动现在是什么在驱动"：状态里的遥测必须反映**这一帧实际用了什么**，
+// 而不是配置里允许什么（blob 会顶掉端点、gaze 可能因为本帧没有注视通道而回退）。
+FGB_TEST(vrchat_sink_reports_eye_channels) {
+    net::UdpSocket receiver;
+    const std::uint16_t port = open_receiver(receiver);
+    FGB_CHECK(port != 0);
+    if (port == 0) {
+        return;
+    }
+
+    FaceFrame frame = FaceFrame::neutral();
+    frame.eyes.left.valid   = true;
+    frame.eyes.right.valid  = true;
+    frame.eyes.left.openness = 1.0f;
+    frame.eyes.right.openness = 1.0f;
+    frame.eyes.left.gazePitchYawDeg  = {5.0f, 0.0f};
+    frame.eyes.right.gazePitchYawDeg = {5.0f, 0.0f};
+
+    // 只有眼睛通道：即使选了 gaze，也只能走眼睛通道
+    {
+        VrchatSinkConfig cfg = loopback_config(port);
+        cfg.eye_mode         = EyeOutputMode::both;
+        cfg.eye_endpoints    = EyeEndpointsMode::always;
+        cfg.eye_angles       = EyeAngleSource::gaze;
+        VrchatSink sink{cfg};
+        FGB_CHECK(sink.start());
+        GazeState gaze; // 引擎会算出一份反算注视，但本帧没有注视通道
+        sink.submit(frame, gaze, 1'000'000'000ULL);
+        const RouterStatus status = sink.status();
+        sink.stop();
+
+        FGB_CHECK(!status.eye_blob);
+        FGB_CHECK(status.eye_params);
+        FGB_CHECK(status.eye_endpoints);
+        FGB_CHECK(!status.eye_gaze_channel);
+        FGB_CHECK(!status.eye_angles_from_gaze);
+    }
+
+    // 有独立注视通道 + 选 gaze：上报"角度来自注视"
+    {
+        FaceFrame with_gaze_channel = frame;
+        with_gaze_channel.add_channel(channel::kGaze);
+
+        GazeState gaze;
+        gaze.valid           = true;
+        gaze.left_valid      = true;
+        gaze.right_valid     = true;
+        gaze.dir_space       = GazeDirSpace::calibrated;
+        gaze.left_pitch_deg  = 20.0f;
+        gaze.right_pitch_deg = 20.0f;
+
+        VrchatSinkConfig cfg = loopback_config(port);
+        cfg.eye_mode         = EyeOutputMode::parameters;
+        cfg.eye_angles       = EyeAngleSource::gaze;
+        VrchatSink sink{cfg};
+        FGB_CHECK(sink.start());
+        sink.submit(with_gaze_channel, gaze, 1'000'000'000ULL);
+        const RouterStatus status = sink.status();
+        sink.stop();
+
+        FGB_CHECK(status.eye_params);
+        FGB_CHECK(status.eye_gaze_channel);
+        FGB_CHECK(status.eye_angles_from_gaze);
+    }
 }

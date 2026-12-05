@@ -107,6 +107,16 @@ FGB_TEST(outputs_validate_rejects_bad_values) {
     FGB_CHECK(!config::validate_outputs(options, error));
     FGB_CHECK(!error.empty());
 
+    // 眼动角度来源只认 eyes / gaze；默认 eyes（只读眼睛通道，最安全）
+    FGB_CHECK(config::OutputOptions{}.eye_angles == "eyes");
+    options = {};
+    options.eye_angles = "auto";
+    FGB_CHECK(!config::validate_outputs(options, error));
+    options.eye_angles = "eyes";
+    FGB_CHECK(config::validate_outputs(options, error));
+    options.eye_angles = "gaze";
+    FGB_CHECK(config::validate_outputs(options, error));
+
     options = {};
     options.ws_enabled = true;
     options.ws_port    = 0;

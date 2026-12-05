@@ -221,8 +221,15 @@ float rule_value(const MergeRuleDef& r, const EvalContext& c) noexcept {
 
 constexpr float kEyeScaleDeg = 30.0f; // 与 v2 一致：30° 视为满量程
 
-float gaze_x(const EyeState& e) noexcept { return clamp_sym(e.gazePitchYawDeg.y / kEyeScaleDeg); }
-float gaze_y(const EyeState& e) noexcept { return clamp_sym(e.gazePitchYawDeg.x / kEyeScaleDeg); }
+// 角度从 EvalContext::eye_look_deg 取：注视标定生效时是 GazeState 的规范角度，
+// 否则是眼睛通道的原始值（ADR-0042 P1.6）。满量程固定 30°，与 v2 的默认值一致，
+// 所以同一个用户在两套参数下看到的幅度相同。
+float gaze_x(const EvalContext& c, bool right_eye) noexcept {
+    return clamp_sym(c.eye_look_deg(right_eye).y / kEyeScaleDeg);
+}
+float gaze_y(const EvalContext& c, bool right_eye) noexcept {
+    return clamp_sym(c.eye_look_deg(right_eye).x / kEyeScaleDeg);
+}
 
 float lid_expanded(const EvalContext& c, const EyeState& e, Shape wide) noexcept {
     return c.frame.shapes[index_of(wide)] * 0.2f + e.openness * 0.8f;
@@ -239,12 +246,12 @@ float lid_expanded_squeeze(const EvalContext& c, const EyeState& e, Shape wide,
 
 constexpr ParamEntry kLegacyEye[] = {
     // ---- 视线（Vector2 在 OSC 里拆成 X / Y 两条 float）----
-    P("EyesX", (gaze_x(c.frame.eyes.left) + gaze_x(c.frame.eyes.right)) * 0.5f),
-    P("EyesY", (gaze_y(c.frame.eyes.left) + gaze_y(c.frame.eyes.right)) * 0.5f),
-    P("LeftEyeX", gaze_x(c.frame.eyes.left)),
-    P("LeftEyeY", gaze_y(c.frame.eyes.left)),
-    P("RightEyeX", gaze_x(c.frame.eyes.right)),
-    P("RightEyeY", gaze_y(c.frame.eyes.right)),
+    P("EyesX", (gaze_x(c, false) + gaze_x(c, true)) * 0.5f),
+    P("EyesY", (gaze_y(c, false) + gaze_y(c, true)) * 0.5f),
+    P("LeftEyeX", gaze_x(c, false)),
+    P("LeftEyeY", gaze_y(c, false)),
+    P("RightEyeX", gaze_x(c, true)),
+    P("RightEyeY", gaze_y(c, true)),
 
     // ---- 睁大 / 眯眼 ----
     P("LeftEyeWiden", S(EyeWideLeft)),

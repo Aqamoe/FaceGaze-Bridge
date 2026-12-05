@@ -88,6 +88,24 @@ enum class EyeEndpointsMode {
 const char* to_string(EyeEndpointsMode mode) noexcept;
 bool parse_eye_endpoints_mode(std::string_view text, EyeEndpointsMode& out) noexcept;
 
+// 眼动角度取自哪条通道（ADR-0042 P1.6）。
+//
+// gaze：本帧**带独立注视通道**（模块声明 GAZE、给了方向）时用 GazeState 的逐眼角度，
+//       圆盘标定生效后与 VRSS 同源；只有 EYES 的源即使选它也不会绕（眼睛反算的注视
+//       经标定 + 稳定化再回头驱动眼睛，眨眼看得出跳变，2026-12-05 实测）。
+// eyes：只用眼睛通道的原始角度，等价于 P1.6 之前的行为（默认）。
+//
+// 为什么要留 gaze 这一档：注视通道给的角度是模块自己的方向估计，比"眼睛表情反算"
+// 靠谱；用户跑完圆盘标定后也应该让眼球跟着标定走。
+// 具体采用与否的判定（有没有注视通道、眨眼保持回退）见 core/model/gaze.hpp。
+enum class EyeAngleSource {
+    eyes, // 眼睛通道原始角度（默认，安全）
+    gaze, // 独立注视通道 + 标定后的规范角度
+};
+
+const char* to_string(EyeAngleSource source) noexcept;
+bool parse_eye_angle_source(std::string_view text, EyeAngleSource& out) noexcept;
+
 struct VrchatSinkConfig {
     std::string host       = "127.0.0.1";
     std::uint16_t port     = 9000;
@@ -97,6 +115,7 @@ struct VrchatSinkConfig {
     ParamsMode params_mode = ParamsMode::v2;
     FaceOutputMode face_mode = FaceOutputMode::auto_;
     EyeEndpointsMode eye_endpoints = EyeEndpointsMode::auto_;
+    EyeAngleSource eye_angles = EyeAngleSource::eyes;
 
     std::uint64_t min_interval_ns = 11'000'000; // ~90 Hz
     std::uint64_t heartbeat_ns    = 1'000'000'000;
@@ -131,6 +150,15 @@ struct RouterStatus {
     // 表情实际走哪条通道，以及是不是"真的知道"（本机头像 JSON 里没有原生面捕标记）
     bool face_native       = false;
     bool face_native_known = false;
+
+    // 眼动这一帧实际走了哪些通道（可以叠加：参数 + 端点同时发），以及角度到底取自哪儿。
+    // 界面要能回答"VRChat 的眼动现在是什么在驱动"，只看配置是不够的：
+    // blob 生效时会跳过端点、gaze 选了也可能因为本帧没有注视通道而回退。
+    bool eye_blob           = false; // 发了 /tracking/face/v1（前 14 字节就是眼动）
+    bool eye_params         = false; // 发了 v1/v2 的 look 参数
+    bool eye_endpoints      = false; // 发了 /tracking/eye/*
+    bool eye_gaze_channel   = false; // 本帧合并结果里有独立注视通道
+    bool eye_angles_from_gaze = false; // 角度本帧确实取自 GazeState（不是"允许"）
 };
 
 class VrchatSink final : public ISink {
@@ -178,8 +206,10 @@ private:
                      bool force) noexcept;
     void emit_value(osc::BundleWriter& writer, std::size_t slot, std::string_view address,
                     params::ParamKind kind, float value, bool force) noexcept;
-    void emit_eye_native(osc::BundleWriter& writer, const FaceFrame& frame, bool force) noexcept;
-    void emit_face_native(osc::BundleWriter& writer, const FaceFrame& frame, bool force) noexcept;
+    void emit_eye_native(osc::BundleWriter& writer, const FaceFrame& frame,
+                         const GazeState* gaze, bool force) noexcept;
+    void emit_face_native(osc::BundleWriter& writer, const FaceFrame& frame,
+                          const GazeState* gaze, bool force) noexcept;
 
     // 当前生效的表情通道。要求持有 router_mutex_（读头像标志）或在绑定过程中调用
     bool wants_face_native() const noexcept;
@@ -217,6 +247,14 @@ private:
     bool avatar_face_native_known_ = false;
     bool face_native_sent_         = false;
     std::array<std::uint8_t, kNativeFaceBytes> last_face_bytes_{};
+
+    // 眼动实际走了哪条通道 / 角度取自哪儿。引擎线程写、控制面读，所以走原子：
+    // 这是纯展示用的遥测，不参与任何判定，丢一帧的准确性无所谓。
+    std::atomic<bool> eye_blob_on_{false};
+    std::atomic<bool> eye_params_on_{false};
+    std::atomic<bool> eye_endpoints_on_{false};
+    std::atomic<bool> eye_gaze_channel_{false};
+    std::atomic<bool> eye_angles_from_gaze_{false};
 
     SinkThrottle throttle_;
     std::uint64_t last_heartbeat_ns_ = 0;

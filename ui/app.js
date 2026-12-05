@@ -1093,6 +1093,8 @@ function apply_outputs(outputs) {
     $("o-params-mode").value = outputs.params_mode || "v2";
     $("o-face-mode").value = outputs.face_mode || "auto";
     $("o-eye-endpoints").value = outputs.eye_endpoints || "auto";
+    // 旧引擎没有这个字段：缺省按 eyes 处理，和引擎默认值一致（只读眼睛通道）
+    $("o-eye-angles").value = outputs.eye_angles || "eyes";
     $("o-vmc-on").checked = !!outputs.vmc_enabled;
     $("o-vmc-target").value = outputs.vmc_target || "";
     $("o-shm-on").checked = !!outputs.shm_enabled;
@@ -1117,6 +1119,7 @@ function collect_outputs() {
     params_mode: $("o-params-mode").value,
     face_mode: $("o-face-mode").value,
     eye_endpoints: $("o-eye-endpoints").value,
+    eye_angles: $("o-eye-angles").value,
     vmc_enabled: $("o-vmc-on").checked,
     vmc_target: $("o-vmc-target").value.trim(),
     shm_enabled: $("o-shm-on").checked,
@@ -1584,6 +1587,25 @@ function render_status(status) {
 
   $("o-mode").textContent = status.params_mode || "—";
   $("o-eye").textContent = status.eye_mode || "—";
+  // 眼动实际走哪条通道：配置只说明"允许什么"，这里显示这一帧真的发了什么
+  // （blob 生效会顶掉端点，gaze 也可能因为本帧没有注视通道而回退）
+  if (status.eye_blob === undefined) {
+    $("o-eye-live").textContent = "—";
+    $("o-eye-angle-live").textContent = "—";
+  } else {
+    const eye_channels = [];
+    if (status.eye_blob) eye_channels.push(t("output.eye_live.blob"));
+    if (status.eye_params) eye_channels.push(t("output.eye_live.params"));
+    if (status.eye_endpoints) eye_channels.push(t("output.eye_live.endpoints"));
+    $("o-eye-live").textContent = eye_channels.length
+      ? eye_channels.join(" + ")
+      : t("output.eye_live.none");
+    $("o-eye-angle-live").textContent = status.eye_angles_from_gaze
+      ? t("output.eye_angle_live.gaze")
+      : (status.eye_gaze_channel
+          ? t("output.eye_angle_live.fallback")
+          : t("output.eye_angle_live.eyes"));
+  }
   // face_mode 是保存的设置，face_native 是这一帧实际走的通道；auto 下两者可能不一样
   $("o-face").textContent = status.face_native
     ? t("output.face.native")
@@ -5740,12 +5762,11 @@ function wire() {
   $("o-reload").addEventListener("click", () => {
     send({ type: "reload_avatar" });
   });
-  for (const id of [
-    "o-vrchat", "o-vrchat-on", "o-eye-mode", "o-params-mode", "o-vmc-on", "o-vmc-target",
-    "o-shm-on", "o-shm-name", "o-ws-on", "o-ws-port", "o-ws-rate", "o-ws-all",
-    "o-udp-on", "o-udp-target", "o-udp-rate",
-  ]) {
-    const element = $(id);
+  // 表单里**所有**控件都要标脏。以前是手写白名单，后加的 face_mode / eye_endpoints /
+  // eye_angles 漏在里面，改完不标脏 → 下一次 10 Hz 状态推送按保存值回填，选择当场被
+  // 打回原形（看着像"重置成第一个选项"，其实是被回读覆盖）。改成按容器取，新增字段
+  // 不用再记得来这里加一行。
+  for (const element of document.querySelectorAll(".out-cards input, .out-cards select")) {
     element.addEventListener("input", () => {
       set_outputs_dirty(true);
     });

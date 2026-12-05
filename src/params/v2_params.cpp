@@ -16,12 +16,14 @@ constexpr float eye_norm(float deg, float scale) noexcept {
     return clamp_sym(deg / s);
 }
 
-// VRCFT 的 Gaze.x → X 参数，Gaze.y → Y 参数
-float eye_x(const EyeState& e, const EvalContext& c) noexcept {
-    return eye_norm(e.gazePitchYawDeg.y, c.eye_full_scale_deg);
+// VRCFT 的 Gaze.x → X 参数，Gaze.y → Y 参数。
+// 角度统一从 EvalContext::eye_look_deg 取（ADR-0042 P1.6）：注视标定生效时读
+// GazeState 的规范角度，与 VRSS 同源；没有标定时退回眼睛通道的原始值。
+float eye_x(const EvalContext& c, bool right_eye) noexcept {
+    return eye_norm(c.eye_look_deg(right_eye).y, c.eye_full_scale_deg);
 }
-float eye_y(const EyeState& e, const EvalContext& c) noexcept {
-    return eye_norm(e.gazePitchYawDeg.x, c.eye_full_scale_deg);
+float eye_y(const EvalContext& c, bool right_eye) noexcept {
+    return eye_norm(c.eye_look_deg(right_eye).x, c.eye_full_scale_deg);
 }
 
 // UnifiedSimpleExpressions —— 8 个简化形状
@@ -68,12 +70,12 @@ constexpr ParamEntry kComposite[] = {
     P("MouthSadRight", mouth_sad_right(c)),
 
     // ---- 眼追（Vector2 参数被 VRCFT 展开成 X / Y 两个 float）----
-    P("EyeX", (eye_x(c.frame.eyes.left, c) + eye_x(c.frame.eyes.right, c)) * 0.5f),
-    P("EyeY", (eye_y(c.frame.eyes.left, c) + eye_y(c.frame.eyes.right, c)) * 0.5f),
-    P("EyeLeftX", eye_x(c.frame.eyes.left, c)),
-    P("EyeLeftY", eye_y(c.frame.eyes.left, c)),
-    P("EyeRightX", eye_x(c.frame.eyes.right, c)),
-    P("EyeRightY", eye_y(c.frame.eyes.right, c)),
+    P("EyeX", (eye_x(c, false) + eye_x(c, true)) * 0.5f),
+    P("EyeY", (eye_y(c, false) + eye_y(c, true)) * 0.5f),
+    P("EyeLeftX", eye_x(c, false)),
+    P("EyeLeftY", eye_y(c, false)),
+    P("EyeRightX", eye_x(c, true)),
+    P("EyeRightY", eye_y(c, true)),
 
     // ---- 瞳孔 ----
     P("PupilDilation", (c.frame.eyes.left.pupilDiameterMm + c.frame.eyes.right.pupilDiameterMm) * 0.5f),

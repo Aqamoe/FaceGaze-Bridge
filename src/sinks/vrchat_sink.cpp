@@ -139,6 +139,22 @@ bool parse_face_output_mode(std::string_view text, FaceOutputMode& out) noexcept
     return false;
 }
 
+const char* to_string(EyeAngleSource source) noexcept {
+    return source == EyeAngleSource::gaze ? "gaze" : "eyes";
+}
+
+bool parse_eye_angle_source(std::string_view text, EyeAngleSource& out) noexcept {
+    if (text == "gaze") {
+        out = EyeAngleSource::gaze;
+        return true;
+    }
+    if (text == "eyes") {
+        out = EyeAngleSource::eyes;
+        return true;
+    }
+    return false;
+}
+
 const char* to_string(EyeEndpointsMode mode) noexcept {
     switch (mode) {
     case EyeEndpointsMode::auto_:
@@ -543,6 +559,12 @@ RouterStatus VrchatSink::status() const {
     status.avatar_source = avatar_source_;
     status.face_native       = wants_face_native();
     status.face_native_known = avatar_face_native_known_;
+    // 眼动遥测：这些是"引擎线程这一帧实际做了什么"，不是配置
+    status.eye_blob            = eye_blob_on_.load(std::memory_order_relaxed);
+    status.eye_params          = eye_params_on_.load(std::memory_order_relaxed);
+    status.eye_endpoints       = eye_endpoints_on_.load(std::memory_order_relaxed);
+    status.eye_gaze_channel    = eye_gaze_channel_.load(std::memory_order_relaxed);
+    status.eye_angles_from_gaze = eye_angles_from_gaze_.load(std::memory_order_relaxed);
     return status;
 }
 
@@ -648,13 +670,16 @@ void VrchatSink::emit_params(osc::BundleWriter& writer, const params::EvalContex
 }
 
 void VrchatSink::emit_eye_native(osc::BundleWriter& writer, const FaceFrame& frame,
-                                 bool force) noexcept {
+                                 const GazeState* gaze, bool force) noexcept {
+    // 角度口径与 v1/v2 参数、原生 blob 共用 eye_look_angles_deg（ADR-0042 P1.6）。
     // VRChat 约定：pitch 正值 = 向下。我们内部正值 = 向上，这里取负。
+    const Vec2 look_l = eye_look_angles_deg(frame, gaze, false);
+    const Vec2 look_r = eye_look_angles_deg(frame, gaze, true);
     const float vals[4] = {
-        -frame.eyes.left.gazePitchYawDeg.x,
-        frame.eyes.left.gazePitchYawDeg.y,
-        -frame.eyes.right.gazePitchYawDeg.x,
-        frame.eyes.right.gazePitchYawDeg.y,
+        -look_l.x,
+        look_l.y,
+        -look_r.x,
+        look_r.y,
     };
     const float closed = clamp01(0.5f * ((1.0f - frame.eyes.left.openness) +
                                          (1.0f - frame.eyes.right.openness)));
@@ -689,9 +714,9 @@ void VrchatSink::emit_eye_native(osc::BundleWriter& writer, const FaceFrame& fra
 }
 
 void VrchatSink::emit_face_native(osc::BundleWriter& writer, const FaceFrame& frame,
-                                  bool force) noexcept {
+                                  const GazeState* gaze, bool force) noexcept {
     std::array<std::uint8_t, kNativeFaceBytes> payload{};
-    build_native_face_payload(frame, config_.eye_full_scale_deg, payload);
+    build_native_face_payload(frame, gaze, config_.eye_full_scale_deg, payload);
 
     // 内容没变就省一包；唯一不能省的是心跳——追踪侧停发是否会让 VRChat 回落到
     // 默认表情没有官方说明，1 Hz 的心跳让这个问题不存在。
@@ -717,7 +742,7 @@ void VrchatSink::emit_face_native(osc::BundleWriter& writer, const FaceFrame& fr
     face_native_sent_ = true;
 }
 
-void VrchatSink::submit(const FaceFrame& frame, const GazeState& /*gaze*/, std::uint64_t now_ns) {
+void VrchatSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint64_t now_ns) {
     if (!started_) {
         return;
     }
@@ -727,6 +752,12 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& /*gaze*/, std::
 
     // 关掉 OSC 输出时仍然走上面的头像重绑；这里直接返回，不计节流也不累计发送统计
     if (!enabled_.load(std::memory_order_relaxed)) {
+        // 界面上"眼动通道"要跟着变空，否则关掉之后还显示着上次的组合
+        eye_blob_on_.store(false, std::memory_order_relaxed);
+        eye_params_on_.store(false, std::memory_order_relaxed);
+        eye_endpoints_on_.store(false, std::memory_order_relaxed);
+        eye_angles_from_gaze_.store(false, std::memory_order_relaxed);
+        eye_gaze_channel_.store(false, std::memory_order_relaxed);
         return;
     }
 
@@ -773,15 +804,31 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& /*gaze*/, std::
         break;
     }
 
+    // 眼动角度取自哪条通道。nullptr = 只用眼睛通道（输出设置里选 eyes）；
+    // 非空也只是"允许用规范角度"，本帧没有独立注视通道或正在眨眼保持时照样回退。
+    const GazeState* look_gaze = config_.eye_angles == EyeAngleSource::gaze ? &gaze : nullptr;
+
+    // 遥测：界面要能回答"眼动现在是什么在驱动"，只看配置答不了（blob 会顶掉端点，
+    // gaze 也可能本帧回退）。这里记的是这一帧真正的选择。
+    const bool eye_emitted = face_native || want_params || want_native_eye;
+    eye_blob_on_.store(face_native, std::memory_order_relaxed);
+    eye_params_on_.store(!face_native && want_params, std::memory_order_relaxed);
+    eye_endpoints_on_.store(want_native_eye, std::memory_order_relaxed);
+    eye_gaze_channel_.store(frame.has_channel(channel::kGaze), std::memory_order_relaxed);
+    eye_angles_from_gaze_.store(
+        eye_emitted && (eye_look_uses_gaze(frame, look_gaze, false) ||
+                        eye_look_uses_gaze(frame, look_gaze, true)),
+        std::memory_order_relaxed);
+
     if (face_native) {
-        emit_face_native(writer, frame, heartbeat);
+        emit_face_native(writer, frame, look_gaze, heartbeat);
     } else if (want_params) {
-        const params::EvalContext ctx{frame, config_.eye_full_scale_deg};
+        const params::EvalContext ctx{frame, config_.eye_full_scale_deg, look_gaze};
         emit_params(writer, ctx, heartbeat);
     }
 
     if (want_native_eye) {
-        emit_eye_native(writer, frame, heartbeat);
+        emit_eye_native(writer, frame, look_gaze, heartbeat);
     }
 
     flush(writer);

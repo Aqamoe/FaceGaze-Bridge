@@ -17,8 +17,9 @@ using namespace fgb;
 
 namespace {
 
-float eval(const FaceFrame& frame, std::string_view name, float scale = 30.0f) {
-    params::EvalContext ctx{frame, scale};
+float eval(const FaceFrame& frame, std::string_view name, float scale = 30.0f,
+           const GazeState* gaze = nullptr) {
+    params::EvalContext ctx{frame, scale, gaze};
     for (const auto& def : params::composite_params()) {
         if (def.name == name) {
             return def.eval(ctx);
@@ -153,6 +154,51 @@ FGB_TEST(params_eye_scale_is_configurable) {
     // 满量程 30° → 0.5；满量程 60° → 0.25
     FGB_CHECK_NEAR(eval(frame, "EyeLeftX", 30.0f), 0.5f, 1e-4);
     FGB_CHECK_NEAR(eval(frame, "EyeLeftX", 60.0f), 0.25f, 1e-4);
+}
+
+// ADR-0042 P1.6 + 2026-12-05 实测修正：
+//   - 有**独立注视通道**（模块声明 GAZE）时，look 参数读 GazeState 的逐眼角度；
+//   - 只有眼睛通道时 GazeState 是眼睛反算出来的，不能回头驱动眼睛（会眨眼跳变）。
+FGB_TEST(params_eye_reads_gaze_channel_angles) {
+    FaceFrame frame = FaceFrame::neutral();
+    frame.eyes      = make_eyes(5.0f, 5.0f, 1.0f); // 眼睛通道：两眼都 +5/+5
+
+    GazeState gaze;
+    gaze.valid       = true;
+    gaze.left_valid  = true;
+    gaze.right_valid = true;
+    gaze.dir_space   = GazeDirSpace::calibrated;
+    gaze.left_pitch_deg  = 20.0f;
+    gaze.left_yaw_deg    = 0.0f;
+    gaze.right_pitch_deg = 0.0f;
+    gaze.right_yaw_deg   = -15.0f;
+
+    // 默认（不带 gaze）行为不变
+    FGB_CHECK_NEAR(eval(frame, "EyeLeftY"), 5.0f / 30.0f, 1e-4);
+
+    // 没有注视通道：这份 GazeState 只是眼睛反算，必须忽略它
+    FGB_CHECK_NEAR(eval(frame, "EyeLeftY", 30.0f, &gaze), 5.0f / 30.0f, 1e-4);
+    FGB_CHECK_NEAR(eval(frame, "EyeRightX", 30.0f, &gaze), 5.0f / 30.0f, 1e-4);
+
+    // 真的有注视通道：逐眼读规范角度，合并值仍是两眼的平均
+    frame.add_channel(channel::kGaze);
+    FGB_CHECK_NEAR(eval(frame, "EyeLeftY", 30.0f, &gaze), 20.0f / 30.0f, 1e-4);
+    FGB_CHECK_NEAR(eval(frame, "EyeRightX", 30.0f, &gaze), -0.5f, 1e-4);
+    FGB_CHECK_NEAR(eval(frame, "EyeX", 30.0f, &gaze), -15.0f / 2.0f / 30.0f, 1e-4);
+
+    // 没有标定也照用注视通道：模块自己的方向估计比眼睛反算靠谱
+    gaze.dir_space = GazeDirSpace::source;
+    FGB_CHECK_NEAR(eval(frame, "EyeLeftY", 30.0f, &gaze), 20.0f / 30.0f, 1e-4);
+
+    // 眨眼保持期：保持值是注视点的策略，不该钉住眼球
+    gaze.blink_hold = true;
+    FGB_CHECK_NEAR(eval(frame, "EyeLeftY", 30.0f, &gaze), 5.0f / 30.0f, 1e-4);
+    gaze.blink_hold = false;
+
+    // 这一眼没有注视方向：只有那只眼回退，另一只照旧用注视通道
+    gaze.right_valid = false;
+    FGB_CHECK_NEAR(eval(frame, "EyeRightX", 30.0f, &gaze), 5.0f / 30.0f, 1e-4);
+    FGB_CHECK_NEAR(eval(frame, "EyeLeftY", 30.0f, &gaze), 20.0f / 30.0f, 1e-4);
 }
 
 // ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@
   与 P2（圆盘标定：点位/采集/拟合/overlay/会话/页面，待真机验证）已落地 2026-11-02；
   `GazeStabilizer` 的第一项策略（眨眼保持）2026-11-20 落地，见
   [13 · §9](../13-gaze-pipeline-plan.md#2026-11-20--gazestabilizer眨眼保持)；
+  P1.6 的"面捕 look 读规范角度"2026-12-05 落地（见下方 §6 修订），
   P1.7 参数收敛与 P3 契约收敛未做
 - 日期：2026-11-02
 - 影响：`src/core/model/gaze.hpp`、`src/core/process/`（新增 normalizer / calibrator）、
@@ -112,6 +113,24 @@ fixation 阈值都与单位相关，只有先落到视口坐标，这些阈值�
   `fGazeNormalizedLocation` 再投影一次、产生两眼对称外扩，那是显示路径的属性，不是注视数据
   的属性，不能算进 `GazeProfile`。
 - 面捕 look 参数（`v1_params` 的 `gaze_x/gaze_y`）改为读规范角度，与 VRSS 同源。
+  **落地（2026-12-05，P1.6 后半）**：取值收敛到 `core/model/gaze.hpp` 的
+  `eye_look_angles_deg()` / `eye_look_uses_gaze()`，v1/v2 参数（`EvalContext::eye_look_deg`）、
+  原生面捕 blob 的 14 个眼字节、`/tracking/eye/*` 端点四处共用同一处判定，不再各写一遍。
+  - **只认独立注视通道**：判据是 `frame.has_channel(channel::kGaze)`。只有 EYES 的源，
+    `GazeState` 是 `assemble_gaze` 用眼睛角度反算出来的；把它再拿回去驱动眼睛，等于让
+    反算 + 标定 + 稳定化这条链二次加工同一份数据——2026-12-05 真机实测表现为**眨眼时
+    眼球跳一下**。所以眼睛反算出来的注视不参与头像眼动，中间不绕。
+  - **不等 `dir_space == calibrated`**：原生注视通道本身就是权威角度（模块自己的方向估计），
+    没有 `gaze.ini` 时它也比眼睛反算靠谱；要求"先标定"只会让新装用户看不到任何变化。
+  - **眨眼保持期回退**：`GazeStabilizer` 的 blink hold 是注视点策略，保持值是"闭眼前那一帧"
+    且绕过了 OneEuro。头像眼动照抄会把"眨眼时眼球不被顶上去"变成"眨眼时眼球被钉住"，
+    与 `GazeStabilizer` 头注释划定的边界冲突，所以 `blink_hold` 期间走眼睛通道。
+  - **开关**：`outputs.ini [output] eye_angles = eyes | gaze`，**默认 `eyes`**（命令行
+    `--eye-angles`，输出页同名下拉，默认选项排第一）。`eyes` 等于把 `GazeState*` 传成
+    `nullptr`，行为与 P1.6 之前逐位一致。
+  - **可见性**：`GET /api/status` 多了 `eye_blob / eye_params / eye_endpoints /
+    eye_gaze_channel / eye_angles_from_gaze` 五个字段，输出页「当前状态」把它们显示成
+    「眼动通道」「眼动角度」两行——"配置允许什么"和"这一帧真的用了什么"必须能分开看。
 
 ### 7. 旧参数的去向
 

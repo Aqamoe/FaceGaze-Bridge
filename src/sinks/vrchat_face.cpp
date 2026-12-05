@@ -35,17 +35,22 @@ float negative(float value) noexcept { return value < 0.0f ? -value : 0.0f; }
 
 } // namespace
 
-void build_native_face_payload(const FaceFrame& frame, float eye_full_scale_deg,
+void build_native_face_payload(const FaceFrame& frame, const GazeState* gaze,
+                               float eye_full_scale_deg,
                                std::span<std::uint8_t, kNativeFaceBytes> out) noexcept {
     const EyeState& right = frame.eyes.right;
     const EyeState& left  = frame.eyes.left;
 
+    // 角度口径见 eye_look_angles_deg：注视标定生效时是规范角度，否则是眼睛通道。
+    const Vec2 look_r = eye_look_angles_deg(frame, gaze, true);
+    const Vec2 look_l = eye_look_angles_deg(frame, gaze, false);
+
     // FGB 内部口径：yaw 正 = 向右看，pitch 正 = 向上看。
     // 右眼的"向外"是 +yaw，左眼的"向外"是 -yaw——这就是索引 0/1 与 4/5 不对称的原因。
-    const float yaw_r   = gaze_component(right.gazePitchYawDeg.y, eye_full_scale_deg);
-    const float pitch_r = gaze_component(right.gazePitchYawDeg.x, eye_full_scale_deg);
-    const float yaw_l   = gaze_component(left.gazePitchYawDeg.y, eye_full_scale_deg);
-    const float pitch_l = gaze_component(left.gazePitchYawDeg.x, eye_full_scale_deg);
+    const float yaw_r   = gaze_component(look_r.y, eye_full_scale_deg);
+    const float pitch_r = gaze_component(look_r.x, eye_full_scale_deg);
+    const float yaw_l   = gaze_component(look_l.y, eye_full_scale_deg);
+    const float pitch_l = gaze_component(look_l.x, eye_full_scale_deg);
 
     out[0] = quantize(positive(yaw_r));    // EyeLookOutRight
     out[1] = quantize(negative(yaw_r));    // EyeLookInRight

@@ -170,6 +170,8 @@ void print_usage() {
                  "                          头像启用原生面捕就走 /tracking/face/v1）\n"
                  "  --eye-endpoints <模式>  auto | on | off（默认 auto：blob 带眼动时\n"
                  "                          不再重复发 /tracking/eye/*）\n"
+                 "  --eye-angles <来源>     eyes | gaze（默认 eyes：只用眼睛通道原始角度；\n"
+                 "                          gaze = 有独立注视通道时走注视管线的规范角度）\n"
                  "  --param-prefix <前缀>   找不到头像配置时 v2 参数用的地址前缀\n"
                  "                          (默认 FT/v2/，因为多数头像这么命名)\n"
                  "  --avatar-config <路径>  指定头像参数表 JSON，不给则自动挑最新的\n"
@@ -506,6 +508,10 @@ int cmd_run(int argc, char** argv) {
         if (fgb::parse_eye_endpoints_mode(saved_outputs.eye_endpoints, eye_endpoints)) {
             vrchat_cfg.eye_endpoints = eye_endpoints;
         }
+        fgb::EyeAngleSource eye_angles;
+        if (fgb::parse_eye_angle_source(saved_outputs.eye_angles, eye_angles)) {
+            vrchat_cfg.eye_angles = eye_angles;
+        }
 
         vmc_out_enabled  = saved_outputs.vmc_enabled;
         vmc_out_cfg.host = saved_outputs.vmc_host;
@@ -810,6 +816,12 @@ int cmd_run(int argc, char** argv) {
             const auto v = next_value(arg);
             if (v.empty() || !fgb::parse_eye_endpoints_mode(v, vrchat_cfg.eye_endpoints)) {
                 std::fprintf(stderr, "未知的 eye-endpoints 模式（auto | on | off）\n");
+                return 2;
+            }
+        } else if (arg == "--eye-angles") {
+            const auto v = next_value(arg);
+            if (v.empty() || !fgb::parse_eye_angle_source(v, vrchat_cfg.eye_angles)) {
+                std::fprintf(stderr, "未知的 eye-angles 来源（gaze | eyes）\n");
                 return 2;
             }
         } else if (arg == "--param-prefix") {
@@ -1433,6 +1445,11 @@ int cmd_run(int argc, char** argv) {
     auto sink        = std::make_unique<fgb::VrchatSink>(vrchat_cfg);
     fgb::VrchatSink* sink_raw = sink.get();
     engine.add_sink(std::move(sink));
+    // 眼动角度的取法决定"眼球跟不跟注视管线走"，排查眨眼跳变时要先看这一行
+    FGB_INFO("cli", "眼动角度来源：%s（%s）", fgb::to_string(vrchat_cfg.eye_angles),
+             vrchat_cfg.eye_angles == fgb::EyeAngleSource::gaze
+                 ? "有独立注视通道时走注视管线，与 VRSS 同源"
+                 : "只用眼睛通道原始角度");
 
     // 第二路输出：把同一帧按 VMC 协议发出去，给 VSeeFace / Unity 场景之类的消费者。
     // 默认不开——多播一路 UDP 是用户显式要求的行为，不该悄悄发生。
@@ -1544,6 +1561,7 @@ int cmd_run(int argc, char** argv) {
         ctx.source_names = source_names;
         ctx.params_mode  = fgb::to_string(vrchat_cfg.params_mode);
         ctx.eye_mode     = fgb::to_string(vrchat_cfg.eye_mode);
+        ctx.eye_angles   = fgb::to_string(vrchat_cfg.eye_angles);
         ctx.face_mode    = fgb::to_string(vrchat_cfg.face_mode);
         ctx.outputs      = saved_outputs;
         ctx.outputs_path = outputs_path;

@@ -290,6 +290,9 @@ bool parse_output_patch(std::string_view text, config::OutputOptions& next, std:
     if (error.empty() && json::field_string(text, "eye_endpoints", mode)) {
         next.eye_endpoints = mode;
     }
+    if (error.empty() && json::field_string(text, "eye_angles", mode)) {
+        next.eye_angles = mode;
+    }
     if (error.empty() && json::field_bool(text, "vrchat_enabled", flag)) {
         next.vrchat_enabled = flag;
     }
@@ -684,10 +687,17 @@ void IpcServer::build_metrics(std::string& out) {
 
     writer.key("params_mode").str(ctx_.params_mode);
     writer.key("eye_mode").str(ctx_.eye_mode);
+    writer.key("eye_angles").str(ctx_.eye_angles);
     writer.key("face_mode").str(ctx_.face_mode);
-    // face_mode 是配置，face_native 是"这一帧实际走哪条"；两者在 auto 下可能不同
+    // face_mode 是配置，face_native 是"这一帧实际走哪条"，两者在 auto 下可能不同
     writer.key("face_native").boolean(router_status.face_native);
     writer.key("face_native_known").boolean(router_status.face_native_known);
+    // 眼动实际走哪条通道 / 角度取自哪儿：界面上"当前使用的是什么"直接读这几个
+    writer.key("eye_blob").boolean(router_status.eye_blob);
+    writer.key("eye_params").boolean(router_status.eye_params);
+    writer.key("eye_endpoints").boolean(router_status.eye_endpoints);
+    writer.key("eye_gaze_channel").boolean(router_status.eye_gaze_channel);
+    writer.key("eye_angles_from_gaze").boolean(router_status.eye_angles_from_gaze);
     writer.key("clients").integer(static_cast<long long>(server_.ready_count()));
 
     // 每个模块实例的运行态。多实例时按 display_name 区分（与 --eye-source 用的是同一个名字）
@@ -795,6 +805,7 @@ void IpcServer::build_metrics(std::string& out) {
     writer.key("params_mode").str(ctx_.outputs.params_mode);
     writer.key("face_mode").str(ctx_.outputs.face_mode);
     writer.key("eye_endpoints").str(ctx_.outputs.eye_endpoints);
+    writer.key("eye_angles").str(ctx_.outputs.eye_angles);
     writer.key("vrchat_enabled").boolean(ctx_.outputs.vrchat_enabled);
     writer.key("vmc_enabled").boolean(ctx_.outputs.vmc_enabled);
     writer.key("vmc_target").str(
@@ -1220,7 +1231,11 @@ void IpcServer::build_gaze(std::string& out) {
 
 void IpcServer::build_params(std::string& out) {
     const FaceFrame frame = ctx_.engine != nullptr ? ctx_.engine->latest() : FaceFrame::neutral();
-    const params::EvalContext eval{frame, 30.0f};
+    // 参数页展示的必须是"真正发出去的值"：眼动角度来源选了 gaze 就得带上规范注视，
+    // 否则标定之后页面的数字和 VRChat 实际收到的对不上（ADR-0042 P1.6）。
+    const GazeState gaze = ctx_.engine != nullptr ? ctx_.engine->current_gaze() : GazeState{};
+    const bool use_gaze  = ctx_.eye_angles != "eyes";
+    const params::EvalContext eval{frame, 30.0f, use_gaze ? &gaze : nullptr};
 
     out.clear();
     out.reserve(params::kMaxParamCount * 8);
@@ -3901,9 +3916,12 @@ bool IpcServer::handle_http(const net::ws::HttpHead& head, std::string& body,
 
     if (head.path == "/api/params") {
         // curl 用：名字与数值一次给全，不依赖先收 catalog
-        const FaceFrame frame       = ctx_.engine != nullptr ? ctx_.engine->latest()
-                                                             : FaceFrame::neutral();
-        const params::EvalContext eval{frame, 30.0f};
+        const FaceFrame frame = ctx_.engine != nullptr ? ctx_.engine->latest()
+                                                       : FaceFrame::neutral();
+        // 与 build_params 同一口径：页面/API 看到的眼动角度就是实际发出的那套
+        const GazeState gaze = ctx_.engine != nullptr ? ctx_.engine->current_gaze() : GazeState{};
+        const bool use_gaze  = ctx_.eye_angles != "eyes";
+        const params::EvalContext eval{frame, 30.0f, use_gaze ? &gaze : nullptr};
         body.clear();
         JsonWriter writer{body};
         writer.obj_begin();

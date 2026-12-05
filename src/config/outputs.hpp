@@ -26,6 +26,8 @@ struct OutputOptions {
     std::string face_mode     = "auto";
     // /tracking/eye/* 眼动端点：auto（blob 生效时不发）/ on（永远发）/ off（永远不发）
     std::string eye_endpoints = "auto";
+    // 眼动角度来源：eyes（默认，只用眼睛通道）/ gaze（有独立注视通道时走 GazeState）
+    std::string eye_angles    = "eyes";
 
     bool vmc_enabled         = false;
     std::string vmc_host     = "127.0.0.1";

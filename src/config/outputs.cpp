@@ -116,6 +116,8 @@ bool apply_output_entry(const IniEntry& entry, OutputOptions& out, std::string& 
             out.face_mode = entry.value;
         } else if (entry.key == "eye_endpoints") {
             out.eye_endpoints = entry.value;
+        } else if (entry.key == "eye_angles") {
+            out.eye_angles = entry.value;
         }
         return true;
     }
@@ -225,6 +227,7 @@ void write_output_sections(IniWriter& writer, const OutputOptions& options) {
     writer.kv("params_mode", options.params_mode);
     writer.kv("face_mode", options.face_mode);
     writer.kv("eye_endpoints", options.eye_endpoints);
+    writer.kv("eye_angles", options.eye_angles);
 
     writer.section("vmc");
     writer.kv_bool("enabled", options.vmc_enabled);
@@ -362,6 +365,10 @@ bool validate_outputs(const OutputOptions& options, std::string& error) {
     if (options.eye_endpoints != "auto" && options.eye_endpoints != "on" &&
         options.eye_endpoints != "off") {
         error = "眼动端点必须是 auto / on / off";
+        return false;
+    }
+    if (options.eye_angles != "gaze" && options.eye_angles != "eyes") {
+        error = "眼动角度来源必须是 gaze / eyes";
         return false;
     }
     if (options.vmc_enabled && (options.vmc_host.empty() || options.vmc_port == 0)) {
