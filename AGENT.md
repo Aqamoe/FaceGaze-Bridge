@@ -352,6 +352,7 @@ gh run watch <id> --exit-status
 | 装模块/更新包全失败，开代理也没用 | 日志里 `12152` 与 `12002` 交替；浏览器能下载 | WinHTTP 默认代理只认 `netsh winhttp`，看不到 Clash 开的 IE 系统代理。公网请求统一走 `src/net/proxy_config.*`（`ProxyEnable`/`ProxyServer`/`AutoConfigURL`，PAC 现算，见 ADR-0039）；只填了 `socks=` 等于没代理（WinHTTP 不支持 SOCKS） |
 | 原生模块库报「结构版本是 N」 | fgb-registry 升了 `schemaVersion` | 宿主只认 2，**不要猜着解析**；升程序或改回 2，别在 UI 里吞掉这条错误 |
 | 原生模块装不上「ModuleId 不一致」 | 包内 `fgb-native.json` 与索引条目对不上 | 索引侧（`modules/*.json`）与包内清单必须同源；宿主不做"以谁为准"的猜测 |
+| 原生面捕头像眼睛只跳 0/1 | 眼球永远顶在眼角、没有中间位置；`eye_mode=parameters` 的老模型反而正常 | blob 前 14 字节本身就是眼动，再发 `/tracking/eye/*` 就是同一份数据驱动两次，眼球被推到动画/骨骼极限。`eye_endpoints=auto`（1.4.2 默认）让 blob 独占；参考实现 VRCFT 也从不同时发。别把「端点更精确」当理由双发（[ADR-0043](docs/adr/0043-vrchat-native-face-tracking.md) §4） |
 | 原生模块「SHA-256 不一致」 | 打完包又改/重压了 zip，或索引还是旧哈希 | 重新压缩会换哈希；索引里的 `sha256` 必须对应最终资产 |
 | 原生库卡片按钮全灰 | 条目的 `requires.abi` / `minHostVersion` / `os` / `arch` 不满足 | 卡片上有 `incompatible_code` 对应文案；不是按钮坏了 |
 | WebView2 调试端口 | 9222 不监听 | 已有实例共用 user-data 时新实例不会开 CDP；测试实例加 `--user-data %TEMP%\...` |
