@@ -114,6 +114,8 @@ bool apply_output_entry(const IniEntry& entry, OutputOptions& out, std::string& 
             out.params_mode = entry.value;
         } else if (entry.key == "face_mode") {
             out.face_mode = entry.value;
+        } else if (entry.key == "eye_endpoints") {
+            out.eye_endpoints = entry.value;
         }
         return true;
     }
@@ -222,6 +224,7 @@ void write_output_sections(IniWriter& writer, const OutputOptions& options) {
     writer.kv("eye_mode", options.eye_mode);
     writer.kv("params_mode", options.params_mode);
     writer.kv("face_mode", options.face_mode);
+    writer.kv("eye_endpoints", options.eye_endpoints);
 
     writer.section("vmc");
     writer.kv_bool("enabled", options.vmc_enabled);
@@ -354,6 +357,11 @@ bool validate_outputs(const OutputOptions& options, std::string& error) {
     if (options.face_mode != "auto" && options.face_mode != "native" &&
         options.face_mode != "parameters") {
         error = "表情通道必须是 auto / native / parameters";
+        return false;
+    }
+    if (options.eye_endpoints != "auto" && options.eye_endpoints != "on" &&
+        options.eye_endpoints != "off") {
+        error = "眼动端点必须是 auto / on / off";
         return false;
     }
     if (options.vmc_enabled && (options.vmc_host.empty() || options.vmc_port == 0)) {

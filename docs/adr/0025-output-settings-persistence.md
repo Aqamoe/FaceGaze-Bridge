@@ -29,6 +29,8 @@ WebSocket JSON / UDP 二进制 / VMC / 共享内存都只能靠启动参数开�
 vrchat = 127.0.0.1:9000
 eye_mode = parameters
 params_mode = v2
+face_mode = auto
+eye_endpoints = auto
 
 [vmc]
 enabled = 0

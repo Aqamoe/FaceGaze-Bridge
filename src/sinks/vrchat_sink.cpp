@@ -139,6 +139,34 @@ bool parse_face_output_mode(std::string_view text, FaceOutputMode& out) noexcept
     return false;
 }
 
+const char* to_string(EyeEndpointsMode mode) noexcept {
+    switch (mode) {
+    case EyeEndpointsMode::auto_:
+        return "auto";
+    case EyeEndpointsMode::always:
+        return "on";
+    case EyeEndpointsMode::never:
+        return "off";
+    }
+    return "auto";
+}
+
+bool parse_eye_endpoints_mode(std::string_view text, EyeEndpointsMode& out) noexcept {
+    if (text == "auto") {
+        out = EyeEndpointsMode::auto_;
+        return true;
+    }
+    if (text == "on" || text == "always" || text == "true" || text == "1") {
+        out = EyeEndpointsMode::always;
+        return true;
+    }
+    if (text == "off" || text == "never" || text == "false" || text == "0") {
+        out = EyeEndpointsMode::never;
+        return true;
+    }
+    return false;
+}
+
 VrchatSink::VrchatSink(VrchatSinkConfig config)
     : config_(std::move(config)), enabled_(config_.enabled) {
     reset_dedup();
@@ -722,10 +750,28 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& /*gaze*/, std::
 
     const bool want_params = !face_native && (config_.eye_mode == EyeOutputMode::parameters ||
                                               config_.eye_mode == EyeOutputMode::both);
-    // 原生面捕头像通常也没绑眼追参数，而且眼骨旋转模式只能靠 /tracking/eye/*——与 VRCFT 一致，
-    // 走原生面捕时眼追端点照发。
-    const bool want_native_eye = face_native || config_.eye_mode == EyeOutputMode::native ||
-                                 config_.eye_mode == EyeOutputMode::both;
+    // 眼动端点要不要发。blob 的前 14 字节就是眼动，再发一份 /tracking/eye/* 等于
+    // 同一份数据喂两条通道（VRChat 文档：眼动地址一次只能一个），参考实现 VRCFT
+    // 也只发 blob。两条一起驱动会把眼球顶到极限，表现是「眼动只有 0/1」。
+    bool want_native_eye = false;
+    switch (config_.eye_endpoints) {
+    case EyeEndpointsMode::always:
+        want_native_eye = true;
+        break;
+    case EyeEndpointsMode::never:
+        want_native_eye = false;
+        break;
+    case EyeEndpointsMode::auto_:
+        want_native_eye = !face_native && (config_.eye_mode == EyeOutputMode::native ||
+                                           config_.eye_mode == EyeOutputMode::both);
+        if (face_native && !eye_endpoints_skip_logged_) {
+            // 只记一次：这不是错误，是「blob 已经把眼动带走了」的设计决定
+            eye_endpoints_skip_logged_ = true;
+            FGB_INFO(kTag, "原生面捕 blob 已带眼动，跳过 /tracking/eye/*（眼骨旋转头像"
+                           "可在多份输出设置里把 eye_endpoints 设为 on 恢复）");
+        }
+        break;
+    }
 
     if (face_native) {
         emit_face_native(writer, frame, heartbeat);

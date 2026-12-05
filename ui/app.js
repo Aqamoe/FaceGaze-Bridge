@@ -1084,6 +1084,7 @@ function apply_outputs(outputs) {
     $("o-eye-mode").value = outputs.eye_mode || "parameters";
     $("o-params-mode").value = outputs.params_mode || "v2";
     $("o-face-mode").value = outputs.face_mode || "auto";
+    $("o-eye-endpoints").value = outputs.eye_endpoints || "auto";
     $("o-vmc-on").checked = !!outputs.vmc_enabled;
     $("o-vmc-target").value = outputs.vmc_target || "";
     $("o-shm-on").checked = !!outputs.shm_enabled;
@@ -1107,6 +1108,7 @@ function collect_outputs() {
     eye_mode: $("o-eye-mode").value,
     params_mode: $("o-params-mode").value,
     face_mode: $("o-face-mode").value,
+    eye_endpoints: $("o-eye-endpoints").value,
     vmc_enabled: $("o-vmc-on").checked,
     vmc_target: $("o-vmc-target").value.trim(),
     shm_enabled: $("o-shm-on").checked,

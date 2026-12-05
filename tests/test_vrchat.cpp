@@ -215,6 +215,94 @@ FGB_TEST(vrchat_sink_sends_native_face_blob) {
     FGB_CHECK(seen_jaw);
 }
 
+// blob 的前 14 字节就是眼动，再发 /tracking/eye/* 等于同一份数据喂两条通道。
+// 真机反馈的「眼动只有 0/1、方向都贴满」就出在这种双驱动上，所以 auto 必须只留一条。
+FGB_TEST(vrchat_sink_blob_suppresses_eye_endpoints_by_default) {
+    net::UdpSocket receiver;
+    const std::uint16_t port = open_receiver(receiver);
+    FGB_CHECK(port != 0);
+    if (port == 0) {
+        return;
+    }
+
+    VrchatSinkConfig cfg = loopback_config(port);
+    cfg.face_mode        = FaceOutputMode::native;
+    VrchatSink sink{cfg};
+    FGB_CHECK(sink.start());
+
+    FaceFrame frame = FaceFrame::neutral();
+    frame.eyes.left.gazePitchYawDeg  = {10.0f, 12.0f};
+    frame.eyes.right.gazePitchYawDeg = {10.0f, 12.0f};
+    GazeState gaze;
+    sink.submit(frame, gaze, 1'000'000'000ULL);
+    sink.stop();
+
+    std::byte buffer[2048];
+    const int received = recv_datagram(receiver, buffer);
+    FGB_CHECK(received > 0);
+    if (received <= 0) {
+        return;
+    }
+
+    bool seen_face = false;
+    bool seen_eye  = false;
+    osc::for_each_message(std::span<const std::byte>{buffer, static_cast<std::size_t>(received)},
+                          [&](const osc::MessageView& msg) {
+                              if (msg.address() == kAddrNativeFace) {
+                                  seen_face = true;
+                              }
+                              if (msg.address().rfind("/tracking/eye/", 0) == 0) {
+                                  seen_eye = true;
+                              }
+                          });
+    FGB_CHECK(seen_face);
+    FGB_CHECK(!seen_eye);
+}
+
+// 眼骨旋转头像只能靠端点动眼球：显式 on 时要把旧行为还回来
+FGB_TEST(vrchat_sink_eye_endpoints_on_restores_old_behaviour) {
+    net::UdpSocket receiver;
+    const std::uint16_t port = open_receiver(receiver);
+    FGB_CHECK(port != 0);
+    if (port == 0) {
+        return;
+    }
+
+    VrchatSinkConfig cfg = loopback_config(port);
+    cfg.face_mode        = FaceOutputMode::native;
+    cfg.eye_endpoints    = EyeEndpointsMode::always;
+    VrchatSink sink{cfg};
+    FGB_CHECK(sink.start());
+
+    FaceFrame frame = FaceFrame::neutral();
+    frame.eyes.left.gazePitchYawDeg  = {10.0f, 12.0f};
+    frame.eyes.right.gazePitchYawDeg = {10.0f, 12.0f};
+    GazeState gaze;
+    sink.submit(frame, gaze, 1'000'000'000ULL);
+    sink.stop();
+
+    std::byte buffer[2048];
+    const int received = recv_datagram(receiver, buffer);
+    FGB_CHECK(received > 0);
+    if (received <= 0) {
+        return;
+    }
+
+    bool seen_face = false;
+    bool seen_eye  = false;
+    osc::for_each_message(std::span<const std::byte>{buffer, static_cast<std::size_t>(received)},
+                          [&](const osc::MessageView& msg) {
+                              if (msg.address() == kAddrNativeFace) {
+                                  seen_face = true;
+                              }
+                              if (msg.address().rfind("/tracking/eye/", 0) == 0) {
+                                  seen_eye = true;
+                              }
+                          });
+    FGB_CHECK(seen_face);
+    FGB_CHECK(seen_eye);
+}
+
 FGB_TEST(vrchat_sink_auto_falls_back_to_params_without_avatar_info) {
     net::UdpSocket receiver;
     const std::uint16_t port = open_receiver(receiver);

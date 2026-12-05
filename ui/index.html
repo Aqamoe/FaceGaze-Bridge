@@ -560,6 +560,12 @@
                   <option value="native" data-i18n="output.face_mode.native">原生面捕（102 字节）</option>
                   <option value="parameters" data-i18n="output.face_mode.parameters">avatar 参数</option>
                 </select></label>
+              <label class="out-row"><span data-i18n="output.eye_endpoints">眼动端点</span>
+                <select id="o-eye-endpoints">
+                  <option value="auto" data-i18n="output.eye_endpoints.auto">auto（blob 已带眼动就不重复发）</option>
+                  <option value="on" data-i18n="output.eye_endpoints.on">on（总是发 /tracking/eye/*）</option>
+                  <option value="off" data-i18n="output.eye_endpoints.off">off（从不发）</option>
+                </select></label>
             </div>
             <p class="hint" data-i18n="output.osc.hint">表情与眼追参数经 /avatar/parameters/* 发送，VRChat 侧需开启 OSC。</p>
           </article>

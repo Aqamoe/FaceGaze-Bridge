@@ -24,6 +24,8 @@ struct OutputOptions {
     std::string params_mode   = "v2";         // v2 | v1 | both
     // 表情通道：auto（按头像是否启用原生面捕自动选）/ native / parameters
     std::string face_mode     = "auto";
+    // /tracking/eye/* 眼动端点：auto（blob 生效时不发）/ on（永远发）/ off（永远不发）
+    std::string eye_endpoints = "auto";
 
     bool vmc_enabled         = false;
     std::string vmc_host     = "127.0.0.1";

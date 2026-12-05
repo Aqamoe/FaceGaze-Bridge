@@ -70,6 +70,24 @@ enum class FaceOutputMode {
 const char* to_string(FaceOutputMode mode) noexcept;
 bool parse_face_output_mode(std::string_view text, FaceOutputMode& out) noexcept;
 
+// /tracking/eye/* 眼动端点发不发。
+//
+// 这是 2026-12-05 用户反馈逼出来的开关：原生面捕 blob 的前 14 字节**就是**眼动
+// （EyeLook* / EyeClosed* / 瞳孔），VRChat 的文档也写着「眼动地址一次只能发一个」。
+// FGB 之前的做法是「走 blob 时照样发 LeftRightPitchYaw」，等于同一份眼动从两条
+// 通道同时喂给 VRChat —— 参考实现 VRCFT 只发 blob，不发端点。两条一起驱动会把
+// 眼球顶到动画/骨骼极限，表现正是「眼动输出只有 0 和 1、方向基本都贴满」。
+//
+// 但眼骨旋转（Eye Gaze Mode: Bone Rotation）的头像只能靠端点动眼球，所以留个后门。
+enum class EyeEndpointsMode {
+    auto_,  // blob 生效时不发端点；否则按 eye_mode 决定（默认）
+    always, // 永远发（旧行为，眼骨旋转头像用）
+    never,  // 永远不发
+};
+
+const char* to_string(EyeEndpointsMode mode) noexcept;
+bool parse_eye_endpoints_mode(std::string_view text, EyeEndpointsMode& out) noexcept;
+
 struct VrchatSinkConfig {
     std::string host       = "127.0.0.1";
     std::uint16_t port     = 9000;
@@ -78,6 +96,7 @@ struct VrchatSinkConfig {
     EyeOutputMode eye_mode = EyeOutputMode::parameters;
     ParamsMode params_mode = ParamsMode::v2;
     FaceOutputMode face_mode = FaceOutputMode::auto_;
+    EyeEndpointsMode eye_endpoints = EyeEndpointsMode::auto_;
 
     std::uint64_t min_interval_ns = 11'000'000; // ~90 Hz
     std::uint64_t heartbeat_ns    = 1'000'000'000;
@@ -189,6 +208,8 @@ private:
     float last_native_pitch_yaw_[4]{};
     float last_native_closed_ = 0.0f;
     bool native_sent_         = false;
+    // auto 模式下「blob 顶替端点」的说明只记一次，别每帧刷屏
+    bool eye_endpoints_skip_logged_ = false;
 
     // 原生面捕：头像有没有勾 Use All Tracking Keys（由 OSCQuery 给出），以及上一包的负载。
     // 只在 router_mutex_ 保护下读写，submit 走 shared_lock。

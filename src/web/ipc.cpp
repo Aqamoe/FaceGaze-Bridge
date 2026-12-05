@@ -287,6 +287,9 @@ bool parse_output_patch(std::string_view text, config::OutputOptions& next, std:
     if (error.empty() && json::field_string(text, "face_mode", mode)) {
         next.face_mode = mode;
     }
+    if (error.empty() && json::field_string(text, "eye_endpoints", mode)) {
+        next.eye_endpoints = mode;
+    }
     if (error.empty() && json::field_bool(text, "vrchat_enabled", flag)) {
         next.vrchat_enabled = flag;
     }
@@ -787,6 +790,7 @@ void IpcServer::build_metrics(std::string& out) {
     writer.key("eye_mode").str(ctx_.outputs.eye_mode);
     writer.key("params_mode").str(ctx_.outputs.params_mode);
     writer.key("face_mode").str(ctx_.outputs.face_mode);
+    writer.key("eye_endpoints").str(ctx_.outputs.eye_endpoints);
     writer.key("vrchat_enabled").boolean(ctx_.outputs.vrchat_enabled);
     writer.key("vmc_enabled").boolean(ctx_.outputs.vmc_enabled);
     writer.key("vmc_target").str(

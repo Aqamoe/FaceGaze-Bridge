@@ -168,6 +168,8 @@ void print_usage() {
                  "  --params <参数集>       v2 | v1 | both (默认 v2)\n"
                  "  --vrchat-face <模式>    auto | native | parameters（默认 auto：\n"
                  "                          头像启用原生面捕就走 /tracking/face/v1）\n"
+                 "  --eye-endpoints <模式>  auto | on | off（默认 auto：blob 带眼动时\n"
+                 "                          不再重复发 /tracking/eye/*）\n"
                  "  --param-prefix <前缀>   找不到头像配置时 v2 参数用的地址前缀\n"
                  "                          (默认 FT/v2/，因为多数头像这么命名)\n"
                  "  --avatar-config <路径>  指定头像参数表 JSON，不给则自动挑最新的\n"
@@ -500,6 +502,10 @@ int cmd_run(int argc, char** argv) {
         if (fgb::parse_face_output_mode(saved_outputs.face_mode, face_mode)) {
             vrchat_cfg.face_mode = face_mode;
         }
+        fgb::EyeEndpointsMode eye_endpoints;
+        if (fgb::parse_eye_endpoints_mode(saved_outputs.eye_endpoints, eye_endpoints)) {
+            vrchat_cfg.eye_endpoints = eye_endpoints;
+        }
 
         vmc_out_enabled  = saved_outputs.vmc_enabled;
         vmc_out_cfg.host = saved_outputs.vmc_host;
@@ -798,6 +804,12 @@ int cmd_run(int argc, char** argv) {
             const auto v = next_value(arg);
             if (v.empty() || !fgb::parse_face_output_mode(v, vrchat_cfg.face_mode)) {
                 std::fprintf(stderr, "未知的 vrchat-face 模式\n");
+                return 2;
+            }
+        } else if (arg == "--eye-endpoints") {
+            const auto v = next_value(arg);
+            if (v.empty() || !fgb::parse_eye_endpoints_mode(v, vrchat_cfg.eye_endpoints)) {
+                std::fprintf(stderr, "未知的 eye-endpoints 模式（auto | on | off）\n");
                 return 2;
             }
         } else if (arg == "--param-prefix") {
