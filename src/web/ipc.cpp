@@ -4618,6 +4618,19 @@ void IpcServer::pump(int timeout_ms) {
         last_native_phase_ = native_phase;
     }
 
+    // 头显几何由引擎按 VR 模式自动检测/刷新，这里把最新值镜像给标定会话与探针：
+    // 两者都是控制面线程独占的状态，每拍赋值比各自再起一份检测便宜也更好查。
+    if (ctx_.engine != nullptr && (ctx_.gaze_calib != nullptr || ctx_.gaze_probe != nullptr)) {
+        const GazeProjection projection = ctx_.engine->gaze_projection();
+        if (ctx_.gaze_calib != nullptr) {
+            ctx_.gaze_calib->set_projection(projection);
+            ctx_.gaze_calib->set_hmd_identity(ctx_.engine->gaze_identity());
+        }
+        if (ctx_.gaze_probe != nullptr) {
+            ctx_.gaze_probe->set_projection(projection);
+        }
+    }
+
     if (ctx_.gaze_calib != nullptr) {
         // 状态机每帧推进：采集需要看每一帧的注视，不能等 2 Hz 推送才动。
         // 页面关掉也继续跑（标定中途切页面不该中断），所以不判 ready_count。

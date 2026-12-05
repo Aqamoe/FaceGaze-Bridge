@@ -118,6 +118,8 @@ FGB_TEST(gaze_calibrator_projects_direction_when_geometry_present) {
 
     calibrator.apply(gaze);
     FGB_CHECK(gaze.space == GazeSpace::viewport);
+    // 点是方向算出来的：标定会话必须走 angles 分支，不能当成模块给的视口点
+    FGB_CHECK(gaze.points_projected);
     FGB_CHECK(gaze.left_point_valid);
     FGB_CHECK(gaze.right_point_valid);
     // 正前方：对称投影下视口中心
@@ -165,6 +167,7 @@ FGB_TEST(gaze_calibrator_keeps_source_points_without_profile) {
     // 没有档案就不能假装它是屏幕位置：标签留在 source，消费端据此拒用
     FGB_CHECK(gaze.space == GazeSpace::source);
     FGB_CHECK(gaze.profile_version == 0);
+    FGB_CHECK(!gaze.points_projected);
 }
 
 FGB_TEST(gaze_calibrator_applies_fitted_points_profile) {
@@ -198,6 +201,36 @@ FGB_TEST(gaze_calibrator_applies_fitted_points_profile) {
     FGB_CHECK_NEAR(gaze.left_point_2d.y, 0.40, 1e-5); // 未映射的轴按单位阵
 }
 
+// 模块自己声明了视口坐标（ADR-0033）：标定只是显示侧微调，档案分支是 viewport。
+// 以前这条输入被当成 angles 记录、应用时又当成 points，结果标定完静默不生效。
+FGB_TEST(gaze_calibrator_applies_viewport_points_profile) {
+    GazeCalibrator calibrator;
+
+    GazeProfile profile;
+    profile.version      = 4;
+    profile.source_kind  = GazeSourceKind::viewport;
+    profile.residual_p95 = 0.008f;
+    for (GazeEyeMap& eye : profile.eyes) {
+        eye.active = true;
+        eye.a      = 1.2f;  // X' = 1.2x - 0.1
+        eye.c      = -0.1f;
+        eye.e      = 1.2f;  // Y' = 1.2y + 0.05
+        eye.f      = 0.05f;
+    }
+    calibrator.set_profile(profile);
+
+    GazeState gaze = viewport_points();
+    GazeNormalizer normalizer;
+    normalizer.apply(gaze, kNow);
+    calibrator.apply(gaze);
+
+    FGB_CHECK(!gaze.points_projected); // 模块给的，不是我们投影的
+    FGB_CHECK(gaze.space == GazeSpace::calibrated);
+    FGB_CHECK(gaze.profile_version == 4u);
+    FGB_CHECK_NEAR(gaze.left_point_2d.x, 0.2, 1e-5);  // 1.2*0.25-0.1
+    FGB_CHECK_NEAR(gaze.left_point_2d.y, 0.65, 1e-5); // 1.2*0.5+0.05
+}
+
 FGB_TEST(gaze_calibrator_ignores_profile_from_other_branch) {
     GazeCalibrator calibrator;
 
@@ -210,7 +243,7 @@ FGB_TEST(gaze_calibrator_ignores_profile_from_other_branch) {
 
     GazeState gaze;
     gaze.capture_ts_ns    = kNow;
-    gaze.point_viewport   = true; // 这条是模块声明的视口点（点分支）
+    gaze.point_viewport   = true; // 这条是模块声明的视口点（viewport 分支）
     gaze.left_point_valid = true;
     gaze.right_point_valid = true;
     gaze.left_point_2d    = {0.2f, 0.2f};
@@ -273,14 +306,15 @@ FGB_TEST(gaze_calibrator_refines_direction_from_calibrated_points) {
     FGB_CHECK_NEAR(gaze.pitch_deg, gaze.left_pitch_deg, 1e-4f);
 }
 
-FGB_TEST(gaze_calibrator_leaves_direction_on_points_branch) {
-    // 点型分支没有角度模型：点被校准了，方向仍是来源的，不能拿几何凭空编一个
+FGB_TEST(gaze_calibrator_leaves_direction_on_viewport_branch) {
+    // 视口分支不再碰方向：模块给的点做显示侧微调，方向仍是来源的，
+    // 不能拿几何凭空反投影一个（那只对"方向经投影得到的点"有意义）。
     GazeCalibrator calibrator;
     calibrator.set_projection(unit_projection());
 
     GazeProfile profile;
     profile.version     = 2;
-    profile.source_kind = GazeSourceKind::points;
+    profile.source_kind = GazeSourceKind::viewport;
     for (GazeEyeMap& eye : profile.eyes) {
         eye.active = true;
         eye.a      = 2.0f; // X' = 2x - 0.1

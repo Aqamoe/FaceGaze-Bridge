@@ -15,6 +15,8 @@
 #include "core/model/gaze_profile.hpp"
 #include "core/model/gaze_projection.hpp"
 
+#include <atomic>
+
 namespace fgb {
 
 class GazeCalibrator {
@@ -30,10 +32,12 @@ public:
     // 控制线程调用：界面换档案时实时生效，不需要重启引擎。
     void set_profile(const GazeProfile& profile) noexcept;
     // 头显几何（per-eye 投影）。没有几何时方向型来源只能停在"有方向没位置"。
+    // 自动检测线程会持续刷新它，所以写入/读取用原子值：引擎线程每帧读，
+    // 控制面与检测线程写，明文变量就是数据竞争。
     void set_projection(const GazeProjection& projection) noexcept;
     // 返回拷贝：档案随时可能被换掉，返回引用会让调用方读到半截。
     GazeProfile profile() const noexcept;
-    GazeProjection projection() const noexcept { return projection_; }
+    GazeProjection projection() const noexcept { return projection_.load(std::memory_order_acquire); }
 
     // 引擎线程每帧调用。
     void apply(GazeState& gaze) noexcept;
@@ -55,7 +59,9 @@ private:
 
     SeqLock<GazeProfile> profile_snapshot_{};
     GazeProfile engine_copy_{};   // 只由引擎线程读写：读快照失败时沿用上一帧
-    GazeProjection projection_{}; // 单次整块写入，值语义即可
+    // 几何会被自动检测线程热更新（换头显 / 调 IPD 不用重启引擎），
+    // 读侧每帧 load 一次，整块值语义，不需要 seqlock 的重试与"读到半截"风险。
+    std::atomic<GazeProjection> projection_{GazeProjection{}};
     // 饱和时的"最后一对好位置"：传感器到极限后，继续按新值算只会让两眼越走越开，
     // 保持上一对有效位置比给一个假位置更接近事实。
     Vec2 last_left_{0.0f, 0.0f};

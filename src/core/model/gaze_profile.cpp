@@ -7,6 +7,7 @@ const char* gaze_source_kind_name(GazeSourceKind kind) noexcept {
     case GazeSourceKind::none: return "none";
     case GazeSourceKind::points: return "points";
     case GazeSourceKind::angles: return "angles";
+    case GazeSourceKind::viewport: return "viewport";
     }
     return "none";
 }
@@ -17,6 +18,9 @@ GazeSourceKind gaze_source_kind_from_name(const std::string& name) noexcept {
     }
     if (name == "angles") {
         return GazeSourceKind::angles;
+    }
+    if (name == "viewport") {
+        return GazeSourceKind::viewport;
     }
     return GazeSourceKind::none;
 }

@@ -238,12 +238,8 @@ std::filesystem::path Runtime::provider_exe() { return runtime_dir() / "fgb-vrss
 
 std::filesystem::path Runtime::exporter_exe() { return runtime_dir() / "fgb-export-geometry.exe"; }
 
-bool Runtime::installed(std::string& error) const {
+bool Runtime::exporter_installed(std::string& error) const {
     error.clear();
-    if (!std::filesystem::is_regular_file(provider_exe())) {
-        error = "缺少 " + provider_exe().string();
-        return false;
-    }
     if (!std::filesystem::is_regular_file(exporter_exe())) {
         error = "缺少 " + exporter_exe().string();
         return false;
@@ -251,10 +247,24 @@ bool Runtime::installed(std::string& error) const {
     return true;
 }
 
+bool Runtime::installed(std::string& error) const {
+    error.clear();
+    if (!std::filesystem::is_regular_file(provider_exe())) {
+        error = "缺少 " + provider_exe().string();
+        return false;
+    }
+    return exporter_installed(error);
+}
+
 bool Runtime::export_geometry(HmdGeometry& out, std::string& error) {
+    return export_geometry_to(run_dir() / "geometry.txt", out, error, true);
+}
+
+bool Runtime::export_geometry_to(const std::filesystem::path& target, HmdGeometry& out,
+                                 std::string& error, bool persistent_identity) {
 #ifdef _WIN32
     error.clear();
-    if (!installed(error)) {
+    if (!exporter_installed(error)) {
         return false;
     }
     if (!process_running(L"vrserver.exe")) {
@@ -262,8 +272,13 @@ bool Runtime::export_geometry(HmdGeometry& out, std::string& error) {
         error = "SteamVR 未运行，请先启动 SteamVR 并连接头显";
         return false;
     }
-    std::filesystem::create_directories(run_dir());
-    const std::filesystem::path target = run_dir() / "geometry.txt";
+    if (target.empty()) {
+        error = "几何导出目标为空";
+        return false;
+    }
+    if (target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path());
+    }
 
     // 每次导出都覆盖同一份文件；返回 false 时保留上一次成功的内容不参与判断。
     const auto export_once = [&](const std::string& extra) {
@@ -295,7 +310,10 @@ bool Runtime::export_geometry(HmdGeometry& out, std::string& error) {
     // 没有 EDID 的头显（PICO/串流）：第一次拿到的是按序列号哈希的 candidate 身份，
     // 串流会话换序列号就会变。持久化的环境变量必须是常量，所以改用固定会话键。
     // 有真 EDID 时保留头显自己的身份，不替换（换成 0xFEEE 会让真机反而失配）。
-    if (needs_identity_override(out.identity_source) && out.identity_source != "tuner-session") {
+    // 注视标定只要真实的"哪只头显"（persistent_identity=false）：换头显必须重标，
+    // 用固定会话键会把两台串流头显记成同一只。
+    if (persistent_identity && needs_identity_override(out.identity_source) &&
+        out.identity_source != "tuner-session") {
         FGB_INFO("vrss", "身份来源 %s：改用固定会话键 %s:%s",
                  out.identity_source.c_str(), identity_env_text(kSessionVendor).c_str(),
                  identity_env_text(kSessionProduct).c_str());
@@ -309,6 +327,9 @@ bool Runtime::export_geometry(HmdGeometry& out, std::string& error) {
     }
     return true;
 #else
+    (void)target;
+    (void)out;
+    (void)persistent_identity;
     error = "VRSS 仅支持 Windows";
     return false;
 #endif

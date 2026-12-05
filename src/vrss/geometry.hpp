@@ -4,6 +4,8 @@
 // OpenVR 的逐眼投影与 eye-to-head 旋转。缺几何时方向路径自动停用。
 #pragma once
 
+#include "core/model/gaze_projection.hpp"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -33,5 +35,13 @@ struct HmdGeometry {
 
 bool parse_geometry(std::string_view text, HmdGeometry& out, std::string& error);
 bool load_geometry(const std::filesystem::path& path, HmdGeometry& out, std::string& error);
+
+// 几何 → 注视管线的逐眼投影。任一眼不合法时返回 invalid，不猜默认值：
+// 方向型来源宁可停在"有方向没位置"，也不该拿假投影把点画到屏幕外。
+GazeProjection to_gaze_projection(const HmdGeometry& geometry) noexcept;
+
+// 注视标定档案里记的头显身份："vendor:product:fingerprint"。
+// 换头显后档案要重标；没有指纹（旧导出器）时只到 vendor:product。
+std::string hmd_identity_string(const HmdGeometry& geometry);
 
 } // namespace fgb::vrss

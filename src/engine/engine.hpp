@@ -23,14 +23,22 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace fgb {
 
+namespace vrss {
+class GeometryFeed;
+}
+
 struct EngineConfig {
     int tick_hz = 120;
+    // VR 模式下自动检测/刷新头显几何（SteamVR 在跑时起后台线程调几何导出器）。
+    // 默认关：单测与嵌入式使用不该凭空起进程；桌面/CLI 入口显式打开。
+    bool auto_hmd_geometry = false;
 };
 
 struct EngineStats {
@@ -91,6 +99,9 @@ public:
     }
     GazeProfile gaze_profile() const noexcept { return calibrator_.profile(); }
     GazeProjection gaze_projection() const noexcept { return calibrator_.projection(); }
+    // 自动检测到的头显身份（vendor:product:fingerprint）；空 = 还不知道。
+    // 标定档案用它记录"标定时是哪只头显"，换头显后要重标。
+    std::string gaze_identity() const;
     // 稳定化策略（眨眼保持）：只在管线最后一段生效，不影响 FaceFrame 里的眼动参数。
     void set_gaze_stabilizer(const GazeStabilizerConfig& config) noexcept {
         stabilizer_.set_config(config);
@@ -123,6 +134,11 @@ private:
     GazeStabilizer stabilizer_;
     TickStats tick_stats_;
     std::uint64_t last_tick_ns_ = 0;
+
+    // VR 模式下的头显几何自动检测；Config 关闭时一直是 nullptr。
+    std::unique_ptr<vrss::GeometryFeed> geometry_feed_;
+    mutable std::mutex geometry_mutex_;
+    std::string gaze_identity_;
 
     SeqLock<FaceFrame> snapshot_;
     FaceFrame last_frame_{};

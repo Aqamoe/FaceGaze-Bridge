@@ -29,7 +29,7 @@ void GazeCalibrator::set_profile(const GazeProfile& profile) noexcept {
 }
 
 void GazeCalibrator::set_projection(const GazeProjection& projection) noexcept {
-    projection_ = projection;
+    projection_.store(projection, std::memory_order_release);
 }
 
 GazeProfile GazeCalibrator::profile() const noexcept {
@@ -52,6 +52,12 @@ void GazeCalibrator::apply(GazeState& gaze) noexcept {
         engine_copy_ = fresh;
     }
     const GazeProfile& profile = engine_copy_;
+    // 几何可能在这一帧之前被自动检测线程换掉：整块取一次，后面的判断都用同一份，
+    // 避免"检查 valid 时是新的、投影却用旧的"这种同一帧两套几何。
+    const GazeProjection projection = projection_.load(std::memory_order_acquire);
+
+    // 本帧的点是不是我们投影出来的：每帧重算，早退路径也不能留着上一帧的值。
+    gaze.points_projected = false;
 
     const bool has_points = gaze.left_point_valid || gaze.right_point_valid;
     const bool has_dirs   = gaze.left_valid || gaze.right_valid;
@@ -70,17 +76,19 @@ void GazeCalibrator::apply(GazeState& gaze) noexcept {
 
     if (has_points && gaze.space == GazeSpace::viewport) {
         // 模块已声明该眼视口坐标，无需换算；档案只做小幅校正。
-        branch = GazeSourceKind::points;
+        // 这与"方向经几何投影出来的点"是两条不同的输入：同为视口量纲，
+        // 但前者拟合的是模块的显示侧偏差，后者拟合的是角度到屏幕的映射。
+        branch = GazeSourceKind::viewport;
     } else if (has_dirs) {
         // 有方向时优先用几何投影：它比"来源空间的点"可信得多。
-        if (!projection_.valid || !projection_.eyes[0].valid() || !projection_.eyes[1].valid()) {
+        if (!projection.valid || !projection.eyes[0].valid() || !projection.eyes[1].valid()) {
             gaze.geometry_missing = true;
             return; // 有方向但没几何：不改任何字段，让消费端自己判"没有位置"
         }
         Vec2 left{};
         Vec2 right{};
-        const bool left_ok  = gaze.left_valid && project_eye(gaze.left_dir_local, projection_.eyes[0], left);
-        const bool right_ok = gaze.right_valid && project_eye(gaze.right_dir_local, projection_.eyes[1], right);
+        const bool left_ok  = gaze.left_valid && project_eye(gaze.left_dir_local, projection.eyes[0], left);
+        const bool right_ok = gaze.right_valid && project_eye(gaze.right_dir_local, projection.eyes[1], right);
         if (!left_ok && !right_ok) {
             gaze.geometry_missing = false;
             return; // 两眼都看不到屏幕（视线在眼后），保持原状
@@ -98,6 +106,8 @@ void GazeCalibrator::apply(GazeState& gaze) noexcept {
         gaze.left_point_valid = true;
         gaze.right_point_valid = true;
         gaze.space            = GazeSpace::viewport;
+        // 标定会话据此走角度分支：点的量纲已经是视口，但来源是方向。
+        gaze.points_projected = true;
         branch                = GazeSourceKind::angles;
     } else if (has_points) {
         // 只有来源空间的点：等档案来映射。
@@ -239,7 +249,7 @@ void GazeCalibrator::apply(GazeState& gaze) noexcept {
             const bool point_ok = i == 0 ? gaze.left_point_valid : gaze.right_point_valid;
             const Vec2 point    = i == 0 ? gaze.left_point_2d : gaze.right_point_2d;
             Vec3 dir{};
-            if (!point_ok || !unproject_viewport(point, projection_.eyes[i], dir)) {
+            if (!point_ok || !unproject_viewport(point, projection.eyes[i], dir)) {
                 continue;
             }
             refined_dir[i] = dir;

@@ -14,6 +14,8 @@
 //   窗口外的边缘只能靠仿射线性外推，精度会差一些——能看全就选 wide。
 #pragma once
 
+#include "core/model/gaze.hpp"
+#include "core/model/gaze_profile.hpp"
 #include "core/model/gaze_projection.hpp"
 #include "core/model/math.hpp"
 
@@ -59,5 +61,13 @@ Vec3 target_direction(const Target& target) noexcept;
 
 // 目标 → 该眼视口点。投影不可用时返回 false（标定不该在缺几何时进行）。
 bool target_viewport(const Target& target, const EyeProjection& eye, Vec2& out) noexcept;
+
+// 这一帧的观察值该记成哪条分支。三种输入都是"视口点或来源空间的点"，
+// 但拟合目标不同，档案里必须分开记：
+//   · source 空间的点 → points（要拟合出"原始坐标 → 视口"）
+//   · 模块声明的视口点 → viewport（只做显示侧微调）
+//   · 方向经几何投影 → angles（拟合角度模型到屏幕的映射）
+// 区分只靠 points_projected：它由 GazeCalibrator 在投影成功的那一帧置位。
+GazeSourceKind classify_gaze_source(const GazeState& gaze) noexcept;
 
 } // namespace fgb::gaze_calib

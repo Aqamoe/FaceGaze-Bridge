@@ -935,6 +935,9 @@ int cmd_run(int argc, char** argv) {
 
     fgb::EngineConfig engine_cfg;
     engine_cfg.tick_hz = tick_hz;
+    // 注视点已独立成功能：VR 模式下自动检测并定时刷新头显几何，不再依赖
+    // "先跑一遍 VRSS 流程"或"启动顺序正确"。SteamVR 没起来时后台线程只待命。
+    engine_cfg.auto_hmd_geometry = true;
     fgb::Engine engine{engine_cfg};
 
     // 眨眼保持（GazeStabilizer）：闭眼期间冻结注视点。眼睛反算的注视点会在眨眼时
@@ -1495,25 +1498,11 @@ int cmd_run(int argc, char** argv) {
         if (have_geometry) {
             vrss_out_cfg.geometry = geometry;
             // 逐眼投影交给注视管线：两条分支最后都要落到同一套视口坐标
-            fgb::GazeProjection projection;
-            bool any = false;
-            for (int i = 0; i < 2; ++i) {
-                const fgb::vrss::EyeGeometry& src = geometry.eyes[i];
-                fgb::EyeProjection& dst          = projection.eyes[i];
-                for (std::size_t k = 0; k < dst.tangent.size(); ++k) {
-                    dst.tangent[k] = src.projection[k];
-                }
-                for (std::size_t k = 0; k < dst.rotation.size(); ++k) {
-                    dst.rotation[k] = src.eye_to_head[k];
-                }
-                any = any || dst.valid();
+            const fgb::GazeProjection projection = fgb::vrss::to_gaze_projection(geometry);
+            if (projection.valid) {
+                engine.set_gaze_projection(projection);
             }
-            projection.valid = any && projection.eyes[0].valid() && projection.eyes[1].valid();
-            engine.set_gaze_projection(projection);
-            char identity[96];
-            std::snprintf(identity, sizeof(identity), "%u:%u:%s", geometry.vendor,
-                          geometry.product, geometry.fingerprint.c_str());
-            gaze_identity = identity;
+            gaze_identity = fgb::vrss::hmd_identity_string(geometry);
         } else {
             FGB_INFO("vrss", "几何不可用（%s），方向型来源只有方向、没有屏幕位置",
                      geometry_error.c_str());
@@ -1594,6 +1583,9 @@ int cmd_run(int argc, char** argv) {
         gaze_session->configure(fgb::params::default_gaze_profile_path().string(),
                                 gaze_identity);
         gaze_session->set_projection(engine.gaze_projection());
+        // 几何热更新：点「开始标定」时再取一次，别死在控制面镜像的半个周期里。
+        // 引擎比会话活得久（声明顺序在前），引用捕获安全。
+        gaze_session->set_projection_source([&engine]() { return engine.gaze_projection(); });
         gaze_session->set_overlay(&calib_dots);
         // 标定范围（外环 32°/20°）：界面上选过就沿用，没选过用默认的 wide
         gaze_session->set_span(fgb::gaze_calib::span_from_name(settings.gaze_calib_span));

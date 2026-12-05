@@ -111,6 +111,7 @@ target_link_libraries(fgb_process PUBLIC fgb_core)
 # 不依赖 engine，避免 engine -> vrss -> engine 的环。
 add_library(fgb_vrss STATIC
     vrss/geometry.cpp
+    vrss/geometry_feed.cpp
     vrss/identity.cpp
     vrss/paths.cpp
     vrss/runtime.cpp

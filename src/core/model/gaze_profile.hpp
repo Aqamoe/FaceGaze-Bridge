@@ -63,9 +63,10 @@ struct GazeEyeMap {
 // 标定针对的是哪条输入分支。换了分支（点型↔角度型）旧映射必须作废：
 // 两者的输入量纲完全不同，硬套只会把注视点推到画面外。
 enum class GazeSourceKind : std::uint8_t {
-    none   = 0,
-    points = 1, // 模块给的逐眼 2D 点（来源空间）
-    angles = 2, // 面捕角度/方向（经几何投影后再修正）
+    none     = 0,
+    points   = 1, // 模块给的逐眼 2D 点（来源空间，必须先拟合才有屏幕位置）
+    angles   = 2, // 面捕角度/方向（经几何投影后再修正）
+    viewport = 3, // 模块自己声明的该眼视口点（ADR-0033）；标定只做显示侧微调
 };
 
 const char* gaze_source_kind_name(GazeSourceKind kind) noexcept;

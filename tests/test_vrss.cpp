@@ -85,6 +85,18 @@ FGB_TEST(vrss_geometry_parses_and_rejects_bad_projection) {
     FGB_CHECK(geometry.vendor == 4660);
     FGB_CHECK(geometry.product == 22136);
 
+    // 同一份几何既要能给 VRSS 用，也要能直接喂注视管线
+    const GazeProjection projection = vrss::to_gaze_projection(geometry);
+    FGB_CHECK(projection.valid);
+    FGB_CHECK_NEAR(projection.eyes[0].tangent[0], -0.5f, 1e-6f);
+    FGB_CHECK_NEAR(projection.eyes[1].tangent[1], 0.5f, 1e-6f);
+    float x = 0.0f, y = 0.0f;
+    FGB_CHECK(project_dir_to_viewport({0.0f, 0.0f, -1.0f}, projection.eyes[0], x, y));
+    FGB_CHECK_NEAR(x, 0.5f, 1e-5f);
+    FGB_CHECK_NEAR(y, 0.5f, 1e-5f);
+    // 档案身份：没有指纹时只到 vendor:product，不能凭空补一段
+    FGB_CHECK(vrss::hmd_identity_string(geometry) == "4660:22136");
+
     const std::string broken =
         "vendor=1\nproduct=2\nprojection0=0.5,0.5,-0.5,0.5\n"
         "eyeToHead0=1,0,0,0,1,0,0,0,1\n"

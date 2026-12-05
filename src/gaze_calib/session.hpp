@@ -51,9 +51,15 @@ public:
     // 采集时生效的角度粗调。拟合结果建在它之上，所以必须一并记进档案，
     // 否则"标定完又调了增益"这件事在运行时无从发现。
     using TrimFn = std::function<EyeAngleTrim()>;
+    // 开始标定那一刻再取一次几何：几何是运行期自动检测/热更新的，
+    // 只靠控制面周期镜像会在"刚检测到、还没推到会话"的窗口里误报没有几何。
+    using ProjectionFn = std::function<GazeProjection()>;
 
     void configure(std::string profile_path, std::string hmd_identity);
     void set_projection(const GazeProjection& projection) noexcept { projection_ = projection; }
+    void set_projection_source(ProjectionFn fn) { projection_source_ = std::move(fn); }
+    // 头显身份会随自动检测更新（换头显/串流会话变化），档案记的是"标定时那只头显"。
+    void set_hmd_identity(std::string hmd_identity) { hmd_identity_ = std::move(hmd_identity); }
     void set_overlay(overlay::Dots* dots) noexcept { dots_ = dots; }
     void set_apply(ApplyFn fn) { apply_ = std::move(fn); }
     void set_trim_source(TrimFn fn) { trim_source_ = std::move(fn); }
@@ -83,6 +89,7 @@ private:
     std::string profile_path_;
     std::string hmd_identity_;
     GazeProjection projection_{};
+    ProjectionFn projection_source_;
     overlay::Dots* dots_ = nullptr;
     ApplyFn apply_;
     TrimFn trim_source_;

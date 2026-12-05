@@ -58,6 +58,29 @@ std::vector<Pair> synthetic_pairs(const GazeEyeMap& map, float noise = 0.0f) {
 
 } // namespace
 
+// 三种输入必须分开记：来源空间点 / 模块声明的视口点 / 方向投影出来的点。
+// 混成一条分支会让档案在装配时被判成不匹配，表现是"标定完没生效"。
+FGB_TEST(gaze_calib_classifies_three_input_kinds) {
+    GazeState source = point_state(0.4f, 0.5f, 0.6f, 0.5f);
+    source.space     = GazeSpace::source;
+    FGB_CHECK(classify_gaze_source(source) == GazeSourceKind::points);
+
+    GazeState declared = point_state(0.4f, 0.5f, 0.6f, 0.5f);
+    declared.space     = GazeSpace::viewport;
+    FGB_CHECK(classify_gaze_source(declared) == GazeSourceKind::viewport);
+
+    // 角度型：点已经落到视口，但标记说明它是方向投影出来的
+    GazeState projected = point_state(0.4f, 0.5f, 0.6f, 0.5f);
+    projected.space    = GazeSpace::viewport;
+    projected.points_projected = true;
+    FGB_CHECK(classify_gaze_source(projected) == GazeSourceKind::angles);
+
+    // 单眼不算：采集层也只收两眼都有点的帧
+    GazeState one_eye = point_state(0.4f, 0.5f, 0.6f, 0.5f);
+    one_eye.right_point_valid = false;
+    FGB_CHECK(classify_gaze_source(one_eye) == GazeSourceKind::none);
+}
+
 FGB_TEST(gaze_calib_plan_has_center_and_two_rings) {
     for (const Span span : {Span::wide, Span::narrow}) {
         const RingAngles ring = ring_angles(span);

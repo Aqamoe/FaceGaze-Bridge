@@ -2,8 +2,11 @@
 
 #include "base/clock.hpp"
 #include "base/log.hpp"
+#include "vrss/geometry.hpp"
+#include "vrss/geometry_feed.hpp"
 
 #include <cmath>
+#include <utility>
 
 namespace fgb {
 namespace {
@@ -139,15 +142,45 @@ bool Engine::start() {
         }
     }
     gaze_estimator_.reset();
+
+    // VR 模式自动检测头显几何：SteamVR 启动/换头显/调 IPD 后不必重启软件，
+    // 标定页与方向型来源拿到的投影始终是当前这只头显的。
+    if (config_.auto_hmd_geometry && geometry_feed_ == nullptr) {
+        geometry_feed_ = std::make_unique<vrss::GeometryFeed>();
+        geometry_feed_->start([this](const vrss::HmdGeometry& geometry) {
+            const GazeProjection projection = vrss::to_gaze_projection(geometry);
+            if (!projection.valid) {
+                return;
+            }
+            set_gaze_projection(projection);
+            std::string identity = vrss::hmd_identity_string(geometry);
+            {
+                std::lock_guard<std::mutex> lock(geometry_mutex_);
+                gaze_identity_ = identity;
+            }
+            FGB_INFO(kTag, "注视管线已更新几何：%s", identity.c_str());
+        });
+    }
+
     started_ = true;
     FGB_INFO(kTag, "引擎启动，tick %d Hz，%zu 个输入，%zu 个输出", config_.tick_hz, sources_.size(),
              sinks_.size());
     return true;
 }
 
+std::string Engine::gaze_identity() const {
+    std::lock_guard<std::mutex> lock(geometry_mutex_);
+    return gaze_identity_;
+}
+
 void Engine::stop() noexcept {
     if (!started_) {
         return;
+    }
+    // 先停几何检测线程：它会在回调里写投影，不能晚于引擎状态销毁。
+    if (geometry_feed_ != nullptr) {
+        geometry_feed_->stop();
+        geometry_feed_.reset();
     }
     // 先停输出，避免收到半帧；再停输入
     for (auto& sink : sinks_) {

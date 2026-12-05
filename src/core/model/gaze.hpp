@@ -81,6 +81,11 @@ struct GazeState {
     // 方向口径与点口径分开报：点已校准而方向没校准时，界面要能说出这件事，
     // 而不是让两个字段看起来同源。
     GazeDirSpace dir_space = GazeDirSpace::none;
+    // 本帧的点是"方向经几何投影"出来的（GazeCalibrator 角度分支）。
+    // 标定会话靠它区分三种输入：来源空间点、模块声明的视口点、我们投影出来的点。
+    // 后两者都已落到视口，但档案分支必须分开记——把模块的视口点按角度分支拟合，
+    // 装配时会被判成分支不匹配，标定结果静默失效。
+    bool points_projected  = false;
     // 标定前的原始点（只做诊断/饱和判定用；消费端不要拿它当屏幕位置）
     Vec2 raw_left_point_2d{0.0f, 0.0f};
     Vec2 raw_right_point_2d{0.0f, 0.0f};

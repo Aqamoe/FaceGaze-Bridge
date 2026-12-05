@@ -63,8 +63,13 @@ bool Session::start(std::string& error) {
         error = "已经在标定中";
         return false;
     }
+    // 几何在 VR 模式下由自动检测持续更新；这里再取一次，避免"刚检测到但控制面
+    // 还没把它镜像过来"的那一瞬被判成没有几何。
+    if (projection_source_) {
+        projection_ = projection_source_();
+    }
     if (!projection_.valid) {
-        error = "没有头显几何（先让 SteamVR 运行并导出几何）";
+        error = "没有头显几何（SteamVR 运行并连接头显后会自动检测；也可在 VRSS 页做 HMD 检测）";
         return false;
     }
     if (dots_ == nullptr) {
@@ -292,12 +297,14 @@ void Session::tick(std::uint64_t now_ns, const GazeState& gaze) noexcept {
         return;
     }
 
-    // 分支在第一个有效样本时定下来：原始点走点分支，投影出来的点走角度分支。
-    // 两者量纲不同，档案里必须记清楚，否则下次装配时会被拒绝或被硬套。
-    if (!branch_decided_ && gaze.left_point_valid && gaze.right_point_valid) {
-        branch_ = gaze.space == GazeSpace::source ? GazeSourceKind::points
-                                                  : GazeSourceKind::angles;
-        branch_decided_ = true;
+    // 分支在第一个有效样本时定下来：原始点 / 模块声明的视口点 / 方向投影出来的点
+    // 是三条不同的输入，档案里必须记清楚，否则装配时会被拒绝或被硬套。
+    if (!branch_decided_) {
+        const GazeSourceKind kind = classify_gaze_source(gaze);
+        if (kind != GazeSourceKind::none) {
+            branch_         = kind;
+            branch_decided_ = true;
+        }
     }
 
     if (collector_.add(status_.target, gaze)) {

@@ -70,4 +70,16 @@ bool target_viewport(const Target& target, const EyeProjection& eye, Vec2& out) 
     return std::isfinite(x) && std::isfinite(y);
 }
 
+GazeSourceKind classify_gaze_source(const GazeState& gaze) noexcept {
+    // 两眼都要有点：单眼拟合出的是半张映射，采集层也会拒收。
+    if (!gaze.left_point_valid || !gaze.right_point_valid) {
+        return GazeSourceKind::none;
+    }
+    if (gaze.points_projected) {
+        return GazeSourceKind::angles;
+    }
+    // 没有投影标记：点在视口空间就是模块声明的视口点，否则是模块的原始坐标。
+    return gaze.space == GazeSpace::source ? GazeSourceKind::points : GazeSourceKind::viewport;
+}
+
 } // namespace fgb::gaze_calib

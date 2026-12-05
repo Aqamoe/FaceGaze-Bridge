@@ -135,4 +135,26 @@ bool load_geometry(const std::filesystem::path& path, HmdGeometry& out, std::str
     return parse_geometry(body, out, error);
 }
 
+GazeProjection to_gaze_projection(const HmdGeometry& geometry) noexcept {
+    GazeProjection projection;
+    for (int eye = 0; eye < 2; ++eye) {
+        const EyeGeometry& src   = geometry.eyes[eye];
+        EyeProjection& dst       = projection.eyes[eye];
+        dst.tangent              = src.projection;
+        dst.rotation             = src.eye_to_head;
+    }
+    projection.valid = geometry.eyes[0].valid() && geometry.eyes[1].valid() &&
+                       projection.eyes[0].valid() && projection.eyes[1].valid();
+    return projection;
+}
+
+std::string hmd_identity_string(const HmdGeometry& geometry) {
+    std::string identity =
+        std::to_string(geometry.vendor) + ":" + std::to_string(geometry.product);
+    if (!geometry.fingerprint.empty()) {
+        identity += ":" + geometry.fingerprint;
+    }
+    return identity;
+}
+
 } // namespace fgb::vrss
