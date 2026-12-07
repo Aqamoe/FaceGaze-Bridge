@@ -289,7 +289,7 @@ const state = {
   import_selection: new Set(),
   expanded_modules: new Set(),
   expanded_library: new Set(),
-  library_tab: "vrcft",
+  library_tab: "native",
   restarting: false,
   modules_synced: false,     // 本次连接是否已收到过 modules：首帧只当基线，不弹重启提示
   restart_prompted: false,   // 这轮"配置≠运行态"是否已经弹过窗，避免每条 modules 消息都弹
