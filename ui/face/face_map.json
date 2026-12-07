@@ -2,7 +2,7 @@
   "version": 3,
   "model": "head_v2.fgbface",
   "generated_by": "tools/bake_gnm_head.py",
-  "note": "Google GNM Head（Apache-2.0）烘焙的中性头 + 62 个 morph；区域名与 morph 名是稳定契约",
+  "note": "Google GNM Head（Apache-2.0）烘焙的中性头 + 63 个 morph；区域名与 morph 名是稳定契约",
   "regions": [
     "jaw",
     "chin",
@@ -56,6 +56,7 @@
       "shapes": {
         "JawOpen": 1.0,
         "JawMandibleRaise": -0.5,
+        "MouthClosed": -0.85,
         "TongueOut": 0.64
       }
     },
@@ -117,12 +118,15 @@
       }
     },
     {
-      "name": "pucker",
+      "name": "puckerUpper",
       "shapes": {
-        "LipSuckCornerRight": 0.15,
-        "LipSuckCornerLeft": 0.15,
         "LipPuckerUpperRight": 0.5,
-        "LipPuckerUpperLeft": 0.5,
+        "LipPuckerUpperLeft": 0.5
+      }
+    },
+    {
+      "name": "puckerLower",
+      "shapes": {
         "LipPuckerLowerRight": 0.5,
         "LipPuckerLowerLeft": 0.5
       }
@@ -141,33 +145,33 @@
     {
       "name": "lipFunnelUpper",
       "shapes": {
-        "LipFunnelUpperRight": 0.6,
-        "LipFunnelUpperLeft": 0.6
+        "LipFunnelUpperRight": 0.5,
+        "LipFunnelUpperLeft": 0.5
       }
     },
     {
       "name": "lipFunnelLower",
       "shapes": {
-        "LipFunnelLowerRight": 0.6,
-        "LipFunnelLowerLeft": 0.6
+        "LipFunnelLowerRight": 0.5,
+        "LipFunnelLowerLeft": 0.5
       }
     },
     {
       "name": "lipSuckUpper",
       "shapes": {
-        "LipSuckUpperRight": 0.6,
-        "LipSuckUpperLeft": 0.6,
-        "LipSuckCornerRight": 0.3,
-        "LipSuckCornerLeft": 0.3
+        "LipSuckUpperRight": 0.5,
+        "LipSuckUpperLeft": 0.5,
+        "LipSuckCornerRight": 0.35,
+        "LipSuckCornerLeft": 0.35
       }
     },
     {
       "name": "lipSuckLower",
       "shapes": {
-        "LipSuckLowerRight": 0.6,
-        "LipSuckLowerLeft": 0.6,
-        "LipSuckCornerRight": 0.3,
-        "LipSuckCornerLeft": 0.3
+        "LipSuckLowerRight": 0.5,
+        "LipSuckLowerLeft": 0.5,
+        "LipSuckCornerRight": 0.35,
+        "LipSuckCornerLeft": 0.35
       }
     },
     {

@@ -554,6 +554,34 @@ void main() {
       for (let i = 0; i < this.target.length; i += 1) {
         this.target[i] = Math.min(1, Math.max(0, this.target[i]));
       }
+      // 嘟嘴（pucker）与外翻漏斗（lipFunnel）在追踪输入里常同时拉高：
+      // 直接线性相加会让唇部前突翻倍并上下翻卷成鸭嘴，按 SRanipal 口径在嘟嘴时压低漏斗与抿唇/内吸冲突
+      let pucker_max = 0;
+      for (const [pucker_name, funnel_name, suck_name] of [
+        ["puckerUpper", "lipFunnelUpper", "lipSuckUpper"],
+        ["puckerLower", "lipFunnelLower", "lipSuckLower"],
+      ]) {
+        const pi = this.morph_index.get(pucker_name);
+        const fi = this.morph_index.get(funnel_name);
+        const si = this.morph_index.get(suck_name);
+        const p = pi !== undefined ? this.target[pi] : 0;
+        if (p > pucker_max) {
+          pucker_max = p;
+        }
+        if (fi !== undefined && p > 0) {
+          this.target[fi] *= 1 - 0.72 * p;
+        }
+        if (si !== undefined) {
+          const out_amt = Math.max(p, fi !== undefined ? this.target[fi] : 0);
+          if (out_amt > 0) {
+            this.target[si] *= 1 - 0.75 * out_amt;
+          }
+        }
+      }
+      const press_idx = this.morph_index.get("lipPress");
+      if (press_idx !== undefined && pucker_max > 0) {
+        this.target[press_idx] *= 1 - 0.60 * pucker_max;
+      }
       this.weights_dirty = true;
     }
 
