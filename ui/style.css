@@ -473,8 +473,11 @@ input[type="checkbox"]:disabled { opacity: .4; cursor: not-allowed; }
 /* .switch 自己就是 display:inline-flex，会盖掉 [hidden] 的 display:none：
    模块库工具栏里的"包含测试版"只在原生标签页出现，必须靠这条藏住 */
 .switch[hidden] { display: none; }
-/* 工具栏底色和开关轨道都偏深，不勾选时只剩一个小圆点，轨道几乎看不见 */
-.toolbar .switch input[type="checkbox"] { background: #1b2b4a; }
+/* 工具栏底色和开关轨道都偏深，不勾选时只剩一个小圆点，轨道几乎看不见。
+   只压"未开启"态：这条选择器和 .switch ... :checked 特异性相同，又不带状态，
+   写在后面会把开启后的蓝紫渐变一并盖成深色——工具栏里的开关（只看已发送、
+   自动滚动、包含测试版）打开后就是一块没有颜色的轨道。 */
+.toolbar .switch input[type="checkbox"]:not(:checked) { background: #1b2b4a; }
 
 select {
   appearance: none;
