@@ -2763,7 +2763,16 @@ function native_library_card(item, installed, status) {
       select.append(option);
     }
     select.value = item.latest.version;
-    const install = el("button", "btn small", t("modules.native.install_version"));
+    // 下拉默认就是最新版，此时卡片底部的主按钮已经做了同一件事（安装/更新到最新），
+    // 再并排一个"安装"只会让人以为两处不一样。只有真选了别的版本（降级/回滚/换通道）
+    // 才让这个按钮出现，文案也改成"切换版本"，与底部的升级按钮区分开。
+    const install = el("button", "btn small", t("modules.native.switch_version"));
+    install.hidden = true;
+    const sync_install = () => {
+      install.hidden = !select.value || select.value === item.latest.version;
+    };
+    select.addEventListener("change", sync_install);
+    sync_install();
     const percent = el("span", "muted", "");
     install.addEventListener("click", async () => {
       const version = select.value;
