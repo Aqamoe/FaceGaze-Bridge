@@ -155,6 +155,12 @@ eyeToHead1=...
 会话键 `0xFEEE:0x0001`（`identitySource=tuner-session`），这样持久化的环境变量不会失效。
 真机验收：失败就报"无法取得头显身份"，不猜。
 
+**一轮 SteamVR 只导一次**：几何文件旁边有 `<file>.session` 记录导出时的 SteamVR
+会话身份（`vrserver.exe` 的 PID + 启动时间）。同一轮会话内头显、IPD 都不会变，命中
+会话戳就直接复用文件，不再起导出器（每次 VR_Init 都要几百毫秒并刷日志）；SteamVR
+退出重开才会重新导一次。`geometry.txt` 与注视管线的 `gaze-geometry.txt` 各有一份戳，
+互不影响。
+
 ### 3.5 实验驱动合同
 
 非白名单驱动探测通过后，FGB 生成并保存：

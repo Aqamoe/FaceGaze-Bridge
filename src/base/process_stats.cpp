@@ -82,4 +82,46 @@ bool process_running(const wchar_t* exe_name) noexcept {
 #endif
 }
 
+std::string process_identity(const wchar_t* exe_name) noexcept {
+#ifdef _WIN32
+    if (exe_name == nullptr || exe_name[0] == L'\0') {
+        return {};
+    }
+    const HANDLE snapshot = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    PROCESSENTRY32W entry{};
+    entry.dwSize  = sizeof(entry);
+    DWORD pid     = 0;
+    if (::Process32FirstW(snapshot, &entry) != FALSE) {
+        do {
+            if (::_wcsicmp(entry.szExeFile, exe_name) == 0) {
+                pid = entry.th32ProcessID;
+                break;
+            }
+        } while (::Process32NextW(snapshot, &entry) != FALSE);
+    }
+    ::CloseHandle(snapshot);
+    if (pid == 0) {
+        return {};
+    }
+    std::string identity = std::to_string(pid);
+    // 启动时间只有拿到进程句柄才能问；权限不够时至少还有 PID，
+    // 调用方按“会话变了就重做”处理，宁可多导一次也不要永远不导。
+    const HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process != nullptr) {
+        FILETIME creation{}, exit{}, kernel{}, user{};
+        if (::GetProcessTimes(process, &creation, &exit, &kernel, &user) != FALSE) {
+            identity += ":" + std::to_string(filetime_ns(creation));
+        }
+        ::CloseHandle(process);
+    }
+    return identity;
+#else
+    (void)exe_name;
+    return {};
+#endif
+}
+
 } // namespace fgb

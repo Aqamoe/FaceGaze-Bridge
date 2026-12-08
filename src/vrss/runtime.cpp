@@ -44,7 +44,16 @@ std::wstring quote(const std::wstring& value) {
 
 // 进程存在性判定只有一份（base/process_stats）：SteamVR 退出检测也用它，
 // 两份实现迟早对"按名字还是按路径"给出不同答案。
+using fgb::process_identity;
 using fgb::process_running;
+
+// 几何文件的"会话戳"：记录这份几何是在哪一轮 SteamVR 会话里导出的。
+// 同一轮会话内头显不会变，命中戳就直接复用文件，不再起导出器（VR_Init 很贵）。
+std::filesystem::path session_stamp_path(const std::filesystem::path& geometry) {
+    std::filesystem::path stamp = geometry;
+    stamp += ".session";
+    return stamp;
+}
 
 bool token_is_admin() {
     SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
@@ -280,10 +289,23 @@ bool Runtime::export_geometry_to(const std::filesystem::path& target, HmdGeometr
         std::filesystem::create_directories(target.parent_path());
     }
 
+    // 同一轮 SteamVR 会话内头显、IPD 都不会变：上次已经导过就直接读文件。
+    // 只有 SteamVR 重启（会话身份变了）才重新起导出器——之前是按固定间隔重导，
+    // 每导一次都要 VR_Init 一个新进程，日志里就是一串没用的"运行 fgb-export-geometry"。
+    const std::string session = steamvr_session();
+    const std::filesystem::path stamp = session_stamp_path(target);
+    if (!session.empty() && read_text(stamp) == session) {
+        std::string parse_error;
+        if (load_geometry(target, out, parse_error)) {
+            return true;
+        }
+    }
+
     // 每次导出都覆盖同一份文件；返回 false 时保留上一次成功的内容不参与判断。
     const auto export_once = [&](const std::string& extra) {
         std::error_code remove_error;
         std::filesystem::remove(target, remove_error);
+        std::filesystem::remove(stamp, remove_error);
         const std::string arguments = "\"" + target.string() + "\"" + extra;
         FGB_INFO("vrss", "运行 %s %s", fgb::paths::to_utf8(exporter_exe()).c_str(),
                  arguments.c_str());
@@ -300,6 +322,9 @@ bool Runtime::export_geometry_to(const std::filesystem::path& target, HmdGeometr
         if (!load_geometry(target, out, parse_error)) {
             error = parse_error;
             return false;
+        }
+        if (!session.empty()) {
+            std::ofstream(stamp, std::ios::binary | std::ios::trunc) << session;
         }
         return true;
     };
@@ -850,6 +875,15 @@ bool Runtime::steamvr_running() const {
     return false;
 #endif
 }
+
+std::string Runtime::steamvr_session() const {
+#ifdef _WIN32
+    return process_identity(L"vrserver.exe");
+#else
+    return {};
+#endif
+}
+
 
 bool Runtime::vrchat_running() const {
 #ifdef _WIN32

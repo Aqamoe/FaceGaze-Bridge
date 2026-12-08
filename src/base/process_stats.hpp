@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace fgb {
 
@@ -28,5 +29,11 @@ private:
 // 只用于"SteamVR 还在不在"这类生命周期判断：进程可能在两次调用之间换掉，
 // 所以调用方必须自己决定去抖，不要把一次 false 当成"已经退出"。
 bool process_running(const wchar_t* exe_name) noexcept;
+
+// 同名进程的“会话身份”：PID + 进程启动时间，进程重启后必然变化。
+// 用来判断“还是不是同一轮会话”（比如 SteamVR 有没有重启过），
+// 同一轮会话里重复做只跟会话绑定的事（导出头显几何）就是白花时间。
+// 进程不在时返回空串。
+std::string process_identity(const wchar_t* exe_name) noexcept;
 
 } // namespace fgb

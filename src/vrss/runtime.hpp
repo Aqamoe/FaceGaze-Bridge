@@ -79,6 +79,10 @@ public:
     bool port_available(int port) const;
     // SteamVR 的 vrserver.exe 是否在跑；自动启用流程据此判断"该不该现在注册"。
     bool steamvr_running() const;
+    // 当前 SteamVR 会话的身份（vrserver.exe 的 PID + 启动时间）。
+    // 同一轮 SteamVR 里头显、IPD 都不会变，几何只要导一次；重启 SteamVR 才会换值。
+    // 进程不在时返回空串。
+    std::string steamvr_session() const;
 
     // 最近一次驱动检查使用的合同路径（空 = 内建白名单）。
     const std::string& contract() const noexcept { return contract_; }
