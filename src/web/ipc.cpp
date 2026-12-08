@@ -180,6 +180,22 @@ bool open_in_browser(std::string_view url) {
 #endif
 }
 
+// 在资源管理器里打开 .zip 所在目录并选中它；文件已不在了就退化成打开目录
+bool reveal_in_explorer(const std::filesystem::path& path) {
+#ifdef _WIN32
+    std::error_code ec;
+    const bool exists = std::filesystem::is_regular_file(path, ec);
+    std::wstring args = exists ? L"/select,\"" + path.wstring() + L"\""
+                               : L"\"" + path.parent_path().wstring() + L"\"";
+    const auto result = reinterpret_cast<INT_PTR>(
+        ::ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL));
+    return result > 32;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
 // 推送节奏。10 Hz 对人眼足够（热力图看不出 100 ms 的台阶），
 // 又远低于引擎 120 Hz，不会把主循环的时间预算吃掉。
 constexpr auto kStatusPeriod = std::chrono::milliseconds(100);
@@ -1579,7 +1595,7 @@ void IpcServer::tick_auto_update() {
     }
 }
 
-void IpcServer::start_diagnostics_export(const std::filesystem::path& output) {
+void IpcServer::start_diagnostics_export(const std::filesystem::path& output, bool reveal) {
     if (diag_running_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -1594,7 +1610,7 @@ void IpcServer::start_diagnostics_export(const std::filesystem::path& output) {
     request.exe_dir = ctx_.exe_dir;
     request.version = FGB_VERSION;
 
-    diag_thread_ = std::thread([this, request] {
+    diag_thread_ = std::thread([this, request, reveal] {
         std::string error;
         const bool ok = diagnostics::build_bundle(request, error);
 
@@ -1613,6 +1629,11 @@ void IpcServer::start_diagnostics_export(const std::filesystem::path& output) {
             std::lock_guard<std::mutex> lock(diag_mutex_);
             diag_result_         = std::move(message);
             diag_result_pending_ = true;
+            // 只有界面点「导出」才要求弹目录；探针/脚本给了显式路径时不打扰桌面
+            if (ok && reveal) {
+                diag_reveal_path_    = request.output;
+                diag_reveal_pending_ = true;
+            }
         }
         diag_running_.store(false, std::memory_order_release);
         if (ok) {
@@ -3378,8 +3399,11 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         } else {
             std::string output;
             json::field_string(text, "out", output);
+            bool reveal = false;
+            json::field_bool(text, "reveal", reveal);
             start_diagnostics_export(output.empty() ? std::filesystem::path{}
-                                                    : config::path_from_utf8(output));
+                                                    : config::path_from_utf8(output),
+                                     reveal);
             ok          = true;
             ack_message = "正在导出诊断包…";
         }
@@ -4556,11 +4580,23 @@ void IpcServer::pump(int timeout_ms) {
     poll_calibration_dialog();
 
     {
-        std::lock_guard<std::mutex> lock(diag_mutex_);
-        if (diag_result_pending_) {
-            server_.broadcast(diag_result_);
-            diag_result_.clear();
-            diag_result_pending_ = false;
+        std::filesystem::path reveal_path;
+        {
+            std::lock_guard<std::mutex> lock(diag_mutex_);
+            if (diag_result_pending_) {
+                server_.broadcast(diag_result_);
+                diag_result_.clear();
+                diag_result_pending_ = false;
+            }
+            if (diag_reveal_pending_) {
+                reveal_path          = std::move(diag_reveal_path_);
+                diag_reveal_path_.clear();
+                diag_reveal_pending_ = false;
+            }
+        }
+        // 资源管理器在锁外拉起：ShellExecute 可能卡几百毫秒
+        if (!reveal_path.empty()) {
+            reveal_in_explorer(reveal_path);
         }
     }
     tick_auto_update();

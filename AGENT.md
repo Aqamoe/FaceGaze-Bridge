@@ -442,7 +442,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | UI→ | `export_calibration` / `import_calibration`（可选 `path`、`profile`） | 校准档案导入导出（[ADR-0050](docs/adr/0050-calibration-file-import-export.md)）：系统文件对话框在后台线程弹，结果推 `calibration_file`；给 `path` 时同步完成（探针用） |
 | UI→ | `refresh_steamvr` / `set_steamvr_autolaunch` / `remove_steamvr_manifest` | SteamVR（后台线程执行，完成后推 `steamvr`） |
 | UI→ | `save_output_profile` / `apply_output_profile` / `delete_output_profile` | 命名输出预设（应用会写 outputs.ini，界面随后重启引擎） |
-| UI→ | `export_diagnostics`（可选 `out` 路径） | 后台导出诊断包，完成后推 `diagnostics` |
+| UI→ | `export_diagnostics`（可选 `out` 路径、`reveal` 布尔） | 后台导出诊断包，完成后推 `diagnostics`；`reveal=true` 时导出成功会在资源管理器里选中 zip |
 | UI→ | `check_updates`（可选 `url`，探针用）/ `install_update` / `skip_update_version` / `open_update_page` | 手动检查绕过节流；安装会启动安装器并让引擎以退出码 4 结束 |
 | →UI | `ack`（命令、ok、error） | 每条命令 |
 

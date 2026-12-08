@@ -178,7 +178,7 @@ private:
     void build_steamvr(std::string& out) const;
     void build_output_profiles(std::string& out) const;
     void broadcast_output_profiles();
-    void start_diagnostics_export(const std::filesystem::path& output = {});
+    void start_diagnostics_export(const std::filesystem::path& output = {}, bool reveal = false);
     // 更新状态的唯一出口：快照 → update 消息。晚连上的界面靠 on_open 里补发一次。
     void build_update(std::string& out) const;
     void build_vrss(std::string& out);
@@ -319,6 +319,9 @@ private:
     std::mutex diag_mutex_;
     std::string diag_result_;
     bool diag_result_pending_ = false;
+    // 导出成功后要在资源管理器里选中 zip：交给 pump() 在引擎线程打开
+    std::filesystem::path diag_reveal_path_;
+    bool diag_reveal_pending_ = false;
 
     // 自动更新在后台线程跑（检查 + 下载）；引擎主循环只取快照并广播
     std::unique_ptr<update::Manager> updater_;

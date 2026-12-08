@@ -5830,7 +5830,7 @@ function wire() {
   $("diag-export").addEventListener("click", () => {
     $("diag-busy").hidden = false;
     $("diag-export").disabled = true;
-    send({ type: "export_diagnostics" });
+    send({ type: "export_diagnostics", reveal: true });
   });
   $("o-profile-save").addEventListener("click", save_output_profile);
   $("o-profile-apply").addEventListener("click", apply_output_profile);

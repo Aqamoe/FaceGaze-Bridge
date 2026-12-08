@@ -48,7 +48,9 @@ WebView2 外壳自己也可能崩。
 
 界面命令 `export_diagnostics` 立即 ack，实际打包在工作线程；结果由 `pump()` 在引擎线程
 广播 `diagnostics` 消息（`WsServer` 不是线程安全的，不能让后台线程直接 send）。
-可选的 `out` 字段让探针把包写到临时目录。
+可选的 `out` 字段让探针把包写到临时目录。界面按钮额外带 `reveal=true`：打包成功后由
+`pump()` 在引擎线程用 `ShellExecuteW("explorer.exe", "/select,...")` 打开所在目录并选中
+zip（文件已被删掉时退化成打开目录）；探针/脚本不给这个字段，不会被弹窗打扰。
 
 ## 验证（2026-10-30）
 
