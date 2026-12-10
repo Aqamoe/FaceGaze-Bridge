@@ -1045,6 +1045,7 @@ function sync_output_form() {
   const shm = $("o-shm-on").checked;
   const ws = $("o-ws-on").checked;
   const udp = $("o-udp-on").checked;
+  const openvr = $("o-openvr-on").checked;
   $("o-vrchat").disabled = !vrchat;
   $("o-params-mode").disabled = !vrchat;
   $("o-eye-mode").disabled = !vrchat;
@@ -1055,12 +1056,14 @@ function sync_output_form() {
   $("o-ws-all").disabled = !ws;
   $("o-udp-target").disabled = !udp;
   $("o-udp-rate").disabled = !udp;
+  $("o-openvr-rate").disabled = !openvr;
   // 关闭的通道整卡变暗，配置项虽然仍可见，但一眼能看出这路没开
   $("oc-osc").classList.toggle("off", !vrchat);
   $("oc-vmc").classList.toggle("off", !vmc);
   $("oc-shm").classList.toggle("off", !shm);
   $("oc-ws").classList.toggle("off", !ws);
   $("oc-udp").classList.toggle("off", !udp);
+  $("oc-openvr").classList.toggle("off", !openvr);
 
   const osc_state = $("o-vrchat-state");
   osc_state.textContent = vrchat ? t("output.osc.on") : t("output.osc.off");
@@ -1106,6 +1109,8 @@ function apply_outputs(outputs) {
     $("o-udp-on").checked = !!outputs.udp_enabled;
     $("o-udp-target").value = outputs.udp_target || "";
     $("o-udp-rate").value = outputs.udp_rate ?? 0;
+    $("o-openvr-on").checked = !!outputs.openvr_enabled;
+    $("o-openvr-rate").value = outputs.openvr_rate ?? 90;
   }
   sync_output_form();
 }
@@ -1131,6 +1136,8 @@ function collect_outputs() {
     udp_enabled: $("o-udp-on").checked,
     udp_target: $("o-udp-target").value.trim(),
     udp_rate: Number($("o-udp-rate").value),
+    openvr_enabled: $("o-openvr-on").checked,
+    openvr_rate: Number($("o-openvr-rate").value),
   };
 }
 
@@ -1643,6 +1650,35 @@ function render_status(status) {
     ? `${udp_out.target} · ${fmt_int(udp_out.messages)}`
     : t("output.udp.off");
   udp_state.classList.toggle("on", !!udp_out.enabled);
+  const ovr_out = status.openvr_out || {};
+  const ovr_state = $("o-openvr");
+  if (!ovr_out.enabled) {
+    ovr_state.textContent = t("output.openvr.off");
+    ovr_state.classList.remove("on", "err");
+  } else if (ovr_out.reason === "steamvr-not-running") {
+    ovr_state.textContent = t("output.openvr.no_steamvr");
+    ovr_state.classList.remove("on", "err");
+  } else if (ovr_out.reason === "native-gaze-present") {
+    ovr_state.textContent = t("output.openvr.native_conflict");
+    ovr_state.classList.remove("on", "err");
+  } else if (ovr_out.reason === "driver-not-registered") {
+    ovr_state.textContent = t("output.openvr.unregistered");
+    ovr_state.classList.remove("on");
+    ovr_state.classList.add("err");
+  } else if (ovr_out.reason === "driver-not-loaded") {
+    ovr_state.textContent = t("output.openvr.restart_steamvr");
+    ovr_state.classList.remove("on");
+    ovr_state.classList.add("err");
+  } else if (ovr_out.reason === "waiting-gaze" || ovr_out.reason === "stale-gaze") {
+    ovr_state.textContent = t("output.openvr.waiting_gaze");
+    ovr_state.classList.remove("on", "err");
+  } else {
+    ovr_state.textContent = `${t("output.openvr.active")} · ${fmt_int(ovr_out.driver_submitted || ovr_out.messages)}`;
+    ovr_state.classList.toggle("on", !!ovr_out.active);
+    ovr_state.classList.remove("err");
+  }
+  $("o-openvr-reg").hidden = !!ovr_out.driver_registered;
+  $("o-openvr-unreg").hidden = !ovr_out.driver_registered;
   $("c-source").textContent = display_source_list(status.source);
   $("s-clients").textContent = status.clients || 0;
   if (state.gaze) {
@@ -5770,6 +5806,12 @@ function wire() {
 
   $("o-reload").addEventListener("click", () => {
     send({ type: "reload_avatar" });
+  });
+  $("o-openvr-reg").addEventListener("click", () => {
+    send({ type: "openvr_register_driver" });
+  });
+  $("o-openvr-unreg").addEventListener("click", () => {
+    send({ type: "openvr_unregister_driver" });
   });
   // 表单里**所有**控件都要标脏。以前是手写白名单，后加的 face_mode / eye_endpoints /
   // eye_angles 漏在里面，改完不标脏 → 下一次 10 Hz 状态推送按保存值回填，选择当场被

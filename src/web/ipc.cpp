@@ -6,6 +6,7 @@
 #include "base/paths.hpp"
 #include "base/clock.hpp"
 #include "net/update_check.hpp"
+#include "openvr/driver_reg.hpp"
 #include "params/avatar_config.hpp"
 #include "params/calibration.hpp"
 #include "params/catalog.hpp"
@@ -358,6 +359,16 @@ bool parse_output_patch(std::string_view text, config::OutputOptions& next, std:
             error = "udp_rate 必须在 0..1000";
         } else {
             next.udp_rate_hz = static_cast<int>(number);
+        }
+    }
+    if (error.empty() && json::field_bool(text, "openvr_enabled", flag)) {
+        next.openvr_enabled = flag;
+    }
+    if (error.empty() && json::field_number(text, "openvr_rate", number)) {
+        if (number < 1 || number > 120) {
+            error = "openvr_rate 必须在 1..120";
+        } else {
+            next.openvr_rate_hz = static_cast<int>(number);
         }
     }
     return error.empty();
@@ -812,6 +823,40 @@ void IpcServer::build_metrics(std::string& out) {
     }
     writer.obj_end();
 
+    writer.key("openvr_out");
+    writer.obj_begin();
+    if (ctx_.openvr_out != nullptr) {
+        const OpenVrSinkStatus ovr = ctx_.openvr_out->status();
+        writer.key("enabled").boolean(ovr.enabled);
+        writer.key("active").boolean(ovr.active);
+        writer.key("steamvr_running").boolean(ovr.steamvr_running);
+        writer.key("driver_registered").boolean(ovr.driver_registered);
+        writer.key("driver_loaded").boolean(ovr.driver_loaded);
+        writer.key("hmd_attached").boolean(ovr.hmd_attached);
+        writer.key("native_gaze").boolean(ovr.native_gaze);
+        writer.key("reason").str(openvr_no_data_code(ovr.reason));
+        writer.key("reason_text").str(openvr_no_data_message(ovr.reason));
+        writer.key("messages").integer(static_cast<long long>(ovr.messages));
+        writer.key("errors").integer(static_cast<long long>(ovr.errors));
+        writer.key("suppressed").integer(static_cast<long long>(ovr.suppressed));
+        writer.key("driver_submitted").integer(static_cast<long long>(ovr.driver_submitted));
+    } else {
+        writer.key("enabled").boolean(false);
+        writer.key("active").boolean(false);
+        writer.key("steamvr_running").boolean(false);
+        writer.key("driver_registered").boolean(false);
+        writer.key("driver_loaded").boolean(false);
+        writer.key("hmd_attached").boolean(false);
+        writer.key("native_gaze").boolean(false);
+        writer.key("reason").str("disabled");
+        writer.key("reason_text").str(openvr_no_data_message(OpenVrNoData::Disabled));
+        writer.key("messages").integer(0);
+        writer.key("errors").integer(0);
+        writer.key("suppressed").integer(0);
+        writer.key("driver_submitted").integer(0);
+    }
+    writer.obj_end();
+
     // 保存的输出设置（输出页表单用）。与上面的 *_out 是两回事：
     // 上面是"这次实际开了什么"，这里是"下次启动会按什么开"。
     writer.key("outputs");
@@ -837,6 +882,8 @@ void IpcServer::build_metrics(std::string& out) {
     writer.key("udp_target").str(
         config::format_target(ctx_.outputs.udp_host, ctx_.outputs.udp_port));
     writer.key("udp_rate").integer(ctx_.outputs.udp_rate_hz);
+    writer.key("openvr_enabled").boolean(ctx_.outputs.openvr_enabled);
+    writer.key("openvr_rate").integer(ctx_.outputs.openvr_rate_hz);
     writer.obj_end();
 
     // 每个输入源的贡献：多源合并后，"谁在喂哪一路"必须看得见，
@@ -2237,6 +2284,34 @@ std::string IpcServer::set_exit_with_steamvr(bool enabled) {
     return {};
 }
 
+void IpcServer::apply_openvr_outputs(const config::OutputOptions& next, std::string& note) {
+    note.clear();
+    if (ctx_.openvr_out != nullptr) {
+        OpenVrSinkConfig cfg = ctx_.openvr_out->config();
+        cfg.enabled          = next.openvr_enabled;
+        cfg.rate_hz          = next.openvr_rate_hz;
+        if (cfg.exe_dir.empty() && !ctx_.exe_dir.empty()) {
+            cfg.exe_dir = ctx_.exe_dir;
+        }
+        ctx_.openvr_out->set_config(cfg);
+    }
+    if (next.openvr_enabled && !ctx_.exe_dir.empty()) {
+        const auto driver_dir = steamvr::eye_driver_dir(ctx_.exe_dir);
+        if (!steamvr::eye_driver_registered(driver_dir) && !steamvr::find_runtime_dir().empty()) {
+            std::string reg_error;
+            if (steamvr::register_eye_driver(driver_dir, reg_error)) {
+                note = "已注册 SteamVR 眼追驱动（首次开启需重启 SteamVR）";
+                if (ctx_.openvr_out != nullptr) {
+                    ctx_.openvr_out->trigger_probe();
+                }
+            } else if (!reg_error.empty()) {
+                FGB_WARN(kTag, "自动注册 SteamVR 眼追驱动失败：%s", reg_error.c_str());
+                note = "SteamVR 驱动注册失败：" + reg_error;
+            }
+        }
+    }
+}
+
 void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
     std::string type;
     bool ok                 = false;
@@ -2304,7 +2379,12 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                 if (ctx_.sink != nullptr) {
                     ctx_.sink->set_enabled(next.vrchat_enabled);
                 }
-                ack_message     = "输出设置已保存，重启引擎后生效";
+                std::string ovr_note;
+                apply_openvr_outputs(next, ovr_note);
+                ack_message = "输出设置已保存，重启引擎后生效";
+                if (!ovr_note.empty()) {
+                    ack_message += "；" + ovr_note;
+                }
             }
         }
     } else if (has_type && (type == "save_output_profile" ||
@@ -2352,7 +2432,12 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                     if (ctx_.sink != nullptr) {
                         ctx_.sink->set_enabled(loaded.vrchat_enabled);
                     }
-                    ack_message      = "预设「" + name + "」已应用，重启引擎后生效";
+                    std::string ovr_note;
+                    apply_openvr_outputs(loaded, ovr_note);
+                    ack_message = "预设「" + name + "」已应用，重启引擎后生效";
+                    if (!ovr_note.empty()) {
+                        ack_message += "；" + ovr_note;
+                    }
                 }
             }
         } else if (config::delete_output_profile(ctx_.outputs_profiles_dir, name, error)) {
@@ -2884,6 +2969,34 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             steamvr_touched = true;
             ack_message     = "正在移除 SteamVR 注册…";
             ok              = true;
+        }
+    } else if (has_type && type == "openvr_register_driver") {
+        if (ctx_.exe_dir.empty()) {
+            error = "程序目录不可用";
+        } else {
+            const auto driver_dir = steamvr::eye_driver_dir(ctx_.exe_dir);
+            if (steamvr::register_eye_driver(driver_dir, error)) {
+                ok              = true;
+                outputs_touched = true;
+                ack_message     = "已注册 SteamVR 眼追驱动（重启 SteamVR 后加载）";
+                if (ctx_.openvr_out != nullptr) {
+                    ctx_.openvr_out->trigger_probe();
+                }
+            }
+        }
+    } else if (has_type && type == "openvr_unregister_driver") {
+        if (ctx_.exe_dir.empty()) {
+            error = "程序目录不可用";
+        } else {
+            const auto driver_dir = steamvr::eye_driver_dir(ctx_.exe_dir);
+            if (steamvr::unregister_eye_driver(driver_dir, error)) {
+                ok              = true;
+                outputs_touched = true;
+                ack_message     = "已移除 SteamVR 眼追驱动（重启 SteamVR 后生效）";
+                if (ctx_.openvr_out != nullptr) {
+                    ctx_.openvr_out->trigger_probe();
+                }
+            }
         }
     } else if (has_type && type == "reload_avatar") {
         if (ctx_.sink == nullptr) {

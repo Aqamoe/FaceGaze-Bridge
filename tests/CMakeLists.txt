@@ -32,6 +32,7 @@ add_executable(fgb-tests
     test_osc_input.cpp
     test_livelink.cpp
     test_steamvr.cpp
+    test_openvr_gaze.cpp
     test_vrss.cpp
     test_gaze_pipeline.cpp
     test_gaze_stabilizer.cpp

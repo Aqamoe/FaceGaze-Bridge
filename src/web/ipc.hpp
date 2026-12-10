@@ -27,6 +27,7 @@
 #include "openvr/steamvr_watch.hpp"
 #include "params/calibration.hpp"
 #include "params/preview_tap.hpp"
+#include "sinks/openvr_gaze_sink.hpp"
 #include "sinks/shm_sink.hpp"
 #include "sinks/udp_binary_sink.hpp"
 #include "sinks/vmc_sink.hpp"
@@ -73,6 +74,7 @@ struct IpcContext {
     WsJsonSink* ws_out = nullptr; // 可能为空（没开 --ws-out）
     UdpBinarySink* udp_out = nullptr; // 可能为空（没开 --udp-out）
     VrssGazeSink* vrss_out = nullptr; // 可能为空（没有 VRSS 组件/控制面）
+    OpenVrGazeSink* openvr_out = nullptr; // 可能为空（没有 OpenVR 注视输出）
     vrss::Workflow* vrss   = nullptr; // 可能为空（没有控制面/未启用 VRSS）
     gaze_calib::Session* gaze_calib = nullptr; // 可能为空（没有控制面/SteamVR overlay）
     gaze_calib::Probe* gaze_probe   = nullptr; // 注视点探针（头显里画两个点）
@@ -243,6 +245,8 @@ private:
     // 写「SteamVR 退出后自动退出」并落盘；返回空串表示成功（没有路径可写也算成功）。
     // 自启动开关从关打到开时，这个函数会被顺手调用一次（ADR-0047）。
     std::string set_exit_with_steamvr(bool enabled);
+    // OpenVR 注视输出开关/帧率热生效，并在开启时按需自动注册 SteamVR 驱动
+    void apply_openvr_outputs(const config::OutputOptions& next, std::string& note);
 
     // 删除 / 安装 / 更新要替换 DLL，而 Windows 不允许改写正在被加载的文件。
     // 以前的做法是弹窗让用户自己去实例行点「停止」；现在由这三个协助函数代劳。

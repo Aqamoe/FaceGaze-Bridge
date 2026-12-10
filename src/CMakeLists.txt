@@ -87,6 +87,7 @@ target_link_libraries(fgb_config PUBLIC fgb_base)
 # SteamVR 启动项：只 vendor openvr.h，运行时从用户已安装的 SteamVR 目录
 # 动态加载 openvr_api.dll（不产生再分发义务，见 ADR-0020）。
 add_library(fgb_steamvr STATIC
+    openvr/driver_reg.cpp
     openvr/steamvr.cpp
     openvr/steamvr_watch.cpp
     openvr/overlay.cpp)
@@ -135,6 +136,7 @@ add_library(fgb_engine STATIC
     sinks/vmc_sink.cpp
     sinks/shm_sink.cpp
     sinks/udp_binary_sink.cpp
+    sinks/openvr_gaze_sink.cpp
     sinks/vrss_gaze_sink.cpp
     sinks/ws_json_sink.cpp
     sources/vmc_source.cpp
@@ -147,7 +149,7 @@ add_library(fgb_engine STATIC
     sources/replay_source.cpp
     engine/engine.cpp)
 target_link_libraries(fgb_engine PUBLIC fgb_core fgb_osc fgb_net fgb_vrcft fgb_params fgb_capture
-                                      fgb_config fgb_process fgb_vmc fgb_vrss)
+                                      fgb_config fgb_process fgb_vmc fgb_vrss fgb_steamvr)
 target_include_directories(fgb_engine PUBLIC "${CMAKE_SOURCE_DIR}/sdk")
 # 原生模块的 FgbInitParams::host_version 用它填（模块据此做日志/适配提示）
 target_compile_definitions(fgb_engine PRIVATE FGB_VERSION="${PROJECT_VERSION}")
@@ -322,6 +324,45 @@ if(WIN32 AND FGB_BUILD_VRSS)
     install(FILES "${FGB_VRSS_ROOT}/openvr/LICENSE" DESTINATION licenses RENAME vrss-openvr-LICENSE.txt)
     install(FILES "${FGB_VRSS_ROOT}/nvapi/License.txt" DESTINATION licenses RENAME vrss-nvapi-LICENSE.txt)
     install(FILES "${FGB_VRSS_ROOT}/PATCHES.md" DESTINATION runtime/vrss)
+endif()
+
+# 可选 SteamVR 眼追注入驱动（默认关闭，用户开启 OpenVR 注视输出后按需注册到 SteamVR）。
+if(WIN32)
+    add_library(fgb-openvr-driver MODULE openvr/driver/driver_fgb_eye.cpp)
+    target_include_directories(fgb-openvr-driver PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_SOURCE_DIR}/third_party")
+    target_link_libraries(fgb-openvr-driver PRIVATE fgb_options)
+    set_target_properties(fgb-openvr-driver PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "driver_fgb_eye"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+    add_custom_target(fgb-openvr-runtime ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:fgb-openvr-driver>/runtime/openvr-driver/bin/win64"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:fgb-openvr-driver>/runtime/openvr-driver/resources/settings"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:fgb-openvr-driver>"
+                "$<TARGET_FILE_DIR:fgb-openvr-driver>/runtime/openvr-driver/bin/win64/driver_fgb_eye.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/openvr/driver/driver.vrdrivermanifest"
+                "$<TARGET_FILE_DIR:fgb-openvr-driver>/runtime/openvr-driver/driver.vrdrivermanifest"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/openvr/driver/default.vrsettings"
+                "$<TARGET_FILE_DIR:fgb-openvr-driver>/runtime/openvr-driver/resources/settings/default.vrsettings"
+        DEPENDS fgb-openvr-driver)
+
+    install(TARGETS fgb-openvr-driver
+        RUNTIME DESTINATION runtime/openvr-driver/bin/win64
+        LIBRARY DESTINATION runtime/openvr-driver/bin/win64)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/openvr/driver/driver.vrdrivermanifest"
+        DESTINATION runtime/openvr-driver)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/openvr/driver/default.vrsettings"
+        DESTINATION runtime/openvr-driver/resources/settings)
 endif()
 
 # ---- 发布包：用户双击就能跑 ----

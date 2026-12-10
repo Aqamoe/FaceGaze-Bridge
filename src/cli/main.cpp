@@ -17,8 +17,10 @@
 #include "params/catalog.hpp"
 #include "gaze_calib/probe.hpp"
 #include "gaze_calib/session.hpp"
+#include "openvr/driver_reg.hpp"
 #include "openvr/overlay.hpp"
 #include "params/gaze_profile.hpp"
+#include "sinks/openvr_gaze_sink.hpp"
 #include "sinks/shm_sink.hpp"
 #include "sinks/udp_binary_sink.hpp"
 #include "sinks/vmc_sink.hpp"
@@ -163,6 +165,8 @@ void print_usage() {
                  "  --udp-out-rate <hz>     UDP 二进制帧率，0 = 每 tick (默认 0)\n"
                  "  --vrss-out <端口>       VRSS 注视输出（UdpGazeV1 → 127.0.0.1:<端口>，默认 5556）\n"
                  "  --vrss-rate <hz>        VRSS 帧率，1..120（默认 90，provider 150 ms 过期）\n"
+                 "  --openvr-out            OpenVR 注视输出（默认关闭；SteamVR 运行且无原生眼追时输出）\n"
+                 "  --openvr-rate <hz>      OpenVR 注视输出帧率，1..120（默认 90）\n"
                  "  --outputs-config <路径> 输出设置文件（默认 %%LOCALAPPDATA%%\\FaceGazeBridge\\outputs.ini）\n"
                  "  --no-saved-outputs      本次忽略已保存的输出设置（命令行参数仍然生效）\n"
                  "  --eye-mode <模式>       parameters | native | both (默认 parameters)\n"
@@ -425,6 +429,10 @@ int cmd_run(int argc, char** argv) {
     bool vrss_out_enabled            = false;
     fgb::VrssGazeSink* vrss_out_raw = nullptr;
 
+    fgb::OpenVrSinkConfig openvr_out_cfg;
+    bool openvr_out_enabled             = false;
+    fgb::OpenVrGazeSink* openvr_out_raw = nullptr;
+
     std::string shm_name;
     fgb::ShmSink* shm_out_raw = nullptr;
     // 可重复出现，顺序即合并优先级：排前面的通道优先
@@ -544,6 +552,9 @@ int cmd_run(int argc, char** argv) {
         vrss_out_cfg.stereo_offset = saved_outputs.vrss_stereo_offset;
         vrss_out_cfg.invert_y    = saved_outputs.vrss_y_invert;
         vrss_out_cfg.allow_source_points = saved_outputs.vrss_allow_source_points;
+
+        openvr_out_enabled     = saved_outputs.openvr_enabled;
+        openvr_out_cfg.rate_hz = saved_outputs.openvr_rate_hz;
     }
 
     for (int i = 2; i < argc; ++i) {
@@ -791,6 +802,16 @@ int cmd_run(int argc, char** argv) {
                 return 2;
             }
             vrss_out_cfg.rate_hz = static_cast<int>(hz);
+        } else if (arg == "--openvr-out") {
+            openvr_out_enabled = true;
+        } else if (arg == "--openvr-rate") {
+            const auto v = next_value(arg);
+            std::uint16_t hz = 0;
+            if (v.empty() || !parse_uint16(v, hz) || hz < 1 || hz > 120) {
+                std::fprintf(stderr, "--openvr-rate 需要在 1..120\n");
+                return 2;
+            }
+            openvr_out_cfg.rate_hz = static_cast<int>(hz);
         } else if (arg == "--vrchat") {
             const auto v = next_value(arg);
             if (v.empty() || !parse_host_port(v, vrchat_cfg.host, vrchat_cfg.port)) {
@@ -1526,6 +1547,14 @@ int cmd_run(int argc, char** argv) {
         vrss_out_raw   = vrss_sink.get();
         engine.add_sink(std::move(vrss_sink));
     }
+    if (openvr_out_enabled || panel_port != 0) {
+        openvr_out_cfg.enabled    = openvr_out_enabled;
+        openvr_out_cfg.exe_dir    = executable_dir();
+        openvr_out_cfg.projection = engine.gaze_projection();
+        auto openvr_sink = std::make_unique<fgb::OpenVrGazeSink>(openvr_out_cfg);
+        openvr_out_raw   = openvr_sink.get();
+        engine.add_sink(std::move(openvr_sink));
+    }
     fgb::clock::raise_timer_resolution();
 
     // 控制面先于引擎启动：这样"引擎启动 / 头像绑定 / 模块握手"这几行日志也能进 UI 的日志页。
@@ -1549,6 +1578,7 @@ int cmd_run(int argc, char** argv) {
         ctx.ws_out      = ws_out_raw;
         ctx.udp_out     = udp_out_raw;
         ctx.vrss_out    = vrss_out_raw;
+        ctx.openvr_out  = openvr_out_raw;
         ctx.filter      = filter_raw;
         ctx.source_name  = join_names(source_names);
         ctx.source_names = source_names;
@@ -2300,8 +2330,35 @@ int cmd_update_check(int argc, char** argv) {
 }
 
 int cmd_steamvr(int argc, char** argv) {
-    if (argc < 3 || std::string_view{argv[2]} != "remove") {
-        std::fprintf(stderr, "用法：fgb-cli steamvr remove\n");
+    if (argc < 3) {
+        std::fprintf(stderr, "用法：fgb-cli steamvr <remove | register-driver | remove-driver>\n");
+        return 2;
+    }
+    const std::string_view action{argv[2]};
+    if (action == "register-driver") {
+        std::string error;
+        const auto driver_dir = fgb::steamvr::eye_driver_dir(executable_dir());
+        if (!fgb::steamvr::register_eye_driver(driver_dir, error)) {
+            const std::string message = "注册 SteamVR 眼追驱动失败：" + error + "\n";
+            std::fputs(message.c_str(), stderr);
+            return 1;
+        }
+        std::fputs("已注册 SteamVR 眼追驱动（重启 SteamVR 后生效）\n", stdout);
+        return 0;
+    }
+    if (action == "remove-driver") {
+        std::string error;
+        const auto driver_dir = fgb::steamvr::eye_driver_dir(executable_dir());
+        if (!fgb::steamvr::unregister_eye_driver(driver_dir, error)) {
+            const std::string message = "移除 SteamVR 眼追驱动失败：" + error + "\n";
+            std::fputs(message.c_str(), stderr);
+            return 1;
+        }
+        std::fputs("已移除 SteamVR 眼追驱动\n", stdout);
+        return 0;
+    }
+    if (action != "remove") {
+        std::fprintf(stderr, "用法：fgb-cli steamvr <remove | register-driver | remove-driver>\n");
         return 2;
     }
     fgb::steamvr::Manager manager(executable_dir());

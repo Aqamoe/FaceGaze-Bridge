@@ -66,6 +66,8 @@ config::OutputOptions sample() {
     out.vrss_auto_launch_vrchat = true;
     out.vrss_auto_start       = true;
     out.vrss_persist_identity = false;
+    out.openvr_enabled        = true;
+    out.openvr_rate_hz        = 72;
     out.steamvr_exit_with_steamvr = true;
     return out;
 }

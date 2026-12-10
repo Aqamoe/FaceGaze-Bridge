@@ -1,0 +1,7 @@
+{
+  "alwaysActivate": true,
+  "name": "fgb_eye",
+  "directory": "",
+  "resourceOnly": false,
+  "hmd_presence": [ "*.*" ]
+}

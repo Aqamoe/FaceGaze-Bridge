@@ -366,6 +366,11 @@ VMC 协议简单、可控、无需逆向，能在 2 天内拿到真实数据跑�
 > 实施分解见 [13 · 注视管线](13-gaze-pipeline-plan.md)（P0 止血 → P1 规范层 → P2 圆盘标定 → P3 契约）。
 > 见 [ADR-0026](adr/0026-gaze-estimator-and-api.md)、[注视服务](../sdk/docs/gaze-service.md)。
 
+> **补充（2026-12-10）**：新增默认关闭的 **OpenVR / SteamVR 注视点输出**（`OpenVrGazeSink` +
+> SteamVR 眼追驱动 `driver_fgb_eye.dll`，见 [ADR-0056](adr/0056-openvr-gaze-output.md)）：
+> 仅在 SteamVR 运行且当前无原生注视点数据时注入，检测到原生眼追（驱动侧 `UpdateEyeTrackingComponent`
+> 或客户端 `GetEyeTrackedFoveationCenter`）自动退让避让，输出页可开关与管理驱动注册。
+
 **验收**：在 1 个原本不支持眼追的 Unity OpenXR 游戏里，`XR_EXT_eye_gaze_interaction` 能返回 FGB 的注视数据且延迟 < 30 ms。
 
 **砍功能建议**：若进度紧张，5.7 直接砍到 v1.x；5.8 若 ALVR 侧不配合，改为"提供 UDP 输出 + 文档，等社区接入"。

@@ -65,8 +65,9 @@ Filename: "{app}\FaceGaze Bridge.exe"; Flags: nowait; Check: UpdateRelaunch
 Filename: "{app}\FaceGaze Bridge.exe"; Description: "{cm:LaunchProgram,FaceGaze Bridge}"; Flags: nowait postinstall skipifsilent; Check: not UpdateRelaunch
 
 [UninstallRun]
-; 先解掉 SteamVR 启动项；SteamVR 没运行时这一步会失败，但不阻塞卸载
+; 先解掉 SteamVR 启动项与眼追驱动；SteamVR 没运行时启动项移除会失败，但不阻塞卸载
 Filename: "{app}\fgb-cli.exe"; Parameters: "steamvr remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveSteamVR"
+Filename: "{app}\fgb-cli.exe"; Parameters: "steamvr remove-driver"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveSteamVREyeDriver"
 
 [Code]
 const

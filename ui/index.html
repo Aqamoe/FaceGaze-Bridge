@@ -711,6 +711,48 @@
             </div>
             <p class="hint" data-i18n="output.udp.hint">二进制 UDP 帧，适合局域网内的接收端。</p>
           </article>
+
+          <article class="card out-card" id="oc-openvr">
+            <header class="out-card-head">
+              <div class="out-card-title">
+                <span class="out-card-icon">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>
+                </span>
+                <div class="out-card-name">
+                  <h3 data-i18n="output.openvr">OpenVR 注视点</h3>
+                  <span class="out-card-state" id="o-openvr">—</span>
+                </div>
+              </div>
+              <label class="switch" data-i18n-title="output.openvr.enable" title="启用 OpenVR 注视输出">
+                <input type="checkbox" id="o-openvr-on" data-i18n-aria-label="output.openvr.enable">
+              </label>
+            </header>
+            <div class="out-card-body">
+              <div class="out-row"><span data-i18n="output.openvr.rate">输出帧率</span>
+                <span class="num-field">
+                  <input type="number" id="o-openvr-rate" min="1" max="120">
+                  <span class="num-steps">
+                    <button type="button" class="num-step" data-step="1"
+                            data-i18n-title="common.increase" title="增加" data-i18n-aria-label="common.increase">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>
+                    </button>
+                    <button type="button" class="num-step" data-step="-1"
+                            data-i18n-title="common.decrease" title="减少" data-i18n-aria-label="common.decrease">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                    </button>
+                  </span>
+                </span>
+              </div>
+              <div class="out-row">
+                <span data-i18n="output.openvr.driver">SteamVR 驱动</span>
+                <span>
+                  <button type="button" class="btn ghost" id="o-openvr-reg" data-i18n="output.openvr.reg">注册驱动</button>
+                  <button type="button" class="btn ghost" id="o-openvr-unreg" data-i18n="output.openvr.unreg" hidden>移除驱动</button>
+                </span>
+              </div>
+            </div>
+            <p class="hint" data-i18n="output.openvr.hint">向 SteamVR / OpenVR 注入眼追注视点（默认关闭）；仅在 SteamVR 运行且无原生注视数据时输出，首次注册需重启 SteamVR。</p>
+          </article>
         </div>
 
         <article class="card out-profiles">

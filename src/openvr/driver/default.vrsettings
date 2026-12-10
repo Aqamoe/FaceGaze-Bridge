@@ -1,0 +1,6 @@
+{
+  "driver_fgb_eye": {
+    "enable": true,
+    "loadPriority": 1000
+  }
+}

@@ -213,6 +213,17 @@ bool apply_output_entry(const IniEntry& entry, OutputOptions& out, std::string& 
             out.vrss_allow_source_points = parse_bool(entry.value, out.vrss_allow_source_points);
         }
     }
+    if (entry.section == "openvr") {
+        if (entry.key == "enabled") {
+            out.openvr_enabled = parse_bool(entry.value, out.openvr_enabled);
+        } else if (entry.key == "rate") {
+            if (!parse_int_value(entry.value, 1, 120, out.openvr_rate_hz)) {
+                bad_error = "openvr.rate 必须在 1..120";
+                return false;
+            }
+        }
+        return true;
+    }
     if (entry.section == "steamvr") {
         if (entry.key == "exit_with_steamvr") {
             out.steamvr_exit_with_steamvr = parse_bool(entry.value, out.steamvr_exit_with_steamvr);
@@ -265,6 +276,10 @@ void write_output_sections(IniWriter& writer, const OutputOptions& options) {
     writer.kv_bool("auto_start", options.vrss_auto_start);
     writer.kv_bool("persist_identity", options.vrss_persist_identity);
     writer.kv_bool("allow_source_points", options.vrss_allow_source_points);
+
+    writer.section("openvr");
+    writer.kv_bool("enabled", options.openvr_enabled);
+    writer.kv("rate", std::to_string(options.openvr_rate_hz));
 
     writer.section("steamvr");
     writer.kv_bool("exit_with_steamvr", options.steamvr_exit_with_steamvr);
@@ -426,6 +441,12 @@ bool validate_outputs(const OutputOptions& options, std::string& error) {
         }
         if (options.vrss_area_percent < 1.0f || options.vrss_area_percent > 50.0f) {
             error = "VRSS 抗锯齿范围必须在 1..50%";
+            return false;
+        }
+    }
+    if (options.openvr_enabled || options.openvr_rate_hz != 90) {
+        if (options.openvr_rate_hz < 1 || options.openvr_rate_hz > 120) {
+            error = "OpenVR 帧率必须在 1..120";
             return false;
         }
     }
