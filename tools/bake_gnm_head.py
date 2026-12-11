@@ -453,30 +453,41 @@ def build_morphs(g, a, f):
     is_up = np.where(a.lip_up_mask, 1.0, np.where(a.lip_lo_mask, 0.0, smoothstep(mouth_split - 0.002, mouth_split + 0.002, y)))
     is_lo = 1.0 - is_up
 
-    # 嘟嘴拆分为上下唇独立 morph，使左右权重之和恰好为 1.0；用平滑口周衰减带动人中与颏唇沟，
-    # 避免把 lip_ring==6 强行钉死在零位导致红唇边缘折成“鸭嘴”凸缘。
-    cx_p = gauss(x, 0.021)
-    cx_px = gauss(x, 0.032)
-    lip_roll_p = (-0.0010 * smoothstep(3.2, 1.0, ring_f)
-                  + 0.0012 * smoothstep(2.2, 4.5, ring_f) * smoothstep(7.5, 4.5, ring_f))
+    # 嘟嘴拆分为上下唇独立 morph，使左右权重之和恰好为 1.0：
+    # 整片红唇（ring 1..5）与口内粘膜前缘（sock_ring==1）作为有厚度的软组织整体前推，
+    # 避免只推内缘导致“唇变薄/鸡嘴”。
+    cx_p = gauss(x, 0.020)
+    cx_px = gauss(x, 0.036)
+    puck_in_band = smoothstep(9.5, 1.5, ring_f) * f.skin_ext
+    # lip_cushion 在 ring 1..5 全段接近 1.0，在 ring 6..10 平滑衰减，保证红唇厚度不被拉薄
+    lip_cushion = smoothstep(10.5, 4.2, ring_f) * f.skin_ext
+    sock_front = a.sock_mask & (a.sock_ring <= 1)
+    lip_thick_flare = 0.0014 * smoothstep(2.0, 4.2, ring_f) * smoothstep(7.5, 4.5, ring_f)
+    puck_corner_tuck = smoothstep(0.012, a.corner_x, np.abs(x)) * smoothstep(7.0, 1.5, ring_f) * f.skin_ext
     for name, mask_half, opp_half, part, sign_y, dz_val in (
-        ("puckerUpper", a.lip_up_mask, a.lip_lo_mask, is_up, 1.0, 0.0122),
-        ("puckerLower", a.lip_lo_mask, a.lip_up_mask, is_lo, -1.0, 0.0125),
+        ("puckerUpper", a.lip_up_mask, a.lip_lo_mask, is_up, 1.0, 0.0092),
+        ("puckerLower", a.lip_lo_mask, a.lip_up_mask, is_lo, -1.0, 0.0095),
     ):
         d = np.stack([
-            -x * 0.42 * perioral * cx_px * part,
-            sign_y * lip_roll_p * cx_p * part,
-            dz_val * perioral * cx_p * part,
+            -x * 0.48 * puck_in_band * cx_px * part,
+            (sign_y * (lip_thick_flare - 0.0004 * smoothstep(2.5, 1.0, ring_f)) * cx_p
+             - sign_y * 0.0008 * puck_corner_tuck) * part,
+            dz_val * lip_cushion * cx_p * part,
         ], axis=1)
+        # 口内粘膜第一环随唇缘同步前移，保持唇部前后厚度
+        d[sock_front, 0] = (-x * 0.44 * cx_px * part)[sock_front]
+        d[sock_front, 2] = (dz_val * 0.92 * cx_p * part)[sock_front]
         w = base_w.copy()
-        w[mask_half] = 3.8
+        w[mask_half] = 4.2
         w[opp_half] = 2.0
-        w[(ring_f <= 8) & (part > 0.5) & a.skin_ext_mask] = 0.7
-        w[g.G["nose_region"] > 0.5] = 2.2
-        w[~a.skin_ext_mask] = 0.0
-        fitted = fit(g, d, w, "lower", lam=5.0e-5, lam_diag=2e-3, max_scale=1.35)
-        # 嘴角内收时略将口内衬前环后撤，避免穿透嘴角皮肤
-        fitted[a.sock_mask & (a.sock_ring <= 2), 2] -= 0.0008
+        w[(ring_f <= 8) & (part > 0.5) & a.skin_ext_mask] = 1.0
+        w[sock_front & (part > 0.5)] = 1.6
+        w[g.G["nose_region"] > 0.5] = 2.5
+        w[~a.skin_ext_mask & ~sock_front] = 0.0
+        fitted = fit(g, d, w, "lower", lam=4.5e-5, lam_diag=1.6e-3, max_scale=1.35)
+        # 仅在嘴角内收处略微后撤口内衬，避免穿透嘴角皮肤（不碰唇中段厚度）
+        corner_sock = a.sock_mask & (a.sock_ring <= 2) & (np.abs(x) > 0.015)
+        fitted[corner_sock, 2] -= 0.0007
         fitted[f.ut | f.lt | f.tng] = 0.0
         deltas[name] = fitted
 
@@ -502,27 +513,35 @@ def build_morphs(g, a, f):
     fitted[f.ut | f.lt | f.tng] = 0.0
     deltas["lipPress"] = fitted
 
-    # 外翻漏斗 O 形：中段收窄聚圆并带动口周皮肤平滑外翻，避免整片红唇平板外翘
-    cx_f_open = gauss(x, 0.0155)
-    cx_f_z = gauss(x, 0.021)
-    corner_in = smoothstep(0.010, a.corner_x, np.abs(x)) * smoothstep(9.0, 1.5, ring_f) * f.skin_ext
-    for name, mask_half, opp_half, part, dy_val, dz_val in (
-        ("lipFunnelUpper", a.lip_up_mask, a.lip_lo_mask, is_up, 0.0044, 0.0072),
-        ("lipFunnelLower", a.lip_lo_mask, a.lip_up_mask, is_lo, -0.0046, 0.0074),
+    # 外翻漏斗 O 形：整片唇垫与口内缘同幅张开前翻，保持嘴唇厚度饱满不扁薄
+    cx_f_open = gauss(x, 0.0165)
+    cx_f_z = gauss(x, 0.020)
+    cx_f_x = gauss(x, 0.036)
+    funnel_open_band = smoothstep(9.5, 3.8, ring_f) * f.skin_ext
+    corner_in = smoothstep(0.010, a.corner_x, np.abs(x)) * smoothstep(8.5, 1.5, ring_f) * f.skin_ext
+    for name, mask_half, opp_half, part, dy_val, dz_val, chin_drop in (
+        ("lipFunnelUpper", a.lip_up_mask, a.lip_lo_mask, is_up, 0.0052, 0.0078, 0.0),
+        ("lipFunnelLower", a.lip_lo_mask, a.lip_up_mask, is_lo, -0.0058, 0.0080, -0.0024),
     ):
+        chin_follow = chin_drop * g.smooth(gauss(x, 0.022) * (g.G["chin_region"] > 0.5).astype(np.float64), 2)
         d_f = np.stack([
-            -x * 0.34 * perioral * np.maximum(part, corner_in * part),
-            (dy_val * smoothstep(7.5, 1.5, ring_f) * cx_f_open - np.sign(dy_val) * 0.0007 * corner_in) * part,
-            dz_val * perioral * cx_f_z * part,
+            -x * 0.46 * puck_in_band * cx_f_x * part,
+            (dy_val * funnel_open_band * cx_f_open - np.sign(dy_val) * 0.0012 * corner_in + chin_follow) * part,
+            dz_val * lip_cushion * cx_f_z * part,
         ], axis=1)
+        d_f[sock_front, 0] = (-x * 0.42 * cx_f_x * part)[sock_front]
+        d_f[sock_front, 1] = (dy_val * 0.85 * cx_f_open * part)[sock_front]
+        d_f[sock_front, 2] = (dz_val * 0.88 * cx_f_z * part)[sock_front]
         w = base_w.copy()
-        w[mask_half] = 3.8
+        w[mask_half] = 4.2
         w[opp_half] = 2.0
-        w[(ring_f <= 8) & (part > 0.5) & a.skin_ext_mask] = 0.7
-        w[g.G["nose_region"] > 0.5] = 2.2
-        w[~a.skin_ext_mask] = 0.0
-        fitted = fit(g, d_f, w, "lower", lam=5.5e-5, lam_diag=2e-3, max_scale=1.35)
-        fitted[a.sock_mask & (a.sock_ring <= 2), 2] -= 0.0008
+        w[(ring_f <= 8) & (part > 0.5) & a.skin_ext_mask] = 1.0
+        w[sock_front & (part > 0.5)] = 1.6
+        w[g.G["nose_region"] > 0.5] = 2.5
+        w[~a.skin_ext_mask & ~sock_front] = 0.0
+        fitted = fit(g, d_f, w, "lower", lam=4.5e-5, lam_diag=1.6e-3, max_scale=1.35)
+        corner_sock = a.sock_mask & (a.sock_ring <= 2) & (np.abs(x) > 0.015)
+        fitted[corner_sock, 2] -= 0.0007
         fitted[f.ut | f.lt | f.tng] = 0.0
         deltas[name] = fitted
 
