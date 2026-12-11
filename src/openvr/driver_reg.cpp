@@ -2,6 +2,7 @@
 
 #include "base/log.hpp"
 #include "base/paths.hpp"
+#include "openvr/client_runtime.hpp"
 #include "openvr/steamvr.hpp"
 
 #include <algorithm>
@@ -386,17 +387,8 @@ bool unregister_eye_driver(const std::filesystem::path& driver_dir, std::string&
 
 struct ClientGazeSession::Impl {
 #ifdef _WIN32
-    using InitFn      = std::uint32_t(VR_CALLTYPE*)(vr::EVRInitError*, vr::EVRApplicationType,
-                                                    const char*);
-    using ShutdownFn  = void(VR_CALLTYPE*)();
-    using InterfaceFn = void*(VR_CALLTYPE*)(const char*, vr::EVRInitError*);
-
-    HMODULE module         = nullptr;
-    InitFn init            = nullptr;
-    ShutdownFn shutdown    = nullptr;
-    InterfaceFn interface  = nullptr;
+    ClientLease lease;
     vr::IVRSystem* system  = nullptr;
-    bool initialized       = false;
     bool projection_loaded = false;
     float tangent[2][4]{};
     float rotation[2][9]{};
@@ -416,19 +408,9 @@ void ClientGazeSession::close() noexcept {
     if (impl_ == nullptr) {
         return;
     }
-    if (impl_->initialized && impl_->shutdown != nullptr) {
-        impl_->shutdown();
-    }
-    impl_->initialized       = false;
     impl_->system            = nullptr;
     impl_->projection_loaded = false;
-    if (impl_->module != nullptr) {
-        ::FreeLibrary(impl_->module);
-        impl_->module    = nullptr;
-        impl_->init      = nullptr;
-        impl_->shutdown  = nullptr;
-        impl_->interface = nullptr;
-    }
+    impl_->lease.reset();
 #endif
 }
 
@@ -438,109 +420,111 @@ bool ClientGazeSession::poll(ClientGazeProbe& out) noexcept {
     if (impl_ == nullptr) {
         return false;
     }
-    if (impl_->module == nullptr) {
+    if (!impl_->lease.valid()) {
         const auto runtime = find_runtime_dir();
         if (runtime.empty()) {
             return false;
         }
-        const auto dll = dll_path_for(runtime);
-        impl_->module  = ::LoadLibraryW(dll.wstring().c_str());
-        if (impl_->module == nullptr) {
-            return false;
-        }
-        impl_->init = reinterpret_cast<Impl::InitFn>(
-            ::GetProcAddress(impl_->module, "VR_InitInternal2"));
-        impl_->shutdown = reinterpret_cast<Impl::ShutdownFn>(
-            ::GetProcAddress(impl_->module, "VR_ShutdownInternal"));
-        impl_->interface = reinterpret_cast<Impl::InterfaceFn>(
-            ::GetProcAddress(impl_->module, "VR_GetGenericInterface"));
-        if (impl_->init == nullptr || impl_->shutdown == nullptr || impl_->interface == nullptr) {
-            close();
+        int init_error = 0;
+        std::string detail;
+        if (!ClientRuntime::shared().acquire(dll_path_for(runtime), vr::VRApplication_Background,
+                                             impl_->lease, init_error, detail)) {
             return false;
         }
     }
 
-    if (!impl_->initialized) {
-        vr::EVRInitError err = vr::VRInitError_None;
-        impl_->init(&err, vr::VRApplication_Background, nullptr);
-        if (err != vr::VRInitError_None) {
-            return false;
-        }
-        impl_->initialized = true;
-    }
-
-    if (impl_->system == nullptr) {
-        vr::EVRInitError err = vr::VRInitError_None;
-        impl_->system = static_cast<vr::IVRSystem*>(
-            impl_->interface(vr::IVRSystem_Version, &err));
-        if (impl_->system == nullptr || err != vr::VRInitError_None) {
-            close();
-            return false;
-        }
-    }
-
-    vr::VREvent_t ev{};
-    while (impl_->system->PollNextEvent(&ev, sizeof(ev))) {
-        if (ev.eventType == vr::VREvent_Quit) {
-            impl_->system->AcknowledgeQuit_Exiting();
-            close();
-            return false;
-        }
-    }
-
-    out.steamvr_ready = true;
-    if (!impl_->system->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd)) {
-        impl_->projection_loaded = false;
-        return true;
-    }
-
-    vr::ETrackedPropertyError prop_err = vr::TrackedProp_Success;
-    const bool supports_xr = impl_->system->GetBoolTrackedDeviceProperty(
-        vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_SupportsXrEyeGazeInteraction_Bool, &prop_err);
-    out.supports_xr_gaze = (prop_err == vr::TrackedProp_Success && supports_xr);
-
-    vr::HmdVector2_t left{};
-    vr::HmdVector2_t right{};
-    if (impl_->system->GetEyeTrackedFoveationCenter(&left, &right)) {
-        out.foveation_active = true;
-    }
-
-    if (!impl_->projection_loaded) {
-        bool ok = true;
-        for (int i = 0; i < 2; ++i) {
-            float l = 0.0f, r = 0.0f, t = 0.0f, b = 0.0f;
-            impl_->system->GetProjectionRaw(static_cast<vr::EVREye>(i), &l, &r, &t, &b);
-            if (!std::isfinite(l) || !std::isfinite(r) || !std::isfinite(t) || !std::isfinite(b) ||
-                !(l < 0.0f && r > 0.0f && t < 0.0f && b > 0.0f)) {
-                ok = false;
-                break;
-            }
-            impl_->tangent[i][0] = l;
-            impl_->tangent[i][1] = r;
-            impl_->tangent[i][2] = t;
-            impl_->tangent[i][3] = b;
-            const vr::HmdMatrix34_t pose =
-                impl_->system->GetEyeToHeadTransform(static_cast<vr::EVREye>(i));
-            for (int row = 0; row < 3; ++row) {
-                for (int col = 0; col < 3; ++col) {
-                    impl_->rotation[i][row * 3 + col] = pose.m[row][col];
+    bool quit_seen = false;
+    {
+        auto api = impl_->lease.lock_api();
+        if (!api) {
+            impl_->system            = nullptr;
+            impl_->projection_loaded = false;
+        } else {
+            if (impl_->system == nullptr) {
+                int err = 0;
+                impl_->system = static_cast<vr::IVRSystem*>(
+                    api.get_interface(vr::IVRSystem_Version, err));
+                if (impl_->system == nullptr || err != vr::VRInitError_None) {
+                    impl_->system = nullptr;
+                    api           = ClientRuntime::ApiLock{};
+                    close();
+                    return false;
                 }
             }
-        }
-        impl_->projection_loaded = ok;
-    }
-    if (impl_->projection_loaded) {
-        out.has_projection = true;
-        for (int i = 0; i < 2; ++i) {
-            for (int k = 0; k < 4; ++k) {
-                out.tangent[i][k] = impl_->tangent[i][k];
+
+            vr::VREvent_t ev{};
+            while (impl_->system->PollNextEvent(&ev, sizeof(ev))) {
+                if (ev.eventType == vr::VREvent_Quit) {
+                    impl_->system->AcknowledgeQuit_Exiting();
+                    quit_seen = true;
+                    break;
+                }
             }
-            for (int k = 0; k < 9; ++k) {
-                out.rotation[i][k] = impl_->rotation[i][k];
+
+            if (!quit_seen) {
+                out.steamvr_ready = true;
+                if (!impl_->system->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd)) {
+                    impl_->projection_loaded = false;
+                    return true;
+                }
+
+                vr::ETrackedPropertyError prop_err = vr::TrackedProp_Success;
+                const bool supports_xr = impl_->system->GetBoolTrackedDeviceProperty(
+                    vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_SupportsXrEyeGazeInteraction_Bool,
+                    &prop_err);
+                out.supports_xr_gaze = (prop_err == vr::TrackedProp_Success && supports_xr);
+
+                vr::HmdVector2_t left{};
+                vr::HmdVector2_t right{};
+                if (impl_->system->GetEyeTrackedFoveationCenter(&left, &right)) {
+                    out.foveation_active = true;
+                }
+
+                if (!impl_->projection_loaded) {
+                    bool ok = true;
+                    for (int i = 0; i < 2; ++i) {
+                        float l = 0.0f, r = 0.0f, t = 0.0f, b = 0.0f;
+                        impl_->system->GetProjectionRaw(static_cast<vr::EVREye>(i), &l, &r, &t, &b);
+                        if (!std::isfinite(l) || !std::isfinite(r) || !std::isfinite(t) ||
+                            !std::isfinite(b) || !(l < 0.0f && r > 0.0f && t < 0.0f && b > 0.0f)) {
+                            ok = false;
+                            break;
+                        }
+                        impl_->tangent[i][0] = l;
+                        impl_->tangent[i][1] = r;
+                        impl_->tangent[i][2] = t;
+                        impl_->tangent[i][3] = b;
+                        const vr::HmdMatrix34_t pose =
+                            impl_->system->GetEyeToHeadTransform(static_cast<vr::EVREye>(i));
+                        for (int row = 0; row < 3; ++row) {
+                            for (int col = 0; col < 3; ++col) {
+                                impl_->rotation[i][row * 3 + col] = pose.m[row][col];
+                            }
+                        }
+                    }
+                    impl_->projection_loaded = ok;
+                }
+                if (impl_->projection_loaded) {
+                    out.has_projection = true;
+                    for (int i = 0; i < 2; ++i) {
+                        for (int k = 0; k < 4; ++k) {
+                            out.tangent[i][k] = impl_->tangent[i][k];
+                        }
+                        for (int k = 0; k < 9; ++k) {
+                            out.rotation[i][k] = impl_->rotation[i][k];
+                        }
+                    }
+                }
+                return true;
             }
         }
     }
-    return true;
+
+    if (quit_seen || !impl_->lease.valid()) {
+        close();
+        return false;
+    }
+    return false;
 #else
     return false;
 #endif

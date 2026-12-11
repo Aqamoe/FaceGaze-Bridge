@@ -1,6 +1,7 @@
 #include "openvr/overlay.hpp"
 
 #include "base/log.hpp"
+#include "openvr/client_runtime.hpp"
 #include "openvr/steamvr.hpp"
 
 #include <atomic>
@@ -31,18 +32,6 @@ constexpr char kOverlayNameFmt[] = "FaceGaze Bridge 注视点 %u";
 // 也只是 R/B 互换，轮廓与大小不受影响。
 constexpr int kTextureSize = 128;
 
-struct ApiImpl {
-    using InitFn = std::uint32_t(VR_CALLTYPE*)(vr::EVRInitError*, vr::EVRApplicationType, const char*);
-    using ShutdownFn = void(VR_CALLTYPE*)();
-    using InterfaceFn = void*(VR_CALLTYPE*)(const char*, vr::EVRInitError*);
-    using DescribeFn = const char*(VR_CALLTYPE*)(vr::EVRInitError);
-
-    InitFn init           = nullptr;
-    ShutdownFn shutdown   = nullptr;
-    InterfaceFn interface = nullptr;
-    DescribeFn describe   = nullptr;
-};
-
 void fill_dot_texture(std::vector<unsigned char>& pixels, const Color& color) {
     pixels.assign(static_cast<std::size_t>(kTextureSize) * kTextureSize * 4, 0);
     const float center = (kTextureSize - 1) * 0.5f;
@@ -66,8 +55,7 @@ void fill_dot_texture(std::vector<unsigned char>& pixels, const Color& color) {
 } // namespace
 
 struct Dots::Api {
-    ApiImpl impl;
-    bool initialized = false;
+    steamvr::ClientLease lease;
 };
 
 Dots::Dots() = default;
@@ -88,55 +76,39 @@ bool Dots::open(std::size_t count, const std::vector<Color>& colors, std::string
         close(); // 点数变了：重建
     }
     if (api_ == nullptr) {
+        api_ = new Api{};
+    }
+    if (!api_->lease.valid()) {
         const std::filesystem::path runtime = steamvr::find_runtime_dir();
         if (runtime.empty()) {
             error = "没找到 SteamVR 运行库（需要 SteamVR 正在运行）";
             return false;
         }
-        const std::filesystem::path dll = steamvr::dll_path_for(runtime);
-        auto* module = static_cast<HMODULE>(::LoadLibraryW(dll.wstring().c_str()));
-        if (module == nullptr) {
-            error = "加载 openvr_api.dll 失败";
+        int init_error = 0;
+        std::string detail;
+        if (!steamvr::ClientRuntime::shared().acquire(
+                steamvr::dll_path_for(runtime), vr::VRApplication_Background, api_->lease,
+                init_error, detail)) {
+            error = init_error == 0 ? detail : ("OpenVR 初始化失败：" + detail);
             return false;
         }
-        api_ = new Api{};
-        api_->impl.init = reinterpret_cast<ApiImpl::InitFn>(::GetProcAddress(module, "VR_InitInternal2"));
-        api_->impl.shutdown =
-            reinterpret_cast<ApiImpl::ShutdownFn>(::GetProcAddress(module, "VR_ShutdownInternal"));
-        api_->impl.interface = reinterpret_cast<ApiImpl::InterfaceFn>(
-            ::GetProcAddress(module, "VR_GetGenericInterface"));
-        api_->impl.describe = reinterpret_cast<ApiImpl::DescribeFn>(
-            ::GetProcAddress(module, "VR_GetVRInitErrorAsEnglishDescription"));
-        if (api_->impl.init == nullptr || api_->impl.shutdown == nullptr ||
-            api_->impl.interface == nullptr) {
-            ::FreeLibrary(module);
-            delete api_;
-            api_  = nullptr;
-            error = "openvr_api.dll 缺少必要导出";
-            return false;
-        }
-        module_ = module;
     }
 
-    if (!api_->initialized) {
-        vr::EVRInitError init_error = vr::VRInitError_None;
-        api_->impl.init(&init_error, vr::VRApplication_Background, nullptr);
-        if (init_error != vr::VRInitError_None) {
-            const char* text =
-                api_->impl.describe != nullptr ? api_->impl.describe(init_error) : nullptr;
-            error = std::string{"OpenVR 初始化失败："} + (text != nullptr ? text : "未知错误");
-            return false;
-        }
-        api_->initialized = true;
+    auto lock = api_->lease.lock_api();
+    if (!lock) {
+        error = "OpenVR 运行时锁定失败";
+        return false;
     }
 
     if (overlay_ == nullptr) {
-        vr::EVRInitError interface_error = vr::VRInitError_None;
+        int interface_error = 0;
         overlay_ = static_cast<vr::IVROverlay*>(
-            api_->impl.interface(vr::IVROverlay_Version, &interface_error));
+            lock.get_interface(vr::IVROverlay_Version, interface_error));
         if (overlay_ == nullptr || interface_error != vr::VRInitError_None) {
             error    = "IVROverlay 不可用";
             overlay_ = nullptr;
+            lock     = steamvr::ClientRuntime::ApiLock{};
+            close();
             return false;
         }
     }
@@ -153,6 +125,8 @@ bool Dots::open(std::size_t count, const std::vector<Color>& colors, std::string
         if (created != vr::VROverlayError_None) {
             FGB_WARN(kTag, "创建 overlay 失败：%s", overlay_->GetOverlayErrorNameFromEnum(created));
             error = "创建 overlay 失败";
+            lock  = steamvr::ClientRuntime::ApiLock{};
+            close();
             return false;
         }
         overlay_->SetOverlayInputMethod(handles_[i], vr::VROverlayInputMethod_None);
@@ -168,6 +142,8 @@ bool Dots::open(std::size_t count, const std::vector<Color>& colors, std::string
             FGB_WARN(kTag, "上传 overlay 纹理失败：%s",
                      overlay_->GetOverlayErrorNameFromEnum(uploaded));
             error = "上传 overlay 纹理失败";
+            lock  = steamvr::ClientRuntime::ApiLock{};
+            close();
             return false;
         }
     }
@@ -183,7 +159,11 @@ bool Dots::open(std::size_t count, const std::vector<Color>& colors, std::string
 
 void Dots::hide(std::size_t index) noexcept {
 #ifdef _WIN32
-    if (overlay_ != nullptr && index < handles_.size() && handles_[index] != 0) {
+    if (api_ == nullptr || !api_->lease.valid()) {
+        return;
+    }
+    auto lock = api_->lease.lock_api();
+    if (lock && overlay_ != nullptr && index < handles_.size() && handles_[index] != 0) {
         overlay_->HideOverlay(handles_[index]);
     }
 #else
@@ -192,19 +172,35 @@ void Dots::hide(std::size_t index) noexcept {
 }
 
 void Dots::hide_all() noexcept {
-    for (std::size_t i = 0; i < handles_.size(); ++i) {
-        hide(i);
+#ifdef _WIN32
+    if (api_ == nullptr || !api_->lease.valid()) {
+        return;
     }
+    auto lock = api_->lease.lock_api();
+    if (!lock || overlay_ == nullptr) {
+        return;
+    }
+    for (const std::uint64_t handle : handles_) {
+        if (handle != 0) {
+            overlay_->HideOverlay(handle);
+        }
+    }
+#endif
 }
 
 void Dots::set_alpha(float alpha) noexcept {
 #ifdef _WIN32
+    if (api_ == nullptr || !api_->lease.valid()) {
+        return;
+    }
+    auto lock = api_->lease.lock_api();
+    if (!lock || overlay_ == nullptr) {
+        return;
+    }
     const float clamped = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
-    if (overlay_ != nullptr) {
-        for (const std::uint64_t handle : handles_) {
-            if (handle != 0) {
-                overlay_->SetOverlayAlpha(handle, clamped);
-            }
+    for (const std::uint64_t handle : handles_) {
+        if (handle != 0) {
+            overlay_->SetOverlayAlpha(handle, clamped);
         }
     }
 #else
@@ -215,7 +211,12 @@ void Dots::set_alpha(float alpha) noexcept {
 bool Dots::show(std::size_t index, float yaw_deg, float pitch_deg, float radius_deg,
                 float distance_m, std::string& error) {
 #ifdef _WIN32
-    if (!ready() || index >= handles_.size() || handles_[index] == 0) {
+    if (api_ == nullptr || !api_->lease.valid()) {
+        error = "overlay 未就绪";
+        return false;
+    }
+    auto lock = api_->lease.lock_api();
+    if (!lock || !ready() || index >= handles_.size() || handles_[index] == 0) {
         error = "overlay 未就绪";
         return false;
     }
@@ -263,29 +264,22 @@ bool Dots::show(std::size_t index, float yaw_deg, float pitch_deg, float radius_
 
 void Dots::close() noexcept {
 #ifdef _WIN32
-    if (overlay_ != nullptr) {
-        for (const std::uint64_t handle : handles_) {
-            if (handle != 0) {
-                overlay_->HideOverlay(handle);
-                overlay_->DestroyOverlay(handle);
+    if (api_ != nullptr && api_->lease.valid()) {
+        auto lock = api_->lease.lock_api();
+        if (lock && overlay_ != nullptr) {
+            for (const std::uint64_t handle : handles_) {
+                if (handle != 0) {
+                    overlay_->HideOverlay(handle);
+                    overlay_->DestroyOverlay(handle);
+                }
             }
         }
     }
     handles_.clear();
     pixels_.clear();
     overlay_ = nullptr;
-    if (api_ != nullptr) {
-        if (api_->initialized && api_->impl.shutdown != nullptr) {
-            api_->impl.shutdown();
-            api_->initialized = false;
-        }
-        delete api_;
-        api_ = nullptr;
-    }
-    if (module_ != nullptr) {
-        ::FreeLibrary(static_cast<HMODULE>(module_));
-        module_ = nullptr;
-    }
+    delete api_;
+    api_ = nullptr;
 #endif
 }
 

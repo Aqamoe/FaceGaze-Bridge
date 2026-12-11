@@ -1669,6 +1669,9 @@ function render_status(status) {
     ovr_state.textContent = t("output.openvr.restart_steamvr");
     ovr_state.classList.remove("on");
     ovr_state.classList.add("err");
+  } else if (ovr_out.reason === "hmd-not-attached") {
+    ovr_state.textContent = t("output.openvr.no_hmd");
+    ovr_state.classList.remove("on", "err");
   } else if (ovr_out.reason === "waiting-gaze" || ovr_out.reason === "stale-gaze") {
     ovr_state.textContent = t("output.openvr.waiting_gaze");
     ovr_state.classList.remove("on", "err");

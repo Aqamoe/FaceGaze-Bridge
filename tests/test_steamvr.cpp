@@ -1,11 +1,14 @@
+#include "openvr/client_runtime.hpp"
 #include "openvr/steamvr.hpp"
 #include "openvr/steamvr_watch.hpp"
 
 #include "test_framework.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 using namespace fgb::steamvr;
 
@@ -136,4 +139,191 @@ FGB_TEST(steamvr_exit_watch_handles_clock_jump_backwards) {
     FGB_CHECK(!watch.observe(true, false, 500));                              // 时间倒退
     FGB_CHECK(!watch.observe(true, false, 500 + ExitWatch::kGoneTimeoutMs - 1)); // 重新计时中
     FGB_CHECK(watch.observe(true, false, 500 + ExitWatch::kGoneTimeoutMs));
+}
+
+namespace {
+
+struct FakeRuntimeState {
+    int loads      = 0;
+    int unloads    = 0;
+    int inits      = 0;
+    int shutdowns  = 0;
+    int next_error = 0;
+    bool active    = false;
+    int sentinel   = 42;
+};
+
+FakeRuntimeState g_fake_rt;
+
+void* fake_load(const std::filesystem::path&, std::string&) {
+    ++g_fake_rt.loads;
+    return &g_fake_rt;
+}
+
+void fake_unload(void*) noexcept {
+    ++g_fake_rt.unloads;
+}
+
+std::uint32_t fake_init(void*, int, int& out_error) {
+    ++g_fake_rt.inits;
+    out_error = g_fake_rt.next_error;
+    if (out_error == 0) {
+        g_fake_rt.active = true;
+        return 1;
+    }
+    return 0;
+}
+
+void fake_shutdown(void*) noexcept {
+    ++g_fake_rt.shutdowns;
+    g_fake_rt.active = false;
+}
+
+void* fake_interface(void*, const char*, int& out_error) {
+    if (!g_fake_rt.active) {
+        out_error = 101;
+        return nullptr;
+    }
+    out_error = 0;
+    return &g_fake_rt.sentinel;
+}
+
+const char* fake_symbol(void*, int error) {
+    return error == 121 ? "VRInitError_Init_NoServerForBackgroundApp" : nullptr;
+}
+
+const char* fake_describe(void*, int error) {
+    return error == 121 ? "No server for background app" : "Unknown error";
+}
+
+ClientRuntimeOps make_fake_ops() {
+    g_fake_rt = FakeRuntimeState{};
+    ClientRuntimeOps ops;
+    ops.load      = &fake_load;
+    ops.unload    = &fake_unload;
+    ops.init      = &fake_init;
+    ops.shutdown  = &fake_shutdown;
+    ops.interface = &fake_interface;
+    ops.symbol    = &fake_symbol;
+    ops.describe  = &fake_describe;
+    return ops;
+}
+
+} // namespace
+
+FGB_TEST(steamvr_client_runtime_refcounts_and_keeps_session_alive) {
+    ClientRuntime runtime{make_fake_ops()};
+
+    ClientLease gaze_lease;
+    int err = -1;
+    std::string detail;
+    FGB_CHECK(runtime.acquire("openvr_api.dll", 3, gaze_lease, err, detail));
+    FGB_CHECK(err == 0);
+    FGB_CHECK(gaze_lease.valid());
+    FGB_CHECK(runtime.refcount() == 1);
+    FGB_CHECK(runtime.generation() == 1);
+    FGB_CHECK(g_fake_rt.loads == 1);
+    FGB_CHECK(g_fake_rt.inits == 1);
+    FGB_CHECK(g_fake_rt.active);
+
+    // 模拟设置页调用 steamvr::Manager::probe() 获取并释放临时租约
+    {
+        ClientLease settings_lease;
+        FGB_CHECK(runtime.acquire("openvr_api.dll", 3, settings_lease, err, detail));
+        FGB_CHECK(settings_lease.valid());
+        FGB_CHECK(settings_lease.generation() == gaze_lease.generation());
+        FGB_CHECK(runtime.refcount() == 2);
+        FGB_CHECK(g_fake_rt.loads == 1);
+        FGB_CHECK(g_fake_rt.inits == 1);
+
+        auto lock = settings_lease.lock_api();
+        FGB_CHECK(static_cast<bool>(lock));
+        int iface_err = -1;
+        FGB_CHECK(lock.get_interface("IVRApplications_007", iface_err) == &g_fake_rt.sentinel);
+        FGB_CHECK(iface_err == 0);
+    }
+
+    // 临时租约销毁后绝不能调用 VR_ShutdownInternal，持续持有的注视租约必须仍然有效
+    FGB_CHECK(runtime.refcount() == 1);
+    FGB_CHECK(g_fake_rt.shutdowns == 0);
+    FGB_CHECK(g_fake_rt.unloads == 0);
+    FGB_CHECK(g_fake_rt.active);
+    {
+        auto lock = gaze_lease.lock_api();
+        FGB_CHECK(static_cast<bool>(lock));
+        int iface_err = -1;
+        FGB_CHECK(lock.get_interface("IVRSystem_022", iface_err) == &g_fake_rt.sentinel);
+        FGB_CHECK(iface_err == 0);
+    }
+
+    // 最后一个租约释放后才真正执行 Shutdown + FreeLibrary
+    gaze_lease.reset();
+    FGB_CHECK(runtime.refcount() == 0);
+    FGB_CHECK(g_fake_rt.shutdowns == 1);
+    FGB_CHECK(g_fake_rt.unloads == 1);
+    FGB_CHECK(!g_fake_rt.active);
+
+    // 再次申请应重新加载并递增 generation
+    ClientLease next_lease;
+    FGB_CHECK(runtime.acquire("openvr_api.dll", 3, next_lease, err, detail));
+    FGB_CHECK(next_lease.generation() == 2);
+    FGB_CHECK(g_fake_rt.loads == 2);
+    FGB_CHECK(g_fake_rt.inits == 2);
+}
+
+FGB_TEST(steamvr_client_runtime_init_failure_does_not_leak_ref) {
+    ClientRuntime runtime{make_fake_ops()};
+    g_fake_rt.next_error = 121;
+
+    ClientLease lease;
+    int err = 0;
+    std::string detail;
+    FGB_CHECK(!runtime.acquire("openvr_api.dll", 3, lease, err, detail));
+    FGB_CHECK(!lease.valid());
+    FGB_CHECK(err == 121);
+    FGB_CHECK(detail == "VRInitError_Init_NoServerForBackgroundApp");
+    FGB_CHECK(runtime.refcount() == 0);
+    FGB_CHECK(g_fake_rt.loads == 1);
+    FGB_CHECK(g_fake_rt.unloads == 1);
+    FGB_CHECK(g_fake_rt.shutdowns == 0);
+}
+
+FGB_TEST(steamvr_client_runtime_concurrent_settings_probes_keep_gaze_alive) {
+    ClientRuntime runtime{make_fake_ops()};
+    ClientLease gaze_lease;
+    int err = 0;
+    std::string detail;
+    FGB_CHECK(runtime.acquire("openvr_api.dll", 3, gaze_lease, err, detail));
+
+    std::atomic<int> failures{0};
+    std::thread probe_worker([&] {
+        for (int i = 0; i < 64; ++i) {
+            ClientLease temp;
+            int p_err = 0;
+            std::string p_detail;
+            if (!runtime.acquire("openvr_api.dll", 3, temp, p_err, p_detail)) {
+                failures.fetch_add(1);
+                continue;
+            }
+            auto lock = temp.lock_api();
+            int i_err = -1;
+            if (!lock || lock.get_interface("IVRApplications_007", i_err) == nullptr ||
+                i_err != 0) {
+                failures.fetch_add(1);
+            }
+        }
+    });
+
+    for (int i = 0; i < 64; ++i) {
+        auto lock = gaze_lease.lock_api();
+        int i_err = -1;
+        if (!lock || lock.get_interface("IVRSystem_022", i_err) == nullptr || i_err != 0) {
+            failures.fetch_add(1);
+        }
+    }
+    probe_worker.join();
+
+    FGB_CHECK(failures.load() == 0);
+    FGB_CHECK(g_fake_rt.shutdowns == 0);
+    FGB_CHECK(runtime.refcount() == 1);
 }

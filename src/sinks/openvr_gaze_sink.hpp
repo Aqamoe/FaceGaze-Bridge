@@ -36,6 +36,7 @@ enum class OpenVrNoData : std::uint8_t {
     SteamVrNotRunning,
     DriverNotRegistered,
     DriverNotLoaded,
+    HmdNotAttached,
     NativeGazePresent,
     NoGaze,
     StaleGaze,

@@ -70,6 +70,9 @@ FGB_TEST(openvr_gaze_gate_states) {
     FGB_CHECK(OpenVrGazeSink::evaluate_gate(g) == OpenVrNoData::DriverNotLoaded);
 
     g.driver_loaded = true;
+    FGB_CHECK(OpenVrGazeSink::evaluate_gate(g) == OpenVrNoData::HmdNotAttached);
+
+    g.hmd_attached = true;
     FGB_CHECK(OpenVrGazeSink::evaluate_gate(g) == OpenVrNoData::None);
 }
 

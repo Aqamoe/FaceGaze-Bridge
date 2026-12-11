@@ -1,6 +1,7 @@
 #include "openvr/steamvr.hpp"
 
 #include "base/log.hpp"
+#include "openvr/client_runtime.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,30 +31,11 @@ using namespace vr;
 namespace fgb::steamvr {
 
 #ifdef _WIN32
-struct ApiImpl {
-    using InitFn = std::uint32_t(VR_CALLTYPE*)(EVRInitError*, EVRApplicationType, const char*);
-    using ShutdownFn = void(VR_CALLTYPE*)();
-    using InterfaceFn = void*(VR_CALLTYPE*)(const char*, EVRInitError*);
-    using DescribeFn = const char*(VR_CALLTYPE*)(EVRInitError);
-    using SymbolFn = const char*(VR_CALLTYPE*)(EVRInitError);
-
-    InitFn init                     = nullptr;
-    ShutdownFn shutdown             = nullptr;
-    InterfaceFn interface           = nullptr;
-    DescribeFn describe             = nullptr;
-    SymbolFn symbol                 = nullptr;
-};
-
 struct Session {
-    ApiImpl* api          = nullptr;
+    // 声明顺序保证 api_lock 先析构解锁、lease 后析构释放引用计数，避免持锁 release 死锁。
+    ClientLease lease;
+    ClientRuntime::ApiLock api_lock;
     IVRApplications* apps = nullptr;
-    bool initialized      = false;
-
-    ~Session() {
-        if (initialized && api != nullptr && api->shutdown != nullptr) {
-            api->shutdown();
-        }
-    }
 };
 #endif
 
@@ -205,49 +187,42 @@ void skip_space(std::string_view text, std::size_t& pos) {
 }
 
 #ifdef _WIN32
-std::string init_error_text(const ApiImpl& api, EVRInitError error) {
-    std::string out;
-    if (api.symbol != nullptr) {
-        const char* text = api.symbol(error);
-        if (text != nullptr && *text != '\0') {
-            out = text;
+bool open_session(const std::filesystem::path& runtime, Session& session, Status& status) {
+    int init_error = 0;
+    std::string detail;
+    if (!ClientRuntime::shared().acquire(dll_path_for(runtime), VRApplication_Background,
+                                         session.lease, init_error, detail)) {
+        if (init_error == 0) {
+            status.state  = status.runtime_found ? State::Error : State::NotInstalled;
+            status.reason = "openvr_dll_failed";
+            status.detail = detail;
+            return false;
         }
-    }
-    if (out.empty() && api.describe != nullptr) {
-        const char* text = api.describe(error);
-        if (text != nullptr && *text != '\0') {
-            out = text;
-        }
-    }
-    if (out.empty()) {
-        out = "VR_Init error " + std::to_string(static_cast<int>(error));
-    }
-    return out;
-}
-
-bool open_session(ApiImpl& api, Session& session, Status& status) {
-    EVRInitError error = VRInitError_None;
-    session.api        = &api;
-    api.init(&error, VRApplication_Background, nullptr);
-    if (error != VRInitError_None) {
-        status.state            = classify_init_error(static_cast<int>(error));
-        status.steamvr_running  = false;
-        status.reason           = status.state == State::NotRunning ? "steamvr_not_running"
-                                                                    : "steamvr_init_failed";
-        status.detail           = init_error_text(api, error);
+        status.state           = classify_init_error(init_error);
+        status.steamvr_running = false;
+        status.reason          = status.state == State::NotRunning ? "steamvr_not_running"
+                                                                   : "steamvr_init_failed";
+        status.detail          = detail;
         return false;
     }
-    session.initialized   = true;
     status.steamvr_running = true;
 
-    EVRInitError interface_error = VRInitError_None;
+    session.api_lock = session.lease.lock_api();
+    if (!session.api_lock) {
+        status.state  = State::Error;
+        status.reason = "openvr_interface_failed";
+        status.detail = "OpenVR 运行时锁定失败";
+        return false;
+    }
+
+    int interface_error = 0;
     session.apps = static_cast<IVRApplications*>(
-        api.interface(IVRApplications_Version, &interface_error));
+        session.api_lock.get_interface(IVRApplications_Version, interface_error));
     if (session.apps == nullptr || interface_error != VRInitError_None) {
         status.state  = State::Error;
         status.reason = "openvr_interface_failed";
         status.detail = interface_error != VRInitError_None
-                            ? init_error_text(api, interface_error)
+                            ? session.api_lock.format_error(interface_error)
                             : "IVRApplications 不可用";
         return false;
     }
@@ -588,55 +563,7 @@ Manager::Manager(std::filesystem::path exe_dir) : exe_dir_(std::move(exe_dir)) {
     }
 }
 
-Manager::~Manager() {
-    delete api_;
-#ifdef _WIN32
-    if (module_ != nullptr) {
-        ::FreeLibrary(static_cast<HMODULE>(module_));
-    }
-#endif
-}
-
-bool Manager::load_openvr(std::string& error) {
-#ifdef _WIN32
-    if (api_ != nullptr) {
-        return true;
-    }
-    const std::filesystem::path runtime = find_runtime_dir();
-    if (runtime.empty()) {
-        error = "未找到 SteamVR 运行库";
-        return false;
-    }
-    const std::filesystem::path dll = dll_path_for(runtime);
-    auto* module = static_cast<HMODULE>(
-        ::LoadLibraryW(dll.wstring().c_str()));
-    if (module == nullptr) {
-        error = "加载失败：" + utf8(dll);
-        return false;
-    }
-    auto* api = new ApiImpl{};
-    api->init      = reinterpret_cast<ApiImpl::InitFn>(::GetProcAddress(module, "VR_InitInternal2"));
-    api->shutdown  = reinterpret_cast<ApiImpl::ShutdownFn>(::GetProcAddress(module, "VR_ShutdownInternal"));
-    api->interface = reinterpret_cast<ApiImpl::InterfaceFn>(
-        ::GetProcAddress(module, "VR_GetGenericInterface"));
-    api->describe = reinterpret_cast<ApiImpl::DescribeFn>(
-        ::GetProcAddress(module, "VR_GetVRInitErrorAsEnglishDescription"));
-    api->symbol = reinterpret_cast<ApiImpl::SymbolFn>(
-        ::GetProcAddress(module, "VR_GetVRInitErrorAsSymbol"));
-    if (api->init == nullptr || api->shutdown == nullptr || api->interface == nullptr) {
-        delete api;
-        ::FreeLibrary(module);
-        error = "openvr_api.dll 缺少必要导出（版本过旧？）";
-        return false;
-    }
-    module_ = module;
-    api_    = api;
-    return true;
-#else
-    (void)error;
-    return false;
-#endif
-}
+Manager::~Manager() = default;
 
 Status Manager::probe(std::string_view action) {
     Status status;
@@ -669,17 +596,9 @@ Status Manager::probe(std::string_view action) {
         return status;
     }
 
-    std::string load_error;
-    if (!load_openvr(load_error)) {
-        status.state  = status.runtime_found ? State::Error : State::NotInstalled;
-        status.reason = "openvr_dll_failed";
-        status.detail = load_error;
-        return status;
-    }
-
 #ifdef _WIN32
     Session session;
-    if (!open_session(*api_, session, status)) {
+    if (!open_session(runtime, session, status)) {
         return status;
     }
 
@@ -745,7 +664,7 @@ Status Manager::set_autolaunch(bool enabled) {
 
 #ifdef _WIN32
     Session session;
-    if (!open_session(*api_, session, status)) {
+    if (!open_session(from_utf8(status.runtime_dir), session, status)) {
         return status;
     }
 
@@ -815,7 +734,7 @@ Status Manager::remove_registration() {
 
 #ifdef _WIN32
     Session session;
-    if (!open_session(*api_, session, status)) {
+    if (!open_session(from_utf8(status.runtime_dir), session, status)) {
         return status;
     }
 

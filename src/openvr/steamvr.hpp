@@ -79,9 +79,6 @@ std::filesystem::path find_runtime_dir();
 // VR_Init 的错误码 → 状态。只做纯映射，单测不依赖 SteamVR。
 State classify_init_error(int error) noexcept;
 
-// VR_Init / IVRApplications 的函数指针表。定义在 .cpp，避免 openvr.h 污染公开头文件。
-struct ApiImpl;
-
 class Manager {
 public:
     explicit Manager(std::filesystem::path exe_dir);
@@ -97,11 +94,8 @@ public:
 
 private:
     Status probe(std::string_view action);
-    bool load_openvr(std::string& error);
 
     std::filesystem::path exe_dir_;
-    void* module_   = nullptr; // HMODULE，进程生命周期内只加载一次
-    ApiImpl* api_   = nullptr;
 };
 
 // 后台服务：OpenVR 初始化可能阻塞数百毫秒到数秒，不能放在引擎 120 Hz 循环里。

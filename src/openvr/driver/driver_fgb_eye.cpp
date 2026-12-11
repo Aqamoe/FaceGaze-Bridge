@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 
@@ -264,6 +265,102 @@ void hook_driver_input() noexcept {
     }
 }
 
+void attach_hmd_container(vr::PropertyContainerHandle_t container, const char* via) noexcept {
+    if (container == vr::k_ulInvalidPropertyContainer || g_props == nullptr) {
+        return;
+    }
+    g_hmd_container = container;
+    vr::CVRPropertyHelpers props_helper(g_props);
+    vr::ETrackedPropertyError prop_err = vr::TrackedProp_Success;
+    const bool native_prop = props_helper.GetBoolProperty(
+        g_hmd_container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, &prop_err);
+    const bool already_supported =
+        (prop_err == vr::TrackedProp_Success && native_prop) ||
+        g_native_handle != vr::k_ulInvalidInputComponentHandle;
+
+    if (g_shm != nullptr) {
+        g_shm->hmd_attached.store(1, std::memory_order_release);
+        if (already_supported) {
+            g_shm->native_declared.store(1, std::memory_order_release);
+        }
+    }
+
+    if (g_native_handle == vr::k_ulInvalidInputComponentHandle &&
+        g_fgb_handle == vr::k_ulInvalidInputComponentHandle &&
+        g_driver_input != nullptr && g_orig_create_eye_tracking != nullptr) {
+        if (!already_supported) {
+            const vr::ETrackedPropertyError set_err = props_helper.SetBoolProperty(
+                g_hmd_container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, true);
+            if (set_err != vr::TrackedProp_Success) {
+                char msg[128]{};
+                std::snprintf(msg, sizeof(msg),
+                              "[fgb_eye] SetBoolProperty(SupportsXrEyeGaze) err=%d",
+                              static_cast<int>(set_err));
+                log_line(msg);
+            }
+        }
+        g_in_fgb_call = true;
+        const vr::EVRInputError comp_err = g_orig_create_eye_tracking(
+            g_driver_input, g_hmd_container, kEyeTrackingPath, &g_fgb_handle);
+        g_in_fgb_call = false;
+        if (comp_err == vr::VRInputError_None &&
+            g_fgb_handle != vr::k_ulInvalidInputComponentHandle) {
+            if (g_shm != nullptr) {
+                g_shm->fgb_component_ready.store(1, std::memory_order_release);
+            }
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "[fgb_eye] attached /eyetracking via %s (handle=%llu)", via,
+                          static_cast<unsigned long long>(g_fgb_handle));
+            log_line(msg);
+        } else {
+            g_fgb_handle = vr::k_ulInvalidInputComponentHandle;
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "[fgb_eye] CreateEyeTrackingComponent via %s failed (err=%d)", via,
+                          static_cast<int>(comp_err));
+            log_line(msg);
+        }
+    } else if (g_native_handle != vr::k_ulInvalidInputComponentHandle) {
+        if (g_shm != nullptr) {
+            g_shm->fgb_component_ready.store(1, std::memory_order_release);
+        }
+        log_line("[fgb_eye] native HMD /eyetracking component present; passive standby");
+    }
+}
+
+// SteamVR 会优先加载并激活 LastKnown.ActualHMDDriver（如 pico/oculus/lighthouse），
+// 导致本驱动 Init() 时 HMD 已经完成了 TrackedDeviceAdded + Activate(0)。
+// 直接探测 k_unTrackedDeviceIndex_Hmd (0) 的容器并接管，不依赖加载顺序。
+void try_attach_existing_hmd(const char* via) noexcept {
+    if (g_hmd_container != vr::k_ulInvalidPropertyContainer || g_props == nullptr) {
+        return;
+    }
+    const vr::PropertyContainerHandle_t container =
+        g_props->TrackedDeviceToPropertyContainer(vr::k_unTrackedDeviceIndex_Hmd);
+    if (container == vr::k_ulInvalidPropertyContainer) {
+        return;
+    }
+    vr::CVRPropertyHelpers props_helper(g_props);
+    vr::ETrackedPropertyError cls_err = vr::TrackedProp_Success;
+    const std::int32_t dev_class =
+        props_helper.GetInt32Property(container, vr::Prop_DeviceClass_Int32, &cls_err);
+    if (cls_err == vr::TrackedProp_Success && dev_class != vr::TrackedDeviceClass_HMD) {
+        return;
+    }
+    if (cls_err != vr::TrackedProp_Success) {
+        // 某些驱动未显式写 DeviceClass 时看型号字符串确认 0 号设备已激活
+        char model[128]{};
+        vr::ETrackedPropertyError model_err = vr::TrackedProp_Success;
+        const std::uint32_t len = props_helper.GetStringProperty(
+            container, vr::Prop_ModelNumber_String, model, sizeof(model), &model_err);
+        if (model_err != vr::TrackedProp_Success || len <= 1) {
+            return;
+        }
+    }
+    attach_hmd_container(container, via);
+}
+
 vr::EVRInitError hook_hmd_activate(vr::ITrackedDeviceServerDriver* self,
                                    std::uint32_t object_id) noexcept {
     hook_driver_input();
@@ -282,49 +379,7 @@ vr::EVRInitError hook_hmd_activate(vr::ITrackedDeviceServerDriver* self,
         return result;
     }
 
-    g_hmd_container = g_props->TrackedDeviceToPropertyContainer(object_id);
-    vr::CVRPropertyHelpers props_helper(g_props);
-    vr::ETrackedPropertyError prop_err = vr::TrackedProp_Success;
-    const bool native_prop = props_helper.GetBoolProperty(
-        g_hmd_container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, &prop_err);
-    const bool already_supported =
-        (prop_err == vr::TrackedProp_Success && native_prop) ||
-        g_native_handle != vr::k_ulInvalidInputComponentHandle;
-
-    if (g_shm != nullptr) {
-        g_shm->hmd_attached.store(1, std::memory_order_release);
-        if (already_supported) {
-            g_shm->native_declared.store(1, std::memory_order_release);
-        }
-    }
-
-    if (g_native_handle == vr::k_ulInvalidInputComponentHandle &&
-        g_driver_input != nullptr && g_orig_create_eye_tracking != nullptr) {
-        if (!already_supported) {
-            props_helper.SetBoolProperty(
-                g_hmd_container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, true);
-        }
-        g_in_fgb_call = true;
-        const vr::EVRInputError comp_err = g_orig_create_eye_tracking(
-            g_driver_input, g_hmd_container, kEyeTrackingPath, &g_fgb_handle);
-        g_in_fgb_call = false;
-        if (comp_err == vr::VRInputError_None &&
-            g_fgb_handle != vr::k_ulInvalidInputComponentHandle) {
-            if (g_shm != nullptr) {
-                g_shm->fgb_component_ready.store(1, std::memory_order_release);
-            }
-            log_line("[fgb_eye] attached /eyetracking component to HMD");
-        } else {
-            g_fgb_handle = vr::k_ulInvalidInputComponentHandle;
-            log_line("[fgb_eye] CreateEyeTrackingComponent failed");
-        }
-    } else if (g_native_handle != vr::k_ulInvalidInputComponentHandle) {
-        if (g_shm != nullptr) {
-            g_shm->fgb_component_ready.store(1, std::memory_order_release);
-        }
-        log_line("[fgb_eye] native HMD /eyetracking component present; passive standby");
-    }
-
+    attach_hmd_container(g_props->TrackedDeviceToPropertyContainer(object_id), "Activate");
     return result;
 }
 
@@ -394,6 +449,7 @@ public:
         }
         g_orig_tracked_device_added = reinterpret_cast<TrackedDeviceAddedFn>(orig_tda);
         hook_driver_input();
+        try_attach_existing_hmd("Init");
         log_line("[fgb_eye] initialized");
         return vr::VRInitError_None;
     }
@@ -443,6 +499,10 @@ public:
         }
         const std::uint64_t now = qpc_now();
         g_shm->heartbeat_qpc.store(now, std::memory_order_release);
+
+        if (g_hmd_container == vr::k_ulInvalidPropertyContainer) {
+            try_attach_existing_hmd("RunFrame");
+        }
 
         if (g_shm->native_active.load(std::memory_order_acquire) != 0) {
             const std::uint64_t last_native =

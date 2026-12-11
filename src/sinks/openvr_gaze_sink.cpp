@@ -70,6 +70,7 @@ const char* openvr_no_data_code(OpenVrNoData reason) noexcept {
     case OpenVrNoData::SteamVrNotRunning: return "steamvr-not-running";
     case OpenVrNoData::DriverNotRegistered: return "driver-not-registered";
     case OpenVrNoData::DriverNotLoaded: return "driver-not-loaded";
+    case OpenVrNoData::HmdNotAttached: return "hmd-not-attached";
     case OpenVrNoData::NativeGazePresent: return "native-gaze-present";
     case OpenVrNoData::NoGaze: return "waiting-gaze";
     case OpenVrNoData::StaleGaze: return "stale-gaze";
@@ -84,6 +85,7 @@ const char* openvr_no_data_message(OpenVrNoData reason) noexcept {
     case OpenVrNoData::SteamVrNotRunning: return "等待 SteamVR 启动";
     case OpenVrNoData::DriverNotRegistered: return "SteamVR 眼追驱动未注册";
     case OpenVrNoData::DriverNotLoaded: return "驱动已注册，请重启 SteamVR 以加载";
+    case OpenVrNoData::HmdNotAttached: return "驱动已加载，等待 SteamVR 挂载头显";
     case OpenVrNoData::NativeGazePresent:
         return "检测到 SteamVR 已有原生注视点数据，已自动暂停输出以避免冲突";
     case OpenVrNoData::NoGaze: return "注视源当前没有可用注视方向";
@@ -344,6 +346,9 @@ OpenVrNoData OpenVrGazeSink::evaluate_gate(const OpenVrGateInputs& inputs) noexc
     if (!inputs.driver_loaded) {
         return inputs.driver_registered ? OpenVrNoData::DriverNotLoaded
                                         : OpenVrNoData::DriverNotRegistered;
+    }
+    if (!inputs.hmd_attached) {
+        return OpenVrNoData::HmdNotAttached;
     }
     return OpenVrNoData::None;
 }

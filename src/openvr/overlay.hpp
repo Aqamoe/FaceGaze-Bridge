@@ -52,11 +52,9 @@ public:
 private:
     struct Api;
     Api* api_       = nullptr;
-    void* module_   = nullptr;
     vr::IVROverlay* overlay_ = nullptr;
     std::vector<std::uint64_t> handles_;
     std::vector<std::vector<unsigned char>> pixels_;
-    bool initialized_ = false;
 };
 
 } // namespace fgb::overlay
