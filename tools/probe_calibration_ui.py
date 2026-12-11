@@ -431,7 +431,7 @@ def main():
         if not eye["reset"]:
             failures.append("缺少「重置这四项」按钮")
         if (eye["gainMin"], eye["gainMax"], eye["centerMin"], eye["centerMax"]) != \
-                ("0.1", "5", "-60", "60"):
+                ("0.1", "3", "-30", "30"):
             failures.append(f"角度滑杆量程与后端 clamp 不一致：{eye}")
         if not eye["staleVisible"]:
             failures.append("eye_trim=stale 时没有显示过期提示")

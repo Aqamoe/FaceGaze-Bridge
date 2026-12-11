@@ -2580,16 +2580,16 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             params::CalibrationProfile profile = ctx_.calib->profile();
             double value                       = 0.0;
             if (json::field_number(text, "gain_x", value)) {
-                profile.eye_gain_x = static_cast<float>(std::clamp(value, 0.1, 5.0));
+                profile.eye_gain_x = static_cast<float>(std::clamp(value, 0.1, 3.0));
             }
             if (json::field_number(text, "gain_y", value)) {
-                profile.eye_gain_y = static_cast<float>(std::clamp(value, 0.1, 5.0));
+                profile.eye_gain_y = static_cast<float>(std::clamp(value, 0.1, 3.0));
             }
             if (json::field_number(text, "center_x", value)) {
-                profile.eye_center_x = static_cast<float>(std::clamp(value, -60.0, 60.0));
+                profile.eye_center_x = static_cast<float>(std::clamp(value, -30.0, 30.0));
             }
             if (json::field_number(text, "center_y", value)) {
-                profile.eye_center_y = static_cast<float>(std::clamp(value, -60.0, 60.0));
+                profile.eye_center_y = static_cast<float>(std::clamp(value, -30.0, 30.0));
             }
             if (json::field_number(text, "eyelid_gain", value)) {
                 profile.eyelid_gain = static_cast<float>(std::clamp(value, 0.2, 4.0));
@@ -2626,8 +2626,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                 if (!raw.eyes_valid) {
                     error = "输入源没有眼追数据";
                 } else {
-                    profile.eye_center_x = raw.gaze_x_deg;
-                    profile.eye_center_y = raw.gaze_y_deg;
+                    profile.eye_center_x = std::clamp(raw.gaze_x_deg, -30.0f, 30.0f);
+                    profile.eye_center_y = std::clamp(raw.gaze_y_deg, -30.0f, 30.0f);
                     profile.has_eye      = true;
                     apply                = true;
                     ack_message          = "已把当前视线角度设为中心";
