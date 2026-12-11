@@ -478,6 +478,55 @@
               </div>
             </article>
 
+            <article class="card cal-linkage-card">
+              <h2 data-i18n="calibration.linkage.title">参数联动</h2>
+              <p class="hint" data-i18n="calibration.linkage.hint">按解剖约束修正追踪器串扰或补足联动动作，默认全部关闭，随校准档案保存。</p>
+              <div class="cal-linkage-grid">
+                <div class="cal-linkage-item">
+                  <label class="switch">
+                    <input type="checkbox" id="cal-link-puff-no-jaw" data-linkage="puff_no_jaw_open">
+                    <span data-i18n="calibration.linkage.puff_no_jaw_open">鼓腮时抑制张嘴</span>
+                  </label>
+                  <p class="cal-param-note" data-i18n="calibration.linkage.puff_no_jaw_open_hint">鼓起脸颊时压低张嘴与露齿幅度，防止憋气鼓腮时嘴巴张开。</p>
+                </div>
+                <div class="cal-linkage-item">
+                  <label class="switch">
+                    <input type="checkbox" id="cal-link-press-no-jaw" data-linkage="press_no_jaw_open">
+                    <span data-i18n="calibration.linkage.press_no_jaw_open">闭嘴 / 抿嘴时抑制张嘴</span>
+                  </label>
+                  <p class="cal-param-note" data-i18n="calibration.linkage.press_no_jaw_open_hint">双唇闭合、抿紧或内吸时压低张嘴，防止闭唇时下颌被误判拉开。</p>
+                </div>
+                <div class="cal-linkage-item">
+                  <label class="switch">
+                    <input type="checkbox" id="cal-link-jaw-no-closed" data-linkage="jaw_open_no_closed">
+                    <span data-i18n="calibration.linkage.jaw_open_no_closed">张嘴时抑制闭嘴 / 抿嘴</span>
+                  </label>
+                  <p class="cal-param-note" data-i18n="calibration.linkage.jaw_open_no_closed_hint">张嘴说话时压低残留的闭嘴与抿嘴，避免嘴唇粘住张不开。</p>
+                </div>
+                <div class="cal-linkage-item">
+                  <label class="switch">
+                    <input type="checkbox" id="cal-link-pucker-no-smile" data-linkage="pucker_no_smile">
+                    <span data-i18n="calibration.linkage.pucker_no_smile">嘟嘴时抑制微笑拉伸</span>
+                  </label>
+                  <p class="cal-param-note" data-i18n="calibration.linkage.pucker_no_smile_hint">收拢嘟嘴时压低嘴角上提与横向拉伸，减少嘴型打架。</p>
+                </div>
+                <div class="cal-linkage-item">
+                  <label class="switch">
+                    <input type="checkbox" id="cal-link-tongue-open-jaw" data-linkage="tongue_open_jaw">
+                    <span data-i18n="calibration.linkage.tongue_open_jaw">伸舌时联动微张嘴</span>
+                  </label>
+                  <p class="cal-param-note" data-i18n="calibration.linkage.tongue_open_jaw_hint">吐舌但下颌开度不足时自动补足张嘴幅度，避免舌头穿模。</p>
+                </div>
+                <div class="cal-linkage-item">
+                  <label class="switch">
+                    <input type="checkbox" id="cal-link-blink-no-wide" data-linkage="blink_no_wide">
+                    <span data-i18n="calibration.linkage.blink_no_wide">闭眼时抑制睁大眼</span>
+                  </label>
+                  <p class="cal-param-note" data-i18n="calibration.linkage.blink_no_wide_hint">眼睑闭合时按睁眼度压低同侧 EyeWide，防止眼睛合不严。</p>
+                </div>
+              </div>
+            </article>
+
             <div class="cal-list" id="cal-list"></div>
             <div class="empty" id="cal-empty" hidden data-i18n="calibration.empty">没有匹配的形状</div>
             <p class="hint" data-i18n="calibration.hint">

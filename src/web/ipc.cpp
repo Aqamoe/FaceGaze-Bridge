@@ -1386,6 +1386,12 @@ void IpcServer::build_calibration(std::string& out) {
     writer.key("eyelid_sep").num(static_cast<double>(profile.eyelid_sep), 2);
     writer.obj_end();
 
+    writer.key("linkages").obj_begin();
+    for (const params::LinkageSpec& spec : params::linkage_specs()) {
+        writer.key(spec.key).boolean(profile.*(spec.member));
+    }
+    writer.obj_end();
+
     writer.obj_end();
 }
 
@@ -2603,6 +2609,21 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             bool active = profile.has_eye;
             if (json::field_bool(text, "active", active)) {
                 profile.has_eye = active;
+            }
+            ctx_.calib->set_profile(profile);
+            calibration_changed = true;
+            ok                  = true;
+        }
+    } else if (has_type && type == "set_calibration_linkages") {
+        if (ctx_.calib == nullptr) {
+            error = "calibration not available";
+        } else {
+            params::CalibrationProfile profile = ctx_.calib->profile();
+            for (const params::LinkageSpec& spec : params::linkage_specs()) {
+                bool enabled = profile.*(spec.member);
+                if (json::field_bool(text, spec.key, enabled)) {
+                    profile.*(spec.member) = enabled;
+                }
             }
             ctx_.calib->set_profile(profile);
             calibration_changed = true;

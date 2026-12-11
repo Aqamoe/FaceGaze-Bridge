@@ -4775,6 +4775,14 @@ function render_calibration() {
   sync_slider("cal-eyelid-gain", eye.eyelid_gain, 2);
   sync_slider("cal-eyelid-lo", eye.eyelid_lo, 3);
   sync_slider("cal-eyelid-sep", eye.eyelid_sep, 1);
+
+  const linkages = data.linkages || {};
+  for (const box of document.querySelectorAll("[data-linkage]")) {
+    box.disabled = !available;
+    if (document.activeElement !== box) {
+      box.checked = !!linkages[box.dataset.linkage];
+    }
+  }
   if (state.preview) {
     render_preview(state.preview);
   }
@@ -5358,6 +5366,14 @@ function push_cal_eye() {
   });
 }
 
+function push_cal_linkages() {
+  const payload = { type: "set_calibration_linkages" };
+  for (const box of document.querySelectorAll("[data-linkage]")) {
+    payload[box.dataset.linkage] = box.checked;
+  }
+  send(payload);
+}
+
 let cal_eye_timer = null;
 function queue_cal_eye() {
   if (cal_eye_timer) {
@@ -5760,6 +5776,9 @@ function wire() {
     $(id).addEventListener("change", push_cal_eye);
   }
   $("cal-eye-active").addEventListener("change", push_cal_eye);
+  for (const box of document.querySelectorAll("[data-linkage]")) {
+    box.addEventListener("change", push_cal_linkages);
+  }
   $("cal-eyelid-capture").addEventListener("click", () => {
     // 取实时预览里的原始 openness：它正是模块"此刻"报的值。
     // 闭眼时点一下就是底噪，比让用户猜一个数字靠谱。

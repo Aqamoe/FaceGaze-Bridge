@@ -1551,6 +1551,22 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 .cal-eyelid-math #cal-eyelid-step2 { color: var(--fg); }
 
+.cal-linkage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.cal-linkage-item {
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: rgb(255 255 255 / .015);
+}
+.cal-linkage-item .switch { color: var(--fg); font-weight: 500; }
+.cal-linkage-item .cal-param-note { margin-top: 5px; }
+
 .cal-range { grid-template-columns: 30px 1fr 64px auto; margin: 6px 0; }
 
 /* ---------- 校准：分组 ---------- */

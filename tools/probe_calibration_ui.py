@@ -64,6 +64,14 @@ def build_calibration():
         "curves": ["0.000,0.000 0.280,0.120 0.700,0.880 1.000,1.000"] + [""] * 7,
         "eye": {"active": True, "gain_x": 1.2, "gain_y": 1.0, "center_x": 0.4, "center_y": -1.2,
                 "eyelid_gain": 1.37, "eyelid_lo": 0.10, "eyelid_sep": 3.7},
+        "linkages": {
+            "puff_no_jaw_open": False,
+            "press_no_jaw_open": False,
+            "jaw_open_no_closed": False,
+            "pucker_no_smile": False,
+            "tongue_open_jaw": False,
+            "blink_no_wide": False,
+        },
     }
 
 
@@ -405,6 +413,11 @@ def main():
                 step2: (document.querySelector('#cal-eyelid-step2') || {}).textContent,
                 step3: (document.querySelector('#cal-eyelid-step3') || {}).textContent
             },
+            linkages: [...document.querySelectorAll('[data-linkage]')].map(b => ({
+                key: b.dataset.linkage,
+                checked: !!b.checked,
+                disabled: !!b.disabled
+            })),
             overflow: [...document.querySelectorAll('.cal-row')].slice(0, 6).map(r => {
                 const s = r.querySelector('.cal-slider');
                 return Math.round(s.getBoundingClientRect().bottom - r.getBoundingClientRect().bottom);
@@ -441,6 +454,16 @@ def main():
             failures.append(f"卡片顺序 {stats['cardOrder']}，应为 eye → dot → eyelid")
         if stats["stepBadges"] != 2:
             failures.append(f"步骤序号 {stats['stepBadges']} != 2")
+        linkages = stats.get("linkages") or []
+        if len(linkages) != 6 or any(item["checked"] or item["disabled"] for item in linkages):
+            failures.append(f"参数联动开关数量或默认状态不对：{linkages}")
+        RECEIVED.clear()
+        client.evaluate("document.querySelector('#cal-link-puff-no-jaw').click()")
+        time.sleep(0.3)
+        if not any(m.get("type") == "set_calibration_linkages" and m.get("puff_no_jaw_open") is True for m in RECEIVED):
+            failures.append(f"勾选参数联动开关未发出 set_calibration_linkages：{RECEIVED}")
+        client.evaluate("document.querySelector('#cal-link-puff-no-jaw').click()")
+        time.sleep(0.2)
 
         # 存档：入口在顶部工具条，一个下拉包含「当前档案 + 各存档 + 新建/删除」动作
         archive = stats["archive"]

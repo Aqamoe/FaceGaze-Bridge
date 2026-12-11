@@ -40,6 +40,111 @@ static_assert(sizeof(kCurveNames) / sizeof(kCurveNames[0]) ==
                   static_cast<std::size_t>(CurveKind::count),
               "曲线名字表与 CurveKind 必须一一对应");
 
+constexpr LinkageSpec kLinkageSpecs[] = {
+    {"puff_no_jaw_open", &CalibrationProfile::link_puff_no_jaw_open},
+    {"press_no_jaw_open", &CalibrationProfile::link_press_no_jaw_open},
+    {"jaw_open_no_closed", &CalibrationProfile::link_jaw_open_no_closed},
+    {"pucker_no_smile", &CalibrationProfile::link_pucker_no_smile},
+    {"tongue_open_jaw", &CalibrationProfile::link_tongue_open_jaw},
+    {"blink_no_wide", &CalibrationProfile::link_blink_no_wide},
+};
+
+void apply_linkages(const CalibrationProfile& profile, FaceFrame& frame) noexcept {
+    bool any_enabled = false;
+    for (const LinkageSpec& spec : kLinkageSpecs) {
+        if (profile.*(spec.member)) {
+            any_enabled = true;
+            break;
+        }
+    }
+    if (!any_enabled) {
+        return;
+    }
+
+    // 用校准后但尚未互相压制的快照做判定，避免多条互斥同时开启时受执行顺序偏置。
+    const std::array<float, kShapeCount> orig = frame.shapes;
+    const auto orig_of = [&](Shape shape) noexcept -> float {
+        return clamp01(orig[index_of(shape)]);
+    };
+    const auto scale_shape = [&](Shape shape, float keep) noexcept {
+        float& dst = frame.shapes[index_of(shape)];
+        dst        = clamp01(dst * keep);
+    };
+
+    if (profile.link_tongue_open_jaw) {
+        const float tongue = orig_of(Shape::TongueOut);
+        if (tongue > 0.05f) {
+            float& jaw = frame.shapes[index_of(Shape::JawOpen)];
+            jaw        = std::max(jaw, clamp01(tongue * 0.45f));
+        }
+    }
+
+    if (profile.link_puff_no_jaw_open) {
+        const float puff     = std::max(orig_of(Shape::CheekPuffLeft), orig_of(Shape::CheekPuffRight));
+        const float suppress = clamp01((puff - 0.08f) / 0.35f);
+        if (suppress > 0.0f) {
+            const float keep = 1.0f - suppress;
+            for (const Shape target : {Shape::JawOpen, Shape::MouthUpperUpLeft,
+                                       Shape::MouthUpperUpRight, Shape::MouthLowerDownLeft,
+                                       Shape::MouthLowerDownRight}) {
+                scale_shape(target, keep);
+            }
+        }
+    }
+
+    const float jaw_orig  = orig_of(Shape::JawOpen);
+    const float press_avg = (orig_of(Shape::MouthPressLeft) + orig_of(Shape::MouthPressRight)) * 0.5f;
+    const float suck_avg  = (orig_of(Shape::LipSuckUpperLeft) + orig_of(Shape::LipSuckUpperRight) +
+                            orig_of(Shape::LipSuckLowerLeft) + orig_of(Shape::LipSuckLowerRight)) *
+                           0.25f;
+    const float seal_orig = std::max({orig_of(Shape::MouthClosed), press_avg, suck_avg});
+    // 同时开启两条相反互斥时由幅值占优的一侧主导，防止两边互相抵消成双零。
+    const bool allow_press_suppress =
+        profile.link_press_no_jaw_open && (!profile.link_jaw_open_no_closed || seal_orig >= jaw_orig);
+    const bool allow_jaw_suppress =
+        profile.link_jaw_open_no_closed && (!profile.link_press_no_jaw_open || jaw_orig > seal_orig);
+
+    if (allow_press_suppress) {
+        const float suppress = clamp01((seal_orig - 0.12f) / 0.35f);
+        if (suppress > 0.0f) {
+            scale_shape(Shape::JawOpen, 1.0f - suppress);
+        }
+    }
+
+    if (allow_jaw_suppress) {
+        const float suppress = clamp01((jaw_orig - 0.15f) / 0.35f);
+        if (suppress > 0.0f) {
+            const float keep = 1.0f - suppress;
+            for (const Shape target : {Shape::MouthClosed, Shape::MouthPressLeft, Shape::MouthPressRight}) {
+                scale_shape(target, keep);
+            }
+        }
+    }
+
+    if (profile.link_pucker_no_smile) {
+        const float pucker = std::max({orig_of(Shape::LipPuckerUpperLeft), orig_of(Shape::LipPuckerUpperRight),
+                                       orig_of(Shape::LipPuckerLowerLeft), orig_of(Shape::LipPuckerLowerRight)});
+        const float suppress = clamp01((pucker - 0.10f) / 0.40f);
+        if (suppress > 0.0f) {
+            const float keep = 1.0f - suppress;
+            for (const Shape target : {Shape::MouthCornerPullLeft, Shape::MouthCornerPullRight,
+                                       Shape::MouthCornerSlantLeft, Shape::MouthCornerSlantRight,
+                                       Shape::MouthStretchLeft, Shape::MouthStretchRight}) {
+                scale_shape(target, keep);
+            }
+        }
+    }
+
+    if (profile.link_blink_no_wide) {
+        if (frame.eyes.left.valid) {
+            scale_shape(Shape::EyeWideLeft, clamp01(frame.eyes.left.openness / 0.5f));
+        }
+        if (frame.eyes.right.valid) {
+            scale_shape(Shape::EyeWideRight, clamp01(frame.eyes.right.openness / 0.5f));
+        }
+    }
+}
+
 // 按空白切 token：形状行现在是 `lo hi curve [param]`，旧档案只有前两段
 std::vector<std::string_view> split_tokens(std::string_view text) {
     std::vector<std::string_view> out;
@@ -288,6 +393,10 @@ void sanitize_curve(CurveShape& curve) noexcept {
     curve.count           = static_cast<std::uint8_t>(n);
 }
 
+std::span<const LinkageSpec> linkage_specs() noexcept {
+    return kLinkageSpecs;
+}
+
 std::size_t CalibrationProfile::active_shape_count() const noexcept {
     std::size_t n = 0;
     for (const ShapeRange& r : shapes) {
@@ -306,6 +415,11 @@ bool operator==(const CalibrationProfile& a, const CalibrationProfile& b) noexce
     if (a.eyelid_gain != b.eyelid_gain || a.eyelid_lo != b.eyelid_lo ||
         a.eyelid_sep != b.eyelid_sep) {
         return false;
+    }
+    for (const LinkageSpec& spec : kLinkageSpecs) {
+        if (a.*(spec.member) != b.*(spec.member)) {
+            return false;
+        }
     }
     if (a.has_eye && (a.eye_gain_x != b.eye_gain_x || a.eye_gain_y != b.eye_gain_y ||
                       a.eye_center_x != b.eye_center_x || a.eye_center_y != b.eye_center_y)) {
@@ -427,6 +541,11 @@ bool save_profile(const std::filesystem::path& path, const CalibrationProfile& p
     writer.kv("eyelid_lo", static_cast<double>(profile.eyelid_lo), 4);
     writer.kv("eyelid_sep", static_cast<double>(profile.eyelid_sep), 3);
 
+    writer.section("linkages");
+    for (const LinkageSpec& spec : kLinkageSpecs) {
+        writer.kv_bool(spec.key, profile.*(spec.member));
+    }
+
     writer.section("shapes");
     for (std::size_t i = 0; i < kShapeCount; ++i) {
         const ShapeRange& range = profile.shapes[i];
@@ -505,6 +624,16 @@ bool load_profile(const std::filesystem::path& path, CalibrationProfile& profile
                 profile.eyelid_sep = std::clamp(config::parse_float(entry.value, 1.0f), 1.0f, 8.0f);
             }
             saw_any = true;
+            return;
+        }
+        if (entry.section == "linkages") {
+            for (const LinkageSpec& spec : kLinkageSpecs) {
+                if (entry.key == spec.key) {
+                    profile.*(spec.member) = config::parse_bool(entry.value, false);
+                    saw_any                = true;
+                    break;
+                }
+            }
             return;
         }
         if (entry.section != "shapes") {
@@ -935,6 +1064,8 @@ void CalibrationApplier::process(FaceFrame& frame) noexcept {
             eye->gazeDirLocal = pitch_yaw_deg_to_dir(eye->gazePitchYawDeg.x, eye->gazePitchYawDeg.y);
         }
     }
+
+    apply_linkages(profile, frame);
 }
 
 } // namespace fgb::params

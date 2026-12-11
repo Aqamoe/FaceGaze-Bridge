@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -115,8 +116,24 @@ struct CalibrationProfile {
     // 1.0 = 不处理；差异小的场合（正常睁眼、眯眼）几乎不受影响，只有 wink 才明显。
     float eyelid_sep    = 1.0f;
 
+    // 动作参数联动开关：默认全部关闭，按解剖约束压低追踪器串扰或补足联动动作。
+    bool link_puff_no_jaw_open   = false;
+    bool link_press_no_jaw_open  = false;
+    bool link_jaw_open_no_closed = false;
+    bool link_pucker_no_smile    = false;
+    bool link_tongue_open_jaw    = false;
+    bool link_blink_no_wide      = false;
+
     std::size_t active_shape_count() const noexcept;
 };
+
+struct LinkageSpec {
+    std::string_view key;
+    bool CalibrationProfile::* member;
+};
+
+// 联动开关描述表：序列化、比对与 IPC 共享同一份定义，避免键名漂移。
+std::span<const LinkageSpec> linkage_specs() noexcept;
 
 // 把归一化值过一遍曲线。t 会被夹到 0…1；未知 id 一律按线性处理（旧档案/手改档案不该炸）。
 float apply_curve(const CurveShape* custom, std::size_t custom_count, std::uint8_t curve,

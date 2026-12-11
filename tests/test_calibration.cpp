@@ -897,3 +897,106 @@ FGB_TEST(face_filter_live_params_apply) {
     filter.process(frame);
     FGB_CHECK(std::fabs(filter.min_cutoff() - 2.5f) < 1e-6f);
 }
+
+FGB_TEST(calibration_linkages_default_off_and_roundtrip) {
+    CalibrationProfile profile;
+    for (const LinkageSpec& spec : linkage_specs()) {
+        FGB_CHECK(!(profile.*(spec.member)));
+    }
+
+    FaceFrame frame = FaceFrame::neutral();
+    frame.shapes[index_of(Shape::CheekPuffLeft)] = 0.9f;
+    frame.shapes[index_of(Shape::JawOpen)]        = 0.7f;
+    CalibrationApplier off_applier(profile);
+    off_applier.process(frame);
+    FGB_CHECK_NEAR(frame.shapes[index_of(Shape::JawOpen)], 0.7f, 1e-6f);
+
+    CalibrationProfile modified = profile;
+    modified.link_puff_no_jaw_open = true;
+    modified.link_blink_no_wide    = true;
+    FGB_CHECK(modified != profile);
+
+    const std::string path = temp_path("unit_calib_linkages.ini");
+    FGB_CHECK(save_profile(path, modified));
+    CalibrationProfile loaded;
+    FGB_CHECK(load_profile(path, loaded));
+    FGB_CHECK(loaded == modified);
+    FGB_CHECK(loaded.link_puff_no_jaw_open);
+    FGB_CHECK(loaded.link_blink_no_wide);
+    FGB_CHECK(!loaded.link_press_no_jaw_open);
+    FGB_CHECK(!loaded.link_jaw_open_no_closed);
+    FGB_CHECK(!loaded.link_pucker_no_smile);
+    FGB_CHECK(!loaded.link_tongue_open_jaw);
+}
+
+FGB_TEST(calibration_linkages_suppress_and_couple_as_expected) {
+    // 1. 鼓腮抑制张嘴与露齿
+    {
+        CalibrationProfile profile;
+        profile.link_puff_no_jaw_open = true;
+        CalibrationApplier applier(profile);
+
+        FaceFrame frame = FaceFrame::neutral();
+        frame.shapes[index_of(Shape::CheekPuffLeft)]     = 0.8f;
+        frame.shapes[index_of(Shape::JawOpen)]           = 0.6f;
+        frame.shapes[index_of(Shape::MouthUpperUpLeft)]  = 0.5f;
+        frame.shapes[index_of(Shape::MouthLowerDownLeft)] = 0.4f;
+        applier.process(frame);
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::JawOpen)], 0.0f, 1e-5f);
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::MouthUpperUpLeft)], 0.0f, 1e-5f);
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::MouthLowerDownLeft)], 0.0f, 1e-5f);
+    }
+
+    // 2. 闭嘴/抿嘴抑制张嘴 与 张嘴抑制闭嘴 双向占优不互杀
+    {
+        CalibrationProfile profile;
+        profile.link_press_no_jaw_open  = true;
+        profile.link_jaw_open_no_closed = true;
+        CalibrationApplier applier(profile);
+
+        FaceFrame pressing = FaceFrame::neutral();
+        pressing.shapes[index_of(Shape::MouthClosed)] = 0.8f;
+        pressing.shapes[index_of(Shape::JawOpen)]     = 0.3f;
+        applier.process(pressing);
+        FGB_CHECK_NEAR(pressing.shapes[index_of(Shape::MouthClosed)], 0.8f, 1e-5f);
+        FGB_CHECK_NEAR(pressing.shapes[index_of(Shape::JawOpen)], 0.0f, 1e-5f);
+
+        FaceFrame talking = FaceFrame::neutral();
+        talking.shapes[index_of(Shape::JawOpen)]        = 0.8f;
+        talking.shapes[index_of(Shape::MouthClosed)]    = 0.3f;
+        talking.shapes[index_of(Shape::MouthPressLeft)] = 0.25f;
+        applier.process(talking);
+        FGB_CHECK_NEAR(talking.shapes[index_of(Shape::JawOpen)], 0.8f, 1e-5f);
+        FGB_CHECK_NEAR(talking.shapes[index_of(Shape::MouthClosed)], 0.0f, 1e-5f);
+        FGB_CHECK_NEAR(talking.shapes[index_of(Shape::MouthPressLeft)], 0.0f, 1e-5f);
+    }
+
+    // 3. 嘟嘴抑制微笑拉伸 + 伸舌联动张嘴 + 闭眼抑制睁大眼
+    {
+        CalibrationProfile profile;
+        profile.link_pucker_no_smile = true;
+        profile.link_tongue_open_jaw = true;
+        profile.link_blink_no_wide   = true;
+        CalibrationApplier applier(profile);
+
+        FaceFrame frame = FaceFrame::neutral();
+        frame.shapes[index_of(Shape::LipPuckerUpperLeft)] = 0.7f;
+        frame.shapes[index_of(Shape::MouthCornerPullLeft)] = 0.6f;
+        frame.shapes[index_of(Shape::MouthStretchRight)]   = 0.5f;
+        frame.shapes[index_of(Shape::TongueOut)]           = 0.8f;
+        frame.shapes[index_of(Shape::JawOpen)]             = 0.1f;
+        frame.eyes.left.valid                              = true;
+        frame.eyes.left.openness                           = 0.0f;
+        frame.eyes.right.valid                             = true;
+        frame.eyes.right.openness                          = 0.9f;
+        frame.shapes[index_of(Shape::EyeWideLeft)]         = 0.6f;
+        frame.shapes[index_of(Shape::EyeWideRight)]        = 0.6f;
+        applier.process(frame);
+
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::MouthCornerPullLeft)], 0.0f, 1e-5f);
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::MouthStretchRight)], 0.0f, 1e-5f);
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::JawOpen)], 0.36f, 1e-5f);
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::EyeWideLeft)], 0.0f, 1e-5f);
+        FGB_CHECK_NEAR(frame.shapes[index_of(Shape::EyeWideRight)], 0.6f, 1e-5f);
+    }
+}

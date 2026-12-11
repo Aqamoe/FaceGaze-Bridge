@@ -480,16 +480,25 @@ def build_morphs(g, a, f):
         fitted[f.ut | f.lt | f.tng] = 0.0
         deltas[name] = fitted
 
+    # 抿嘴（MouthPress / MouthClosed）：双唇向内后压紧变薄，颏肌微顶下唇
+    press_x = gauss(x, 0.028)
+    press_band = smoothstep(7.5, 1.5, ring_f) * f.skin_ext * press_x
+    chin_lift = g.smooth(gauss(x, 0.020) * (f.lip_lo + 0.45 * (g.G["chin_region"] > 0.5).astype(np.float64)), 2)
+    corner_tight = smoothstep(0.010, a.corner_x, np.abs(x)) * smoothstep(6.5, 1.5, ring_f) * f.skin_ext
     d = np.stack([
-        np.zeros_like(x),
-        (-0.0020 * f.lip_up + 0.0022 * f.lip_lo) * smoothstep(6.0, 2.0, ring_f),
-        -0.0016 * f.lip_all,
+        -x * 0.08 * corner_tight,
+        (-0.0040 * f.lip_up + 0.0044 * f.lip_lo) * press_band
+        + (-0.0018 * is_up + 0.0022 * is_lo) * press_band * (1.0 - f.lip_all)
+        + 0.0022 * chin_lift * (1.0 - f.lip_all),
+        -0.0054 * f.lip_all * press_x - 0.0022 * press_band * (1.0 - f.lip_all) + 0.0010 * chin_lift * (1.0 - f.lip_all),
     ], axis=1)
     w = base_w.copy()
-    w[a.lip_mask] = 3.0
-    w[g.G["nose_region"] > 0.5] = 1.5
+    w[a.lip_mask] = 4.0
+    w[(ring_f <= 7) & a.skin_ext_mask] = 1.2
+    w[a.chin_mask] = 1.5
+    w[g.G["nose_region"] > 0.5] = 2.0
     w[~a.skin_ext_mask] = 0.0
-    fitted = fit(g, d, w, "lower", lam=3e-4, max_scale=1.3)
+    fitted = fit(g, d, w, "lower", lam=5.0e-5, lam_diag=2e-3, max_scale=1.45)
     fitted[f.ut | f.lt | f.tng] = 0.0
     deltas["lipPress"] = fitted
 
@@ -517,33 +526,39 @@ def build_morphs(g, a, f):
         fitted[f.ut | f.lt | f.tng] = 0.0
         deltas[name] = fitted
 
-    # 内吸卷唇：红唇外缘向口缝合拢，内缘向口腔内后卷并包向牙齿
-    suck_band = smoothstep(5.5, 1.0, a.lip_ring.astype(np.float64)) * gauss(x, 0.026)
-    roll_up = np.where(a.lip_ring <= 2, 0.0018, -0.0028) * f.lip_up * suck_band
+    # 内吸卷唇：红唇整体向口缝收拢并向口腔内卷入，让嘴唇明显变薄内收且不穿出牙齿
+    suck_x = gauss(x, 0.030)
+    suck_lip_up = f.lip_up * suck_x
+    suck_skin_up = is_up * smoothstep(7.5, 1.5, ring_f) * f.skin_ext * suck_x
     d_su = np.stack([
         np.zeros_like(x),
-        roll_up,
-        -0.0082 * f.lip_up * suck_band,
+        -0.0055 * suck_lip_up - 0.0022 * suck_skin_up * (1.0 - f.lip_up),
+        -0.0085 * suck_lip_up - 0.0038 * suck_skin_up * (1.0 - f.lip_up),
     ], axis=1)
     w = base_w.copy()
-    w[a.lip_up_mask] = 3.8
-    w[a.lip_lo_mask] = 2.4
+    w[a.lip_up_mask] = 4.2
+    w[a.lip_lo_mask] = 2.0
+    w[(ring_f <= 8) & (is_up > 0.5) & a.skin_ext_mask] = 0.9
+    w[g.G["nose_region"] > 0.5] = 2.2
     w[~a.skin_ext_mask] = 0.0
-    fitted = fit(g, d_su, w, "lower", lam=4.5e-5, lam_diag=2e-3, max_scale=1.4)
+    fitted = fit(g, d_su, w, "lower", lam=5.0e-5, lam_diag=2e-3, max_scale=1.4)
     fitted[f.ut | f.lt | f.tng] = 0.0
     deltas["lipSuckUpper"] = fitted
 
-    roll_lo = np.where(a.lip_ring <= 2, -0.0018, 0.0030) * f.lip_lo * suck_band
+    suck_lip_lo = f.lip_lo * suck_x
+    suck_skin_lo = is_lo * smoothstep(7.5, 1.5, ring_f) * f.skin_ext * suck_x
     d_sl = np.stack([
         np.zeros_like(x),
-        roll_lo,
-        -0.0085 * f.lip_lo * suck_band,
+        0.0060 * suck_lip_lo + 0.0025 * suck_skin_lo * (1.0 - f.lip_lo),
+        -0.0088 * suck_lip_lo - 0.0040 * suck_skin_lo * (1.0 - f.lip_lo),
     ], axis=1)
     w = base_w.copy()
-    w[a.lip_lo_mask] = 3.8
-    w[a.lip_up_mask] = 2.4
+    w[a.lip_lo_mask] = 4.2
+    w[a.lip_up_mask] = 2.0
+    w[(ring_f <= 8) & (is_lo > 0.5) & a.skin_ext_mask] = 0.9
+    w[g.G["nose_region"] > 0.5] = 2.2
     w[~a.skin_ext_mask] = 0.0
-    fitted = fit(g, d_sl, w, "lower", lam=4.5e-5, lam_diag=2e-3, max_scale=1.4)
+    fitted = fit(g, d_sl, w, "lower", lam=5.0e-5, lam_diag=2e-3, max_scale=1.4)
     fitted[f.ut | f.lt | f.tng] = 0.0
     deltas["lipSuckLower"] = fitted
 
@@ -668,18 +683,41 @@ def build_morphs(g, a, f):
             g, np.stack([np.zeros_like(x), 0.0028 * lower_lid + 0.0042 * squint, 0.0018 * squint], axis=1),
             sq_w, ("lower", block), lam=2e-4, max_scale=1.45)
 
-        cheek = g.smooth(f.cheek[side] * smoothstep(0.018, 0.038, np.abs(x)), 2)
+        cheek = g.smooth(f.cheek[side] * smoothstep(0.016, 0.036, np.abs(x)), 2)
+        mouth_puff = (
+            g.smooth(
+                smoothstep(10.0, 1.0, ring_f)
+                * f.skin_ext
+                * smoothstep(a.nose_y + 0.002, a.mouth_y + 0.006, y)
+                * smoothstep(a.chin_y + 0.005, a.mouth_y - 0.008, y),
+                2,
+            )
+            * f.side(s, 0.016)
+        )
         cw = base_w.copy()
-        cw[(f.cheek[side] > 0.2) & a.skin_ext_mask] = 2.5
-        cw[a.lip_mask] = 2.0
-        cw[(x * s < -0.005) & a.skin_ext_mask] = 1.5
+        cw[(f.cheek[side] > 0.2) & a.skin_ext_mask] = 2.6
+        cw[a.lip_mask & (x * s >= -0.008)] = 2.4
+        cw[(ring_f <= 8) & (x * s >= -0.008) & a.skin_ext_mask] = 1.6
+        cw[(x * s < -0.012) & a.skin_ext_mask] = 1.5
+        cw[g.G["nose_region"] > 0.5] = 2.2
         cw[~a.skin_ext_mask] = 0.0
         deltas["cheekPuff" + side] = fit(
-            g, np.stack([s * 0.0055 * cheek, 0.0005 * cheek, 0.0028 * cheek], axis=1),
-            cw, "lower", lam=2e-4, max_scale=1.4)
+            g,
+            np.stack([
+                s * (0.0065 * cheek + 0.0014 * mouth_puff * smoothstep(0.006, a.corner_x + 0.010, np.abs(x))),
+                0.0006 * cheek + (-0.0008 * f.lip_up + 0.0008 * f.lip_lo) * mouth_puff,
+                0.0042 * cheek + 0.0065 * mouth_puff,
+            ], axis=1),
+            cw, "lower", lam=8.0e-5, lam_diag=2e-3, max_scale=1.4)
+        cheek_suck = g.smooth(f.cheek[side] * smoothstep(0.018, 0.038, np.abs(x)), 2)
+        cw_suck = base_w.copy()
+        cw_suck[(f.cheek[side] > 0.2) & a.skin_ext_mask] = 2.5
+        cw_suck[a.lip_mask] = 2.0
+        cw_suck[(x * s < -0.005) & a.skin_ext_mask] = 1.5
+        cw_suck[~a.skin_ext_mask] = 0.0
         deltas["cheekSuck" + side] = fit(
-            g, np.stack([-s * 0.0042 * cheek, -0.0005 * cheek, -0.0016 * cheek], axis=1),
-            cw, "lower", lam=2e-4, max_scale=1.4)
+            g, np.stack([-s * 0.0042 * cheek_suck, -0.0005 * cheek_suck, -0.0016 * cheek_suck], axis=1),
+            cw_suck, "lower", lam=2e-4, max_scale=1.4)
 
         nostril = g.smooth(gauss(np.abs(x) - 0.012, 0.008) * gauss(y - (a.nose_y + 0.008), 0.008)
                            * (f.nose > 0.15) * f.side(s, 0.006), 2)
