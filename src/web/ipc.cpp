@@ -4845,15 +4845,17 @@ void IpcServer::pump(int timeout_ms) {
         }
     }
 
-    // 「SteamVR 退出后自动退出」：每秒看一次 vrserver.exe，去抖由 ExitWatch 负责。
+    // 「SteamVR 退出后自动退出」：每 200 ms 看一次 vrserver.exe 与 OpenVR 退出事件。
     // 必须在下面 ready_count() 那次提前返回之前：窗口收进托盘时页面没连着，
     // 但用户照样会关 SteamVR，这条判断不能跟着界面一起停。
     {
         const auto watch_now = std::chrono::steady_clock::now();
-        if (watch_now - last_steamvr_watch_ >= std::chrono::seconds(1)) {
-            last_steamvr_watch_ = watch_now;
-            const bool wanted  = ctx_.outputs.steamvr_exit_with_steamvr;
-            const bool present = wanted && process_running(L"vrserver.exe");
+        if (watch_now - last_steamvr_watch_ >= std::chrono::milliseconds(200)) {
+            last_steamvr_watch_   = watch_now;
+            const bool wanted     = ctx_.outputs.steamvr_exit_with_steamvr;
+            const bool quit_event = wanted && ctx_.openvr_out != nullptr &&
+                                    ctx_.openvr_out->steamvr_quit_seen();
+            const bool present = wanted && !quit_event && process_running(L"vrserver.exe");
             if (steamvr_exit_watch_.observe(wanted, present, clock::now_ns() / 1'000'000ULL)) {
                 FGB_INFO(kTag, "SteamVR 已退出：按设置自动结束 FGB");
                 if (ctx_.steamvr_exit != nullptr) {

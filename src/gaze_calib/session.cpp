@@ -127,7 +127,7 @@ void Session::cancel() noexcept {
     status_.state   = State::idle;
     status_.message = "已取消";
     if (dots_ != nullptr) {
-        dots_->hide_all();
+        dots_->close();
     }
     target_started_ns_ = 0;
 }
@@ -259,7 +259,7 @@ void Session::finish(std::uint64_t /*now_ns*/) noexcept {
     status_.progress        = 1.0f;
     status_.message         = "标定完成";
     if (dots_ != nullptr) {
-        dots_->hide_all();
+        dots_->close();
     }
     FGB_INFO(kTag, "标定完成：v%u，残差 P95 %.4f", result_.version,
              static_cast<double>(result_.residual_p95));
@@ -269,7 +269,7 @@ void Session::fail(std::string message) noexcept {
     status_.state   = State::failed;
     status_.message = std::move(message);
     if (dots_ != nullptr) {
-        dots_->hide_all();
+        dots_->close();
     }
     // 失败不留半套档案：回到开始前（可能是空）
     if (apply_) {

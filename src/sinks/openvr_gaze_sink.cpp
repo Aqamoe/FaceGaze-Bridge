@@ -190,6 +190,7 @@ void OpenVrGazeSink::stop() noexcept {
     }
     started_ = false;
     submitting_flag_.store(false, std::memory_order_release);
+    steamvr_quit_seen_.store(false, std::memory_order_release);
     write_disabled_shm();
     close_shm();
 }
@@ -251,6 +252,7 @@ void OpenVrGazeSink::monitor_loop() {
     steamvr::ClientGazeSession client_session;
     bool was_native_gaze = false;
     std::string access_denied_session;
+    std::string quit_seen_session;
 
     while (!stop_monitor_.load(std::memory_order_acquire)) {
         std::filesystem::path exe_dir;
@@ -270,6 +272,11 @@ void OpenVrGazeSink::monitor_loop() {
         steamvr_running_.store(steamvr_up, std::memory_order_release);
         if (!steamvr_up) {
             access_denied_session.clear();
+            quit_seen_session.clear();
+            steamvr_quit_seen_.store(false, std::memory_order_release);
+        } else if (!quit_seen_session.empty() && vr_probe.identity != quit_seen_session) {
+            quit_seen_session.clear();
+            steamvr_quit_seen_.store(false, std::memory_order_release);
         }
 
         if (!exe_dir.empty()) {
@@ -280,7 +287,12 @@ void OpenVrGazeSink::monitor_loop() {
 
         const steamvr::ServerConnectGate gate = steamvr::evaluate_server_gate(
             vr_probe.running, vr_probe.access_denied, vr_probe.age_ms);
-        if (!enabled || gate != steamvr::ServerConnectGate::Ready) {
+        const bool session_quitting =
+            !quit_seen_session.empty() && vr_probe.identity == quit_seen_session;
+        if (!enabled || gate != steamvr::ServerConnectGate::Ready || session_quitting) {
+            if (!enabled) {
+                steamvr_quit_seen_.store(false, std::memory_order_release);
+            }
             client_session.close();
             client_native_gaze_.store(false, std::memory_order_release);
             was_native_gaze = false;
@@ -294,6 +306,12 @@ void OpenVrGazeSink::monitor_loop() {
         } else {
             steamvr::ClientGazeProbe probe;
             client_session.poll(probe);
+            if (probe.quit_seen) {
+                quit_seen_session = vr_probe.identity;
+                steamvr_quit_seen_.store(true, std::memory_order_release);
+                client_native_gaze_.store(false, std::memory_order_release);
+                was_native_gaze = false;
+            }
 
             bool driver_loaded = false;
             if (shm_ != nullptr && openvr_gaze::shm_header_valid(*shm_)) {
@@ -340,7 +358,7 @@ void OpenVrGazeSink::monitor_loop() {
         }
 
         std::unique_lock<std::mutex> lock(probe_mutex_);
-        probe_cv_.wait_for(lock, std::chrono::milliseconds(500), [this] {
+        probe_cv_.wait_for(lock, std::chrono::milliseconds(250), [this] {
             return stop_monitor_.load(std::memory_order_acquire) || probe_wake_;
         });
     }

@@ -17,6 +17,7 @@ struct ClientGazeProbe {
     bool foveation_active = false; // IVRSystem::GetEyeTrackedFoveationCenter 返回 true
     bool supports_xr_gaze = false; // HMD Prop_SupportsXrEyeGazeInteraction_Bool == true
     bool has_projection   = false;
+    bool quit_seen        = false; // SteamVR 发来了 VREvent_Quit，正在退出
     float tangent[2][4]{};
     float rotation[2][9]{};
 };

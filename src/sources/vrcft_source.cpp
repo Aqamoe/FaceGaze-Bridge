@@ -117,7 +117,16 @@ void VrcftSource::run_loop() noexcept {
         const int backoff_ms = 500 * attempt; // 0.5s / 1s / 1.5s
         FGB_WARN(kTag, "会话失败（%s），%d ms 后重启模块（第 %d 次）", last_error_.c_str(), backoff_ms,
                  attempt);
-        clock::sleep_for_ns(ms_to_ns(backoff_ms));
+        const clock::Ns sleep_until = clock::now_ns() + ms_to_ns(backoff_ms);
+        const clock::Ns step_cap    = ms_to_ns(20);
+        while (running_.load(std::memory_order_acquire)) {
+            const clock::Ns now = clock::now_ns();
+            if (now >= sleep_until) {
+                break;
+            }
+            const clock::Ns remain = sleep_until - now;
+            clock::sleep_for_ns(remain < step_cap ? remain : step_cap);
+        }
     }
     running_.store(false, std::memory_order_release);
 }

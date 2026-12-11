@@ -521,6 +521,7 @@ bool ClientGazeSession::poll(ClientGazeProbe& out) noexcept {
     }
 
     if (quit_seen || !impl_->lease.valid()) {
+        out.quit_seen = quit_seen;
         close();
         return false;
     }

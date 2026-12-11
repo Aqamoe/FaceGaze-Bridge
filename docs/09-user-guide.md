@@ -42,8 +42,7 @@ sdk\                   集成文档与示例
 想让 FGB 跟着 SteamVR 一起收工？「设置 → SteamVR 启动项」第二个开关
 **SteamVR 退出后自动退出 FaceGaze Bridge**。默认关；把上面的「随 SteamVR 启动 FGB」
 从关打到开时它会跟着打开，也可以单独关掉（下次再打开自启动时会重新同步）。
-SteamVR 关掉后约 5 秒内 FGB 连同托盘图标一起退出——SteamVR 自己重启 vrserver 的那几秒
-不算退出。
+SteamVR 退出后 FGB 会立即连同托盘图标一起退出。
 
 ### 第一次运行检查清单
 

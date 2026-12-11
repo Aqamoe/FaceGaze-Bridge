@@ -73,6 +73,8 @@ constexpr ULONGLONG kStableRunMs   = 30000;
 
 // 托盘：图标回调消息与菜单项 id
 constexpr UINT kTrayCallback = WM_APP + 21;
+// 引擎进程句柄变更有信号时立即唤醒主循环，不用再等 kEngineTimer 的 1 秒轮询
+constexpr UINT kEngineExitedMsg = WM_APP + 22;
 constexpr UINT kMenuShow     = 501;
 constexpr UINT kMenuEngine   = 502;
 constexpr UINT kMenuRestart  = 503;
@@ -113,6 +115,7 @@ struct Host {
     ULONGLONG started_ms     = 0;
 
     HANDLE engine_process = nullptr;
+    HANDLE engine_wait    = nullptr;
     HANDLE engine_job     = nullptr;
     std::wstring engine_log;
     std::wstring default_source;
@@ -995,6 +998,20 @@ void write_log_header(HANDLE log, const std::wstring& command) {
 // 每次拉起引擎前把超限的旧日志滚成 engine.log.1，只留一份备份。
 constexpr std::uintmax_t kEngineLogMaxBytes = 16ull * 1024 * 1024;
 
+void CALLBACK on_engine_process_signaled(PVOID context, BOOLEAN) {
+    HWND hwnd = static_cast<HWND>(context);
+    if (hwnd != nullptr) {
+        ::PostMessageW(hwnd, kEngineExitedMsg, 0, 0);
+    }
+}
+
+void clear_engine_wait() {
+    if (g_host.engine_wait != nullptr) {
+        ::UnregisterWaitEx(g_host.engine_wait, INVALID_HANDLE_VALUE);
+        g_host.engine_wait = nullptr;
+    }
+}
+
 bool spawn_engine(const std::wstring& source) {
     const std::filesystem::path directory = exe_directory();
     const std::filesystem::path engine    = directory / L"fgb-cli.exe";
@@ -1083,6 +1100,12 @@ bool spawn_engine(const std::wstring& source) {
     g_host.engine_alive      = true;
     g_host.stop_requested    = false;
     g_host.engine_started_ms = ::GetTickCount64();
+    clear_engine_wait();
+    if (g_host.hwnd != nullptr) {
+        ::RegisterWaitForSingleObject(&g_host.engine_wait, g_host.engine_process,
+                                      &on_engine_process_signaled, g_host.hwnd, INFINITE,
+                                      WT_EXECUTEONLYONCE);
+    }
     trace_startup(L"引擎已拉起（fgb-cli）");
     // 引擎可能已经在跑（我们只是重新拉起），托盘菜单状态立刻跟上
     update_tray_state();
@@ -1108,6 +1131,7 @@ void switch_to_vmc() {
 // 还没连上就退出 = 启动失败（最常见是没装 VRCFT 模块），给一次切 VMC 的机会。
 void on_engine_exit(DWORD exit_code) {
     KillTimer(g_host.hwnd, kEngineTimer);
+    clear_engine_wait();
     if (g_host.engine_process != nullptr) {
         ::CloseHandle(g_host.engine_process);
         g_host.engine_process = nullptr;
@@ -1382,6 +1406,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 0;
     }
 
+    case kEngineExitedMsg:
+        poll_engine();
+        return 0;
+
     case WM_CLOSE:
         // 关窗 ≠ 退出（ADR-0022）：收进托盘，追踪继续；托盘「退出」才停引擎。
         // 没有托盘图标时不能藏窗口——那会留下一个用户点不到的进程。
@@ -1389,6 +1417,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             hide_main_window();
             return 0;
         }
+        clear_engine_wait();
         // WebView2 要求先关控制器再销毁窗口，否则会在退出时留下
         // "msedgewebview2.exe 仍在运行"的尾巴。release_webview 连环境一起放掉，
         // 浏览器进程才有机会在进程退出前就开始收尾（安装器要等它，ADR-0036 §8）。
@@ -1705,6 +1734,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     release_webview();
     remove_tray_icon();
 
+    clear_engine_wait();
     // Job 句柄一关，自己拉起的引擎（及其模块子进程）随之结束
     if (g_host.engine_job != nullptr) {
         ::CloseHandle(g_host.engine_job);

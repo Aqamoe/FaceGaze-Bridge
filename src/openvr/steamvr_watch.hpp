@@ -18,9 +18,11 @@ namespace fgb::steamvr {
 // 也不会因为测试机上刚好装了 SteamVR 就让用例变成随机通过。
 class ExitWatch {
 public:
-    // SteamVR 关掉后要连续这么久看不见 vrserver.exe 才认定为退出。
-    // 5 秒足够跨过 SteamVR 自己重启 vrserver 的空窗，又不至于让用户在椅子里等。
-    static constexpr std::uint64_t kGoneTimeoutMs = 5000;
+    // SteamVR 关掉后直接判定退出（0 ms），避免用户在关掉 SteamVR 后还要多等几秒。
+    static constexpr std::uint64_t kGoneTimeoutMs = 0;
+
+    explicit ExitWatch(std::uint64_t gone_timeout_ms = kGoneTimeoutMs) noexcept
+        : gone_timeout_ms_(gone_timeout_ms) {}
 
     // enabled：用户是否打开了「SteamVR 退出后自动退出」；
     // present：此刻 vrserver.exe 是否在跑；now_ms：单调毫秒。
@@ -33,6 +35,7 @@ public:
     bool saw_steamvr() const noexcept { return seen_; }
 
 private:
+    std::uint64_t gone_timeout_ms_ = kGoneTimeoutMs;
     bool seen_  = false;
     bool fired_ = false;
     // 0 = 没在计时（vrserver 在跑，或者压根还没看见过）

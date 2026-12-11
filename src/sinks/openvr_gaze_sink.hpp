@@ -87,6 +87,9 @@ public:
     void set_projection(const GazeProjection& projection) noexcept;
     // 在界面点击「重新检测/注册驱动」后立刻唤醒后台监控线程刷新一次。
     void trigger_probe() noexcept;
+    bool steamvr_quit_seen() const noexcept {
+        return steamvr_quit_seen_.load(std::memory_order_acquire);
+    }
 
     // 供单测：把门控输入映射成可观测状态。
     static OpenVrNoData evaluate_gate(const OpenVrGateInputs& inputs) noexcept;
@@ -117,6 +120,7 @@ private:
     std::atomic<bool> enabled_flag_{false};
     std::atomic<bool> submitting_flag_{false};
     std::atomic<bool> steamvr_running_{false};
+    std::atomic<bool> steamvr_quit_seen_{false};
     std::atomic<bool> driver_registered_{false};
     std::atomic<bool> client_native_gaze_{false};
     std::mutex probe_mutex_;

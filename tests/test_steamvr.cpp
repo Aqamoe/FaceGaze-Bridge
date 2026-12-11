@@ -100,9 +100,22 @@ FGB_TEST(steamvr_exit_watch_needs_a_sighting) {
     FGB_CHECK(watch.saw_steamvr());
 }
 
-// 关 SteamVR 要连续消失到超时才算退出，中途回来（vrserver 自己重启）就重新计时
-FGB_TEST(steamvr_exit_watch_debounces_vrserver_restart) {
+// 默认无去抖时，看见过 SteamVR 后一旦消失应立即触发退出，只报一次
+FGB_TEST(steamvr_exit_watch_exits_immediately_by_default) {
     ExitWatch watch;
+    FGB_CHECK(!watch.observe(true, true, 0));
+    FGB_CHECK(watch.observe(true, false, 100));
+    FGB_CHECK(!watch.observe(true, false, 200));
+
+    watch.reset();
+    FGB_CHECK(!watch.saw_steamvr());
+    FGB_CHECK(!watch.observe(true, false, 300));
+}
+
+// 显式指定去抖窗口时，消失到超时才算退出，中途回来（vrserver 自己重启）就重新计时
+FGB_TEST(steamvr_exit_watch_debounces_vrserver_restart) {
+    constexpr std::uint64_t kDebounceMs = 5000;
+    ExitWatch watch{kDebounceMs};
     FGB_CHECK(!watch.observe(true, true, 0));
 
     // 消失 3 秒后又回来：仍在去抖窗口内，不算退出
@@ -110,12 +123,12 @@ FGB_TEST(steamvr_exit_watch_debounces_vrserver_restart) {
     FGB_CHECK(!watch.observe(true, false, 3000));
     FGB_CHECK(!watch.observe(true, true, 4000));
 
-    // 再消失，必须从这一刻重新数满 kGoneTimeoutMs
+    // 再消失，必须从这一刻重新数满 kDebounceMs
     FGB_CHECK(!watch.observe(true, false, 5000));
-    FGB_CHECK(!watch.observe(true, false, 5000 + ExitWatch::kGoneTimeoutMs - 1));
-    FGB_CHECK(watch.observe(true, false, 5000 + ExitWatch::kGoneTimeoutMs));
+    FGB_CHECK(!watch.observe(true, false, 5000 + kDebounceMs - 1));
+    FGB_CHECK(watch.observe(true, false, 5000 + kDebounceMs));
     // 只报一次：引擎没退成也不会每拍都报
-    FGB_CHECK(!watch.observe(true, false, 5000 + ExitWatch::kGoneTimeoutMs + 5000));
+    FGB_CHECK(!watch.observe(true, false, 5000 + kDebounceMs + 5000));
 
     watch.reset();
     FGB_CHECK(!watch.saw_steamvr());
@@ -124,22 +137,24 @@ FGB_TEST(steamvr_exit_watch_debounces_vrserver_restart) {
 
 // 开关中途关掉再打开：不能沿用上次的倒计时（否则一开就立刻退出）
 FGB_TEST(steamvr_exit_watch_disable_clears_countdown) {
-    ExitWatch watch;
+    constexpr std::uint64_t kDebounceMs = 5000;
+    ExitWatch watch{kDebounceMs};
     FGB_CHECK(!watch.observe(true, true, 0));
     FGB_CHECK(!watch.observe(true, false, 1000));
     FGB_CHECK(!watch.observe(false, false, 2000));
     FGB_CHECK(!watch.observe(true, false, 3000));
-    FGB_CHECK(!watch.observe(true, false, 3000 + ExitWatch::kGoneTimeoutMs));
+    FGB_CHECK(!watch.observe(true, false, 3000 + kDebounceMs));
 }
 
 // 休眠恢复后 now_ms 可能跳变。跳变要重新计时，不能当成"消失很久了"直接退出
 FGB_TEST(steamvr_exit_watch_handles_clock_jump_backwards) {
-    ExitWatch watch;
+    constexpr std::uint64_t kDebounceMs = 5000;
+    ExitWatch watch{kDebounceMs};
     FGB_CHECK(!watch.observe(true, true, 100000));
     FGB_CHECK(!watch.observe(true, false, 101000));
-    FGB_CHECK(!watch.observe(true, false, 500));                              // 时间倒退
-    FGB_CHECK(!watch.observe(true, false, 500 + ExitWatch::kGoneTimeoutMs - 1)); // 重新计时中
-    FGB_CHECK(watch.observe(true, false, 500 + ExitWatch::kGoneTimeoutMs));
+    FGB_CHECK(!watch.observe(true, false, 500));                     // 时间倒退
+    FGB_CHECK(!watch.observe(true, false, 500 + kDebounceMs - 1));   // 重新计时中
+    FGB_CHECK(watch.observe(true, false, 500 + kDebounceMs));
 }
 
 namespace {

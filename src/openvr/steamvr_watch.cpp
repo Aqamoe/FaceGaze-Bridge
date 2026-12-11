@@ -20,12 +20,16 @@ bool ExitWatch::observe(bool enabled, bool present, std::uint64_t now_ms) {
     if (!seen_) {
         return false; // 还没见过 SteamVR（用户先开的 FGB），不能算"它退出了"
     }
+    if (gone_timeout_ms_ == 0) {
+        fired_ = true;
+        return true;
+    }
     if (gone_since_ms_ == 0 || now_ms < gone_since_ms_) {
         // 第二项挡住系统休眠恢复后的时间跳变：那不该被当成"已经消失了很久"。
         gone_since_ms_ = now_ms;
         return false;
     }
-    if (now_ms - gone_since_ms_ < kGoneTimeoutMs) {
+    if (now_ms - gone_since_ms_ < gone_timeout_ms_) {
         return false;
     }
     fired_ = true;
