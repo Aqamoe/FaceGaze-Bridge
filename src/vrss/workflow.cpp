@@ -1,6 +1,8 @@
 #include "vrss/workflow.hpp"
 
 #include "base/log.hpp"
+#include "base/process_stats.hpp"
+#include "openvr/steamvr_watch.hpp"
 #include "vrss/paths.hpp"
 
 #include <algorithm>
@@ -275,8 +277,11 @@ void Workflow::refresh() {
     runtime_.write_lease();
     ProviderStatus status;
     runtime_.read_status(status);
-    const bool vrchat  = runtime_.vrchat_running();
-    const bool steamvr = runtime_.steamvr_running();
+    const bool vrchat               = runtime_.vrchat_running();
+    const ProcessProbe vr_probe     = probe_process(L"vrserver.exe");
+    const bool steamvr              = vr_probe.running;
+    const steamvr::ServerConnectGate gate =
+        steamvr::evaluate_server_gate(vr_probe.running, vr_probe.access_denied, vr_probe.age_ms);
     const PersistentIdentity identity = persistent_identity();
 
     bool trigger_auto   = false;
@@ -339,8 +344,14 @@ void Workflow::refresh() {
         if (!steamvr) {
             auto_session_ = false;
         } else if (auto_start_ && enabled_ && !auto_session_ && !busy_) {
-            auto_session_ = true;
-            trigger_auto  = true;
+            if (gate == steamvr::ServerConnectGate::Ready) {
+                auto_session_ = true;
+                trigger_auto  = true;
+            } else if (gate == steamvr::ServerConnectGate::AccessDenied) {
+                auto_session_ = true;
+                snap_.last_error =
+                    "无法访问 vrserver.exe（权限不足：SteamVR 可能以管理员权限运行）";
+            }
         }
     }
     if (trigger_auto) {

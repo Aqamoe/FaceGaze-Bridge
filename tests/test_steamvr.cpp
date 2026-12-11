@@ -1,3 +1,4 @@
+#include "base/process_stats.hpp"
 #include "openvr/client_runtime.hpp"
 #include "openvr/steamvr.hpp"
 #include "openvr/steamvr_watch.hpp"
@@ -326,4 +327,30 @@ FGB_TEST(steamvr_client_runtime_concurrent_settings_probes_keep_gaze_alive) {
     FGB_CHECK(failures.load() == 0);
     FGB_CHECK(g_fake_rt.shutdowns == 0);
     FGB_CHECK(runtime.refcount() == 1);
+}
+
+FGB_TEST(steamvr_server_connect_gate_blocks_warmup_and_access_denied) {
+    FGB_CHECK(evaluate_server_gate(false, false, 999999) == ServerConnectGate::NotRunning);
+    FGB_CHECK(evaluate_server_gate(false, true, 999999) == ServerConnectGate::NotRunning);
+    FGB_CHECK(evaluate_server_gate(true, true, 999999) == ServerConnectGate::AccessDenied);
+    FGB_CHECK(evaluate_server_gate(true, true, 0) == ServerConnectGate::AccessDenied);
+    FGB_CHECK(evaluate_server_gate(true, false, 0) == ServerConnectGate::WarmingUp);
+    FGB_CHECK(evaluate_server_gate(true, false, kSteamVrWarmupMs - 1) ==
+              ServerConnectGate::WarmingUp);
+    FGB_CHECK(evaluate_server_gate(true, false, kSteamVrWarmupMs) == ServerConnectGate::Ready);
+    FGB_CHECK(evaluate_server_gate(true, false, 0, 0) == ServerConnectGate::Ready);
+}
+
+FGB_TEST(steamvr_probe_process_reports_absent_and_self_identity) {
+    const fgb::ProcessProbe absent = fgb::probe_process(L"fgb_nonexistent_vrserver_12345.exe");
+    FGB_CHECK(!absent.running);
+    FGB_CHECK(!absent.access_denied);
+    FGB_CHECK(absent.pid == 0);
+    FGB_CHECK(absent.identity.empty());
+
+    const fgb::ProcessProbe self = fgb::probe_process(L"fgb-tests.exe");
+    FGB_CHECK(self.running);
+    FGB_CHECK(!self.access_denied);
+    FGB_CHECK(self.pid != 0);
+    FGB_CHECK(self.identity.find(':') != std::string::npos);
 }

@@ -3,6 +3,7 @@
 #include "base/log.hpp"
 #include "base/process_stats.hpp"
 #include "openvr/driver_reg.hpp"
+#include "openvr/steamvr_watch.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -249,6 +250,7 @@ void OpenVrGazeSink::trigger_probe() noexcept {
 void OpenVrGazeSink::monitor_loop() {
     steamvr::ClientGazeSession client_session;
     bool was_native_gaze = false;
+    std::string access_denied_session;
 
     while (!stop_monitor_.load(std::memory_order_acquire)) {
         std::filesystem::path exe_dir;
@@ -260,11 +262,15 @@ void OpenVrGazeSink::monitor_loop() {
 
         const bool enabled = enabled_flag_.load(std::memory_order_acquire);
 #ifdef _WIN32
-        const bool steamvr_up = process_running(L"vrserver.exe");
+        const ProcessProbe vr_probe = probe_process(L"vrserver.exe");
 #else
-        const bool steamvr_up = false;
+        const ProcessProbe vr_probe{};
 #endif
+        const bool steamvr_up = vr_probe.running;
         steamvr_running_.store(steamvr_up, std::memory_order_release);
+        if (!steamvr_up) {
+            access_denied_session.clear();
+        }
 
         if (!exe_dir.empty()) {
             const bool registered =
@@ -272,10 +278,19 @@ void OpenVrGazeSink::monitor_loop() {
             driver_registered_.store(registered, std::memory_order_release);
         }
 
-        if (!enabled || !steamvr_up) {
+        const steamvr::ServerConnectGate gate = steamvr::evaluate_server_gate(
+            vr_probe.running, vr_probe.access_denied, vr_probe.age_ms);
+        if (!enabled || gate != steamvr::ServerConnectGate::Ready) {
             client_session.close();
             client_native_gaze_.store(false, std::memory_order_release);
             was_native_gaze = false;
+            if (enabled && gate == steamvr::ServerConnectGate::AccessDenied &&
+                vr_probe.identity != access_denied_session) {
+                FGB_WARN(kTag,
+                         "无法访问 vrserver.exe（权限不足：SteamVR 可能以管理员权限运行），"
+                         "暂停客户端原生眼追探测以避免干扰 SteamVR");
+                access_denied_session = vr_probe.identity;
+            }
         } else {
             steamvr::ClientGazeProbe probe;
             client_session.poll(probe);

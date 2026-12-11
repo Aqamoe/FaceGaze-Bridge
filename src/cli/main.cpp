@@ -956,9 +956,11 @@ int cmd_run(int argc, char** argv) {
 
     fgb::EngineConfig engine_cfg;
     engine_cfg.tick_hz = tick_hz;
-    // 注视点已独立成功能：VR 模式下自动检测并定时刷新头显几何，不再依赖
-    // "先跑一遍 VRSS 流程"或"启动顺序正确"。SteamVR 没起来时后台线程只待命。
-    engine_cfg.auto_hmd_geometry = true;
+    // 按需开启头显几何自动探测：只有开启了 VRSS、OpenVR 注视输出或角度走注视管线时才在
+    // 后台等待 SteamVR 就绪后读取几何；全关时零接触 vrserver.exe，标定/探针启动再按需读取。
+    engine_cfg.auto_hmd_geometry =
+        vrss_out_enabled || openvr_out_enabled ||
+        vrchat_cfg.eye_angles == fgb::EyeAngleSource::gaze;
     fgb::Engine engine{engine_cfg};
 
     // 眨眼保持（GazeStabilizer）：闭眼期间冻结注视点。眼睛反算的注视点会在眨眼时
@@ -1514,8 +1516,11 @@ int cmd_run(int argc, char** argv) {
     {
         fgb::vrss::HmdGeometry geometry;
         std::string geometry_error;
-        const bool have_geometry = fgb::vrss::load_geometry(
-            fgb::vrss::run_dir() / "geometry.txt", geometry, geometry_error);
+        const bool have_geometry =
+            fgb::vrss::load_geometry(fgb::vrss::run_dir() / "geometry.txt", geometry,
+                                     geometry_error) ||
+            fgb::vrss::load_geometry(fgb::vrss::run_dir() / "gaze-geometry.txt", geometry,
+                                     geometry_error);
         if (have_geometry) {
             vrss_out_cfg.geometry = geometry;
             // 逐眼投影交给注视管线：两条分支最后都要落到同一套视口坐标

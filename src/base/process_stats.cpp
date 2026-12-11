@@ -17,6 +17,38 @@ std::uint64_t filetime_ns(const FILETIME& time) noexcept {
     value.HighPart = time.dwHighDateTime;
     return value.QuadPart * 100ULL; // FILETIME 单位 100 ns
 }
+
+bool token_is_elevated(HANDLE token, bool& elevated) noexcept {
+    TOKEN_ELEVATION info{};
+    DWORD size = 0;
+    if (::GetTokenInformation(token, TokenElevation, &info, sizeof(info), &size) == FALSE) {
+        return false;
+    }
+    elevated = info.TokenIsElevated != 0;
+    return true;
+}
+
+bool target_requires_higher_privilege(HANDLE target_process) noexcept {
+    HANDLE target_token = nullptr;
+    if (::OpenProcessToken(target_process, TOKEN_QUERY, &target_token) == FALSE) {
+        return ::GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    bool target_elevated = false;
+    const bool got_target = token_is_elevated(target_token, target_elevated);
+    ::CloseHandle(target_token);
+    if (!got_target || !target_elevated) {
+        return false;
+    }
+
+    HANDLE self_token = nullptr;
+    if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &self_token) == FALSE) {
+        return false;
+    }
+    bool self_elevated = false;
+    const bool got_self = token_is_elevated(self_token, self_elevated);
+    ::CloseHandle(self_token);
+    return got_self && !self_elevated;
+}
 #endif
 } // namespace
 
@@ -83,17 +115,22 @@ bool process_running(const wchar_t* exe_name) noexcept {
 }
 
 std::string process_identity(const wchar_t* exe_name) noexcept {
+    return probe_process(exe_name).identity;
+}
+
+ProcessProbe probe_process(const wchar_t* exe_name) noexcept {
+    ProcessProbe result;
 #ifdef _WIN32
     if (exe_name == nullptr || exe_name[0] == L'\0') {
-        return {};
+        return result;
     }
     const HANDLE snapshot = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
-        return {};
+        return result;
     }
     PROCESSENTRY32W entry{};
-    entry.dwSize  = sizeof(entry);
-    DWORD pid     = 0;
+    entry.dwSize = sizeof(entry);
+    DWORD pid    = 0;
     if (::Process32FirstW(snapshot, &entry) != FALSE) {
         do {
             if (::_wcsicmp(entry.szExeFile, exe_name) == 0) {
@@ -104,24 +141,40 @@ std::string process_identity(const wchar_t* exe_name) noexcept {
     }
     ::CloseHandle(snapshot);
     if (pid == 0) {
-        return {};
+        return result;
     }
-    std::string identity = std::to_string(pid);
-    // 启动时间只有拿到进程句柄才能问；权限不够时至少还有 PID，
-    // 调用方按“会话变了就重做”处理，宁可多导一次也不要永远不导。
+
+    result.running  = true;
+    result.pid      = static_cast<std::uint32_t>(pid);
+    result.identity = std::to_string(pid);
+
+    // 启动时间与权限只有拿到进程句柄才能问；跨权限被拒时绝不能硬连 OpenVR，
+    // 否则在 Windows 上会直接触发 ACCESS_DENIED 并干扰 vrserver.exe 客户端状态。
     const HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (process != nullptr) {
-        FILETIME creation{}, exit{}, kernel{}, user{};
-        if (::GetProcessTimes(process, &creation, &exit, &kernel, &user) != FALSE) {
-            identity += ":" + std::to_string(filetime_ns(creation));
-        }
-        ::CloseHandle(process);
+    if (process == nullptr) {
+        result.access_denied = (::GetLastError() == ERROR_ACCESS_DENIED);
+        return result;
     }
-    return identity;
+
+    result.access_denied = target_requires_higher_privilege(process);
+
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (::GetProcessTimes(process, &creation, &exit, &kernel, &user) != FALSE) {
+        const std::uint64_t created_ns = filetime_ns(creation);
+        result.identity += ":" + std::to_string(created_ns);
+
+        FILETIME now{};
+        ::GetSystemTimeAsFileTime(&now);
+        const std::uint64_t now_ns = filetime_ns(now);
+        if (now_ns > created_ns) {
+            result.age_ms = (now_ns - created_ns) / 1'000'000ULL;
+        }
+    }
+    ::CloseHandle(process);
 #else
     (void)exe_name;
-    return {};
 #endif
+    return result;
 }
 
 } // namespace fgb

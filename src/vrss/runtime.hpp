@@ -47,8 +47,10 @@ public:
     bool export_geometry(HmdGeometry& out, std::string& error);
     // 导出到指定文件。persistent_identity=false 时保留头显真实身份，
     // 不做 VRSS provider 的固定会话键改写（注视档案要认的是"哪只头显"）。
+    // require_warmup=true 时会等 vrserver.exe 渡过启动初始化窗口再连 OpenVR。
     bool export_geometry_to(const std::filesystem::path& target, HmdGeometry& out,
-                            std::string& error, bool persistent_identity = true);
+                            std::string& error, bool persistent_identity = true,
+                            bool require_warmup = false);
 
     // 白名单直接通过；不在白名单时自动只读探测并落盘实验合同。
     bool check_driver(DriverInfo& out, std::string& error);

@@ -1,4 +1,5 @@
 // VRSS 注视输入：只验证换算与"该不该发"，不碰真实 UDP/NVIDIA。
+#include "engine/engine.hpp"
 #include "sinks/vrss_gaze_sink.hpp"
 #include "vrss/geometry.hpp"
 #include "vrss/identity.hpp"
@@ -414,6 +415,11 @@ public:
         file << "ok=1\nfound=1\narea=" << area << "\nerror=\n";
     }
 
+    void write_gaze_geometry(std::string_view content) const {
+        std::ofstream file{run_dir() / "gaze-geometry.txt"};
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+    }
+
 private:
     std::filesystem::path run_dir() const { return root_ / "FaceGazeBridge" / "vrss" / "run"; }
 
@@ -459,4 +465,17 @@ FGB_TEST(vrss_area_state_stays_idle_without_record) {
     vrss::Workflow workflow;
     workflow.configure(true, 5556, false, 10.0f, false, true);
     FGB_CHECK(workflow.snapshot().area_state == "idle");
+}
+
+FGB_TEST(vrss_engine_loads_cached_gaze_geometry_without_auto_probe) {
+    AreaRecordScope scope{"cached_geom"};
+    scope.write_gaze_geometry(kGeometryText);
+
+    EngineConfig cfg;
+    cfg.auto_hmd_geometry = false;
+    Engine engine{cfg};
+    FGB_CHECK(engine.start());
+    FGB_CHECK(engine.gaze_projection().valid);
+    FGB_CHECK(engine.gaze_identity() == "4660:22136");
+    engine.stop();
 }

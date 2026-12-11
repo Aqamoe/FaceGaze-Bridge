@@ -32,6 +32,7 @@ namespace fgb {
 
 namespace vrss {
 class GeometryFeed;
+struct HmdGeometry;
 }
 
 struct EngineConfig {
@@ -102,6 +103,10 @@ public:
     // 自动检测到的头显身份（vendor:product:fingerprint）；空 = 还不知道。
     // 标定档案用它记录"标定时是哪只头显"，换头显后要重标。
     std::string gaze_identity() const;
+    // 按需开启/停止后台头显几何自动探测（仅当 VRSS / OpenVR 注视输出或注视角度启用时打开）。
+    void set_auto_hmd_geometry(bool enabled);
+    // 同步读取一次当前 SteamVR 头显几何（用户手动点击标定/探针时按需调用）。
+    bool refresh_hmd_geometry(std::string* error = nullptr);
     // 稳定化策略（眨眼保持）：只在管线最后一段生效，不影响 FaceFrame 里的眼动参数。
     void set_gaze_stabilizer(const GazeStabilizerConfig& config) noexcept {
         stabilizer_.set_config(config);
@@ -122,6 +127,8 @@ private:
     GazeState assemble_gaze(const FaceFrame& frame) const noexcept;
     // 规范注视点：assemble → 规范化 → 标定（ADR-0042 §1 的固定顺序）
     GazeState compute_gaze(const FaceFrame& frame, std::uint64_t now_ns);
+    void apply_hmd_geometry(const vrss::HmdGeometry& geometry);
+    void start_geometry_feed();
 
     EngineConfig config_;
     std::vector<std::unique_ptr<ISource>> sources_;

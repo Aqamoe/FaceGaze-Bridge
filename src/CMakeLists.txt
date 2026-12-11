@@ -118,7 +118,7 @@ add_library(fgb_vrss STATIC
     vrss/paths.cpp
     vrss/runtime.cpp
     vrss/workflow.cpp)
-target_link_libraries(fgb_vrss PUBLIC fgb_core fgb_config)
+target_link_libraries(fgb_vrss PUBLIC fgb_core fgb_config PRIVATE fgb_steamvr)
 if(WIN32)
     # user32: 持久身份写入后广播 WM_SETTINGCHANGE（SendMessageTimeoutW）
     target_link_libraries(fgb_vrss PRIVATE shell32 advapi32 ws2_32 user32)

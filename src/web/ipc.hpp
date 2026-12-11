@@ -270,6 +270,7 @@ private:
     // 停掉的实例恢复运行；返回第一条失败原因（空 = 都起来了），restored 回填成功数
     std::string restart_instances(const std::vector<std::string>& names, std::size_t* restored);
     void broadcast_notice(bool ok, const std::string& text);
+    void sync_auto_hmd_geometry();
 
     IpcContext ctx_;
     net::WsServer server_;

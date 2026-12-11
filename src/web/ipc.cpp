@@ -2310,6 +2310,16 @@ void IpcServer::apply_openvr_outputs(const config::OutputOptions& next, std::str
             }
         }
     }
+    sync_auto_hmd_geometry();
+}
+
+void IpcServer::sync_auto_hmd_geometry() {
+    if (ctx_.engine == nullptr) {
+        return;
+    }
+    const bool needed = ctx_.outputs.vrss_enabled || ctx_.outputs.openvr_enabled ||
+                        ctx_.outputs.eye_angles == "gaze" || ctx_.eye_angles == "gaze";
+    ctx_.engine->set_auto_hmd_geometry(needed);
 }
 
 void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
@@ -3682,6 +3692,7 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                                          next.vrss_auto_start,
                                          next.vrss_persist_identity);
                 }
+                sync_auto_hmd_geometry();
                 ok           = true;
                 vrss_touched = true;
                 outputs_touched = true;
@@ -3795,6 +3806,12 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         if (ctx_.gaze_calib == nullptr) {
             error = "注视标定不可用（没有控制面或 SteamVR overlay）";
         } else {
+            if (ctx_.engine != nullptr) {
+                std::string geo_error;
+                (void)ctx_.engine->refresh_hmd_geometry(&geo_error);
+                ctx_.gaze_calib->set_projection(ctx_.engine->gaze_projection());
+                ctx_.gaze_calib->set_hmd_identity(ctx_.engine->gaze_identity());
+            }
             std::string start_error;
             if (ctx_.gaze_calib->start(start_error)) {
                 ok               = true;
@@ -3828,6 +3845,11 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         } else if (ctx_.gaze_calib != nullptr && ctx_.gaze_calib->active()) {
             error = "标定进行中，先完成或取消再开探针";
         } else {
+            if (ctx_.engine != nullptr) {
+                std::string geo_error;
+                (void)ctx_.engine->refresh_hmd_geometry(&geo_error);
+                ctx_.gaze_probe->set_projection(ctx_.engine->gaze_projection());
+            }
             std::string probe_error;
             if (ctx_.gaze_probe->start(probe_error)) {
                 ok                 = true;

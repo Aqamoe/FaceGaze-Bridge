@@ -4,6 +4,8 @@
 #include "base/log.hpp"
 #include "vrss/geometry.hpp"
 #include "vrss/geometry_feed.hpp"
+#include "vrss/paths.hpp"
+#include "vrss/runtime.hpp"
 
 #include <cmath>
 #include <utility>
@@ -143,29 +145,78 @@ bool Engine::start() {
     }
     gaze_estimator_.reset();
 
-    // VR 模式自动检测头显几何：SteamVR 启动/换头显/调 IPD 后不必重启软件，
-    // 标定页与方向型来源拿到的投影始终是当前这只头显的。
-    if (config_.auto_hmd_geometry && geometry_feed_ == nullptr) {
-        geometry_feed_ = std::make_unique<vrss::GeometryFeed>();
-        geometry_feed_->start([this](const vrss::HmdGeometry& geometry) {
-            const GazeProjection projection = vrss::to_gaze_projection(geometry);
-            if (!projection.valid) {
-                return;
-            }
-            set_gaze_projection(projection);
-            std::string identity = vrss::hmd_identity_string(geometry);
-            {
-                std::lock_guard<std::mutex> lock(geometry_mutex_);
-                gaze_identity_ = identity;
-            }
-            FGB_INFO(kTag, "注视管线已更新几何：%s", identity.c_str());
-        });
+    // 先把磁盘上已缓存的几何兜底加载进来：即使后台自动探测按需关闭，
+    // 已有缓存也能直接服务，不碰 SteamVR。
+    if (!gaze_projection().valid) {
+        vrss::HmdGeometry cached;
+        std::string load_error;
+        if (vrss::load_geometry(vrss::run_dir() / "gaze-geometry.txt", cached, load_error) ||
+            vrss::load_geometry(vrss::run_dir() / "geometry.txt", cached, load_error)) {
+            apply_hmd_geometry(cached);
+        }
+    }
+
+    // VR 模式自动检测头显几何：仅在有消费方需要时后台探测。
+    if (config_.auto_hmd_geometry) {
+        start_geometry_feed();
     }
 
     started_ = true;
     FGB_INFO(kTag, "引擎启动，tick %d Hz，%zu 个输入，%zu 个输出", config_.tick_hz, sources_.size(),
              sinks_.size());
     return true;
+}
+
+void Engine::apply_hmd_geometry(const vrss::HmdGeometry& geometry) {
+    const GazeProjection projection = vrss::to_gaze_projection(geometry);
+    if (!projection.valid) {
+        return;
+    }
+    set_gaze_projection(projection);
+    const std::string identity = vrss::hmd_identity_string(geometry);
+    {
+        std::lock_guard<std::mutex> lock(geometry_mutex_);
+        gaze_identity_ = identity;
+    }
+    FGB_INFO(kTag, "注视管线已更新几何：%s", identity.c_str());
+}
+
+void Engine::start_geometry_feed() {
+    if (geometry_feed_ != nullptr) {
+        return;
+    }
+    geometry_feed_ = std::make_unique<vrss::GeometryFeed>();
+    geometry_feed_->start([this](const vrss::HmdGeometry& geometry) {
+        apply_hmd_geometry(geometry);
+    });
+}
+
+void Engine::set_auto_hmd_geometry(bool enabled) {
+    config_.auto_hmd_geometry = enabled;
+    if (!started_) {
+        return;
+    }
+    if (enabled) {
+        start_geometry_feed();
+    } else if (geometry_feed_ != nullptr) {
+        geometry_feed_->stop();
+        geometry_feed_.reset();
+    }
+}
+
+bool Engine::refresh_hmd_geometry(std::string* error) {
+    vrss::Runtime runtime;
+    vrss::HmdGeometry geometry;
+    std::string local_error;
+    if (!runtime.export_geometry_to(vrss::run_dir() / "gaze-geometry.txt", geometry, local_error,
+                                    false, false)) {
+        if (error != nullptr) {
+            *error = std::move(local_error);
+        }
+        return false;
+    }
+    apply_hmd_geometry(geometry);
+    return gaze_projection().valid;
 }
 
 std::string Engine::gaze_identity() const {

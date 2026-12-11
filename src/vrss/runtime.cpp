@@ -4,14 +4,20 @@
 #include "base/log.hpp"
 #include "base/paths.hpp"
 #include "base/process_stats.hpp"
+#include "openvr/client_runtime.hpp"
+#include "openvr/steamvr.hpp"
+#include "openvr/steamvr_watch.hpp"
 #include "vrss/identity.hpp"
 #include "vrss/paths.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <cwchar>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -20,6 +26,14 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <winreg.h>
+#endif
+
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+#include "openvr/openvr.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
 #endif
 
 namespace fgb::vrss {
@@ -239,6 +253,75 @@ AreaResult read_area_result() {
     return result;
 }
 
+struct CandidateIdentity {
+    std::uint32_t vendor      = 0;
+    std::uint32_t product     = 0;
+    std::uint64_t fingerprint = 0;
+    bool valid                = false;
+};
+
+// 与 third_party/vrss/provider/hmd_candidate_identity.h 保持同一份 FNV-1a 算法，
+// 避免再起外部导出器子进程，又能得到完全一致的串流头显指纹。
+CandidateIdentity derive_candidate_identity(const std::string& tracking_system,
+                                            const std::string& serial) noexcept {
+    if (tracking_system.empty() || serial.empty()) {
+        return {};
+    }
+    std::uint64_t hash = 14695981039346656037ull;
+    const auto add     = [&hash](unsigned char value) {
+        hash ^= value;
+        hash *= 1099511628211ull;
+    };
+    for (unsigned char value : tracking_system) {
+        add(value);
+    }
+    add(0);
+    for (unsigned char value : serial) {
+        add(value);
+    }
+    const std::uint16_t folded =
+        static_cast<std::uint16_t>(hash ^ (hash >> 16) ^ (hash >> 32) ^ (hash >> 48));
+    return {kSessionVendor, static_cast<std::uint32_t>(folded ? folded : 1), hash, true};
+}
+
+std::string read_hmd_string(vr::IVRSystem* vr_system, vr::ETrackedDeviceProperty prop) {
+    std::array<char, 512> value{};
+    vr::ETrackedPropertyError err = vr::TrackedProp_Success;
+    const std::uint32_t len = vr_system->GetStringTrackedDeviceProperty(
+        vr::k_unTrackedDeviceIndex_Hmd, prop, value.data(),
+        static_cast<std::uint32_t>(value.size()), &err);
+    if (err != vr::TrackedProp_Success || len < 2 || len > value.size() || value[len - 1] != '\0') {
+        return {};
+    }
+    return std::string{value.data(), len - 1};
+}
+
+bool write_file_atomic(const std::filesystem::path& target, const std::string& content,
+                       std::string& error) {
+    std::filesystem::path tmp = target;
+    tmp += ".tmp";
+    {
+        std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
+        if (!file) {
+            error = "无法写入临时文件：" + fgb::paths::to_utf8(tmp);
+            return false;
+        }
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!file.good()) {
+            error = "写入临时文件失败：" + fgb::paths::to_utf8(tmp);
+            return false;
+        }
+    }
+    if (::MoveFileExW(tmp.c_str(), target.c_str(),
+                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == FALSE) {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        error = "替换目标文件失败（错误码 " + std::to_string(::GetLastError()) + "）";
+        return false;
+    }
+    return true;
+}
+
 #endif // _WIN32
 
 } // namespace
@@ -249,11 +332,16 @@ std::filesystem::path Runtime::exporter_exe() { return runtime_dir() / "fgb-expo
 
 bool Runtime::exporter_installed(std::string& error) const {
     error.clear();
-    if (!std::filesystem::is_regular_file(exporter_exe())) {
-        error = "缺少 " + exporter_exe().string();
+#ifdef _WIN32
+    if (steamvr::find_runtime_dir().empty()) {
+        error = "未找到 SteamVR 运行库（请确认 SteamVR 已安装）";
         return false;
     }
     return true;
+#else
+    error = "VRSS 仅支持 Windows";
+    return false;
+#endif
 }
 
 bool Runtime::installed(std::string& error) const {
@@ -262,37 +350,48 @@ bool Runtime::installed(std::string& error) const {
         error = "缺少 " + provider_exe().string();
         return false;
     }
-    return exporter_installed(error);
+    return true;
 }
 
 bool Runtime::export_geometry(HmdGeometry& out, std::string& error) {
-    return export_geometry_to(run_dir() / "geometry.txt", out, error, true);
+    return export_geometry_to(run_dir() / "geometry.txt", out, error, true, false);
 }
 
 bool Runtime::export_geometry_to(const std::filesystem::path& target, HmdGeometry& out,
-                                 std::string& error, bool persistent_identity) {
+                                 std::string& error, bool persistent_identity,
+                                 bool require_warmup) {
 #ifdef _WIN32
     error.clear();
-    if (!exporter_installed(error)) {
-        return false;
-    }
-    if (!process_running(L"vrserver.exe")) {
-        // 关键：SteamVR 没运行时不能调用 VR_Init——它会尝试拉起 SteamVR 并长时间阻塞。
-        error = "SteamVR 未运行，请先启动 SteamVR 并连接头显";
-        return false;
-    }
     if (target.empty()) {
         error = "几何导出目标为空";
         return false;
     }
+
+    const ProcessProbe vr_probe = probe_process(L"vrserver.exe");
+    const steamvr::ServerConnectGate gate = steamvr::evaluate_server_gate(
+        vr_probe.running, vr_probe.access_denied, vr_probe.age_ms,
+        require_warmup ? steamvr::kSteamVrWarmupMs : 0);
+    if (gate == steamvr::ServerConnectGate::NotRunning) {
+        // 关键：SteamVR 没运行时不能调用 VR_Init——它会尝试拉起 SteamVR 并长时间阻塞。
+        error = "SteamVR 未运行，请先启动 SteamVR 并连接头显";
+        return false;
+    }
+    if (gate == steamvr::ServerConnectGate::AccessDenied) {
+        error = "无法访问 vrserver.exe（权限不足：SteamVR 可能以管理员权限运行，请统一权限后再试）";
+        return false;
+    }
+    if (gate == steamvr::ServerConnectGate::WarmingUp) {
+        error = "SteamVR 正在启动初始化，等待就绪";
+        return false;
+    }
+
     if (target.has_parent_path()) {
         std::filesystem::create_directories(target.parent_path());
     }
 
-    // 同一轮 SteamVR 会话内头显、IPD 都不会变：上次已经导过就直接读文件。
-    // 只有 SteamVR 重启（会话身份变了）才重新起导出器——之前是按固定间隔重导，
-    // 每导一次都要 VR_Init 一个新进程，日志里就是一串没用的"运行 fgb-export-geometry"。
-    const std::string session = steamvr_session();
+    // 同一轮 SteamVR 会话内头显、IPD 都不会变：上次已经导过就直接读文件，
+    // 复用主进程共享的 OpenVR 租约而不是另起 fgb-export-geometry.exe 子进程。
+    const std::string session         = vr_probe.identity;
     const std::filesystem::path stamp = session_stamp_path(target);
     if (!session.empty() && read_text(stamp) == session) {
         std::string parse_error;
@@ -301,60 +400,146 @@ bool Runtime::export_geometry_to(const std::filesystem::path& target, HmdGeometr
         }
     }
 
-    // 每次导出都覆盖同一份文件；返回 false 时保留上一次成功的内容不参与判断。
-    const auto export_once = [&](const std::string& extra) {
-        std::error_code remove_error;
-        std::filesystem::remove(target, remove_error);
-        std::filesystem::remove(stamp, remove_error);
-        const std::string arguments = "\"" + target.string() + "\"" + extra;
-        FGB_INFO("vrss", "运行 %s %s", fgb::paths::to_utf8(exporter_exe()).c_str(),
-                 arguments.c_str());
-        int code = 0;
-        std::string output;
-        if (!run_capture(exporter_exe(), arguments, 10000, code, output) || code != 0 ||
-            !std::filesystem::is_regular_file(target)) {
-            FGB_WARN("vrss", "几何导出失败 code=%d output=%s", code, output.c_str());
-            error = output.empty() ? "OpenVR 几何导出失败（请确认 SteamVR 已启动并连接头显）"
-                                   : "OpenVR 几何导出失败：" + output;
-            return false;
-        }
-        std::string parse_error;
-        if (!load_geometry(target, out, parse_error)) {
-            error = parse_error;
-            return false;
-        }
-        if (!session.empty()) {
-            std::ofstream(stamp, std::ios::binary | std::ios::trunc) << session;
-        }
-        return true;
-    };
-
-    if (!export_once({})) {
+    const std::filesystem::path openvr_runtime = steamvr::find_runtime_dir();
+    if (openvr_runtime.empty()) {
+        error = "未找到 SteamVR 运行库（请确认 SteamVR 已安装）";
         return false;
     }
-    // 没有 EDID 的头显（PICO/串流）：第一次拿到的是按序列号哈希的 candidate 身份，
-    // 串流会话换序列号就会变。持久化的环境变量必须是常量，所以改用固定会话键。
-    // 有真 EDID 时保留头显自己的身份，不替换（换成 0xFEEE 会让真机反而失配）。
-    // 注视标定只要真实的"哪只头显"（persistent_identity=false）：换头显必须重标，
-    // 用固定会话键会把两台串流头显记成同一只。
-    if (persistent_identity && needs_identity_override(out.identity_source) &&
-        out.identity_source != "tuner-session") {
-        FGB_INFO("vrss", "身份来源 %s：改用固定会话键 %s:%s",
-                 out.identity_source.c_str(), identity_env_text(kSessionVendor).c_str(),
-                 identity_env_text(kSessionProduct).c_str());
-        if (!export_once(" --common-session-key")) {
-            FGB_WARN("vrss", "固定会话键导出失败，沿用序列号派生身份：%s", error.c_str());
-            // 退回第一次的结果：功能仍可用，只是持久身份会随序列号变化
-            if (!export_once({})) {
-                return false;
-            }
-        }
+
+    steamvr::ClientLease lease;
+    int init_error = 0;
+    std::string init_detail;
+    if (!steamvr::ClientRuntime::shared().acquire(
+            steamvr::dll_path_for(openvr_runtime), vr::VRApplication_Background, lease,
+            init_error, init_detail)) {
+        error = init_detail.empty()
+                    ? "OpenVR 几何导出失败（请确认 SteamVR 已启动并连接头显）"
+                    : ("OpenVR 几何导出失败：" + init_detail);
+        return false;
     }
+
+    std::string serialized;
+    {
+        auto api = lease.lock_api();
+        if (!api) {
+            error = "OpenVR 运行时锁定失败";
+            return false;
+        }
+
+        int iface_error = 0;
+        auto* vr_system = static_cast<vr::IVRSystem*>(
+            api.get_interface(vr::IVRSystem_Version, iface_error));
+        if (vr_system == nullptr || iface_error != vr::VRInitError_None) {
+            error = iface_error != vr::VRInitError_None
+                        ? ("获取 IVRSystem 失败：" + api.format_error(iface_error))
+                        : "IVRSystem 不可用";
+            return false;
+        }
+
+        if (!vr_system->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd)) {
+            error = "SteamVR 已运行，但头显尚未连接或未就绪";
+            return false;
+        }
+
+        vr::ETrackedPropertyError prop_err_a = vr::TrackedProp_Success;
+        vr::ETrackedPropertyError prop_err_b = vr::TrackedProp_Success;
+        const std::int32_t edid_vid = vr_system->GetInt32TrackedDeviceProperty(
+            vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_EdidVendorID_Int32, &prop_err_a);
+        const std::int32_t edid_pid = vr_system->GetInt32TrackedDeviceProperty(
+            vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_EdidProductID_Int32, &prop_err_b);
+        const bool actual_valid = prop_err_a == vr::TrackedProp_Success &&
+                                  prop_err_b == vr::TrackedProp_Success &&
+                                  edid_vid > 0 && edid_pid > 0 &&
+                                  edid_vid <= 65535 && edid_pid <= 65535;
+
+        const CandidateIdentity candidate = derive_candidate_identity(
+            read_hmd_string(vr_system, vr::Prop_TrackingSystemName_String),
+            read_hmd_string(vr_system, vr::Prop_SerialNumber_String));
+
+        std::uint32_t vid = 0;
+        std::uint32_t pid = 0;
+        std::string source;
+        if (actual_valid) {
+            vid    = static_cast<std::uint32_t>(edid_vid);
+            pid    = static_cast<std::uint32_t>(edid_pid);
+            source = "openvr-edid";
+        } else if (candidate.valid) {
+            // 没有 EDID 的头显（PICO/串流）：VRSS 需要固定会话键给环境变量路由，
+            // 注视标定则保留按序列号派生的身份（persistent_identity=false）。
+            if (persistent_identity) {
+                vid    = kSessionVendor;
+                pid    = kSessionProduct;
+                source = "tuner-session";
+            } else {
+                vid    = candidate.vendor;
+                pid    = candidate.product;
+                source = "candidate-auto";
+            }
+        } else {
+            error = "头显尚未提供 EDID 或稳定序列号（请确认头显已唤醒）";
+            return false;
+        }
+
+        std::ostringstream text;
+        text << std::setprecision(10);
+        text << "format=1\n"
+             << "vendor=" << vid << "\n"
+             << "product=" << pid << "\n"
+             << "identitySource=" << source << "\n";
+        if (candidate.valid) {
+            text << "identityFingerprint=" << std::hex << std::setw(16) << std::setfill('0')
+                 << candidate.fingerprint << std::dec << "\n";
+        }
+        if (actual_valid) {
+            text << "actualVendor=" << edid_vid << "\n"
+                 << "actualProduct=" << edid_pid << "\n";
+        }
+        for (int eye = 0; eye < 2; ++eye) {
+            float l = 0.0f;
+            float r = 0.0f;
+            float t = 0.0f;
+            float d = 0.0f;
+            vr_system->GetProjectionRaw(static_cast<vr::EVREye>(eye), &l, &r, &t, &d);
+            const vr::HmdMatrix34_t pose =
+                vr_system->GetEyeToHeadTransform(static_cast<vr::EVREye>(eye));
+            text << "projection" << eye << "=" << l << "," << r << "," << t << "," << d << "\n";
+            text << "eyeToHead" << eye << "=";
+            for (int row = 0; row < 3; ++row) {
+                for (int col = 0; col < 3; ++col) {
+                    text << ((row || col) ? "," : "") << pose.m[row][col];
+                }
+            }
+            text << "\n";
+            text << "eyeTranslation" << eye << "=" << pose.m[0][3] << "," << pose.m[1][3] << ","
+                 << pose.m[2][3] << "\n";
+        }
+        serialized = text.str();
+    }
+    lease.reset();
+
+    HmdGeometry parsed;
+    std::string parse_error;
+    if (!parse_geometry(serialized, parsed, parse_error) || !parsed.valid()) {
+        error = parse_error.empty() ? "头显投影与眼位参数尚未就绪" : parse_error;
+        return false;
+    }
+
+    if (!write_file_atomic(target, serialized, error)) {
+        return false;
+    }
+    if (!session.empty()) {
+        std::string stamp_error;
+        (void)write_file_atomic(stamp, session, stamp_error);
+    }
+    out = std::move(parsed);
+    FGB_INFO("vrss", "已通过共享 OpenVR 运行时读取头显几何：%u:%u（%s）", out.vendor, out.product,
+             out.identity_source.c_str());
     return true;
 #else
     (void)target;
     (void)out;
     (void)persistent_identity;
+    (void)require_warmup;
     error = "VRSS 仅支持 Windows";
     return false;
 #endif

@@ -38,4 +38,18 @@ void ExitWatch::reset() {
     gone_since_ms_ = 0;
 }
 
+ServerConnectGate evaluate_server_gate(bool running, bool access_denied, std::uint64_t age_ms,
+                                       std::uint64_t warmup_ms) noexcept {
+    if (!running) {
+        return ServerConnectGate::NotRunning;
+    }
+    if (access_denied) {
+        return ServerConnectGate::AccessDenied;
+    }
+    if (age_ms < warmup_ms) {
+        return ServerConnectGate::WarmingUp;
+    }
+    return ServerConnectGate::Ready;
+}
+
 } // namespace fgb::steamvr

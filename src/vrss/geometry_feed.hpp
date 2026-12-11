@@ -14,9 +14,10 @@
 // 等新数据到了再替换。
 //
 // 【多久导一次】
-// 一轮 SteamVR 会话只导一次：会话内头显、IPD 都不会变，重复跑导出器（每次一个新
-// 进程去 VR_Init）只是白耗几百毫秒并刷满日志。会话身份 = vrserver.exe 的 PID +
-// 启动时间，SteamVR 重启后才会重新导出。
+// 一轮 SteamVR 会话只导一次：会话内头显、IPD 都不会变，重复连接 OpenVR 只是
+// 白耗资源并干扰刚启动的 vrserver.exe。会话身份 = vrserver.exe 的 PID + 启动时间，
+// 且必须在 vrserver.exe 渡过启动稳定窗、权限可达后才通过进程内共享 OpenVR
+// 租约读取；SteamVR 重启后才会重新获取。
 #pragma once
 
 #include "vrss/geometry.hpp"

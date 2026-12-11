@@ -39,4 +39,18 @@ private:
     std::uint64_t gone_since_ms_ = 0;
 };
 
+// 先开 FGB 再启动 SteamVR 时，vrserver.exe 刚创建的头几秒正在加载驱动与初始化 IPC；
+// 这段窗口里直接 VR_Init 或跨权限硬撞极易干扰 SteamVR 客户端通道。
+inline constexpr std::uint64_t kSteamVrWarmupMs = 6000;
+
+enum class ServerConnectGate {
+    NotRunning,
+    AccessDenied,
+    WarmingUp,
+    Ready,
+};
+
+ServerConnectGate evaluate_server_gate(bool running, bool access_denied, std::uint64_t age_ms,
+                                       std::uint64_t warmup_ms = kSteamVrWarmupMs) noexcept;
+
 } // namespace fgb::steamvr
