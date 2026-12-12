@@ -1,12 +1,15 @@
 #include "params/oscquery.hpp"
 
+#include "base/json_value.hpp"
 #include "base/log.hpp"
 #include "net/http_client.hpp"
 #include "net/mdns.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -28,35 +31,20 @@ std::string lower_ascii(std::string_view text) {
     return out;
 }
 
-void append_utf8(std::string& out, std::uint32_t code) {
-    if (code <= 0x7F) {
-        out.push_back(static_cast<char>(code));
-    } else if (code <= 0x7FF) {
-        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-    } else if (code <= 0xFFFF) {
-        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (code >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+bool number_to_int(double number, int& out) noexcept {
+    if (!std::isfinite(number)) {
+        return false;
     }
-}
-
-int hex_digit(char c) noexcept {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
+    const double truncated = std::trunc(number);
+    if (truncated != number) {
+        return false;
     }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
+    if (number < static_cast<double>(std::numeric_limits<int>::min()) ||
+        number > static_cast<double>(std::numeric_limits<int>::max())) {
+        return false;
     }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
+    out = static_cast<int>(number);
+    return true;
 }
 
 // OSCQuery 节点只用到 FULL_PATH / TYPE / ACCESS / VALUE / CONTENTS；
@@ -76,388 +64,82 @@ struct Node {
     std::vector<Node> children;
 };
 
-class Parser {
-public:
-    explicit Parser(std::string_view text) : text_(text) {}
-
-    bool parse(Node& root) {
-        skip_ws();
-        if (!parse_object(root, 0)) {
-            return false;
-        }
-        skip_ws();
-        return pos_ == text_.size();
-    }
-
-    const std::string& error() const noexcept { return error_; }
-
-private:
-    void skip_ws() noexcept {
-        while (pos_ < text_.size() &&
-               std::isspace(static_cast<unsigned char>(text_[pos_])) != 0) {
-            ++pos_;
+void capture_scalar_value(const json::Value& value, Node& node) {
+    if (value.is_string()) {
+        node.value_string = value.string;
+    } else if (value.is_bool()) {
+        node.value_bool     = value.boolean;
+        node.has_bool_value = true;
+    } else if (value.is_number()) {
+        int as_int = 0;
+        if (number_to_int(value.number, as_int)) {
+            node.value_int     = as_int;
+            node.has_int_value = true;
         }
     }
+}
 
-    bool fail(std::string_view message) {
-        if (error_.empty()) {
-            error_.assign(message);
-        }
+bool value_to_node(const json::Value& value, Node& node, std::string& error, int depth = 0) {
+    if (depth > 64) {
+        error = "JSON 嵌套过深";
         return false;
     }
-
-    bool expect(char c) {
-        skip_ws();
-        if (pos_ >= text_.size() || text_[pos_] != c) {
-            return fail("JSON 结构不完整");
-        }
-        ++pos_;
-        return true;
+    if (!value.is_object()) {
+        error = "期望 JSON 对象";
+        return false;
     }
-
-    bool parse_string(std::string& out) {
-        skip_ws();
-        if (pos_ >= text_.size() || text_[pos_] != '"') {
-            return fail("期望字符串");
-        }
-        ++pos_;
-        out.clear();
-        while (pos_ < text_.size()) {
-            const char c = text_[pos_++];
-            if (c == '"') {
-                return true;
-            }
-            if (c != '\\') {
-                out.push_back(c);
-                continue;
-            }
-            if (pos_ >= text_.size()) {
-                return fail("字符串转义不完整");
-            }
-            const char escape = text_[pos_++];
-            switch (escape) {
-            case '"':
-            case '\\':
-            case '/':
-                out.push_back(escape);
-                break;
-            case 'b':
-                out.push_back('\b');
-                break;
-            case 'f':
-                out.push_back('\f');
-                break;
-            case 'n':
-                out.push_back('\n');
-                break;
-            case 'r':
-                out.push_back('\r');
-                break;
-            case 't':
-                out.push_back('\t');
-                break;
-            case 'u': {
-                std::uint32_t code = 0;
-                for (int i = 0; i < 4; ++i) {
-                    if (pos_ >= text_.size() || hex_digit(text_[pos_]) < 0) {
-                        return fail("\\u 转义不完整");
-                    }
-                    code = (code << 4) | static_cast<std::uint32_t>(hex_digit(text_[pos_++]));
-                }
-                // 代理对：高代理后面必须跟 \\uDC00-\\uDFFF
-                if (code >= 0xD800 && code <= 0xDBFF && pos_ + 6 <= text_.size() &&
-                    text_[pos_] == '\\' && text_[pos_ + 1] == 'u') {
-                    std::uint32_t low = 0;
-                    bool ok          = true;
-                    for (int i = 0; i < 4; ++i) {
-                        const int digit = hex_digit(text_[pos_ + 2 + static_cast<std::size_t>(i)]);
-                        if (digit < 0) {
-                            ok = false;
-                            break;
-                        }
-                        low = (low << 4) | static_cast<std::uint32_t>(digit);
-                    }
-                    if (ok && low >= 0xDC00 && low <= 0xDFFF) {
-                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                        pos_ += 6;
-                    }
-                }
-                append_utf8(out, code);
-                break;
-            }
-            default:
-                out.push_back(escape);
-                break;
-            }
-        }
-        return fail("字符串没有结束引号");
-    }
-
-    bool parse_int(int& out) {
-        skip_ws();
-        const std::size_t begin = pos_;
-        if (pos_ < text_.size() && (text_[pos_] == '-' || text_[pos_] == '+')) {
-            ++pos_;
-        }
-        while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
-            ++pos_;
-        }
-        if (begin == pos_) {
-            return fail("期望整数");
-        }
-        int value = 0;
-        for (std::size_t i = begin; i < pos_; ++i) {
-            const char c = text_[i];
-            if (c >= '0' && c <= '9') {
-                value = value * 10 + (c - '0');
-            }
-        }
-        out = (text_[begin] == '-') ? -value : value;
-        return true;
-    }
-
-    bool skip_value(int depth) {
-        if (depth > 64) {
-            return fail("JSON 嵌套过深");
-        }
-        skip_ws();
-        if (pos_ >= text_.size()) {
-            return fail("JSON 值缺失");
-        }
-        const char c = text_[pos_];
-        if (c == '"') {
-            std::string ignored;
-            return parse_string(ignored);
-        }
-        if (c == '{') {
-            ++pos_;
-            skip_ws();
-            if (pos_ < text_.size() && text_[pos_] == '}') {
-                ++pos_;
-                return true;
-            }
-            for (;;) {
-                std::string key;
-                if (!parse_string(key) || !expect(':')) {
-                    return false;
-                }
-                if (!skip_value(depth + 1)) {
-                    return false;
-                }
-                skip_ws();
-                if (pos_ < text_.size() && text_[pos_] == ',') {
-                    ++pos_;
-                    continue;
-                }
-                return expect('}');
-            }
-        }
-        if (c == '[') {
-            ++pos_;
-            skip_ws();
-            if (pos_ < text_.size() && text_[pos_] == ']') {
-                ++pos_;
-                return true;
-            }
-            for (;;) {
-                if (!skip_value(depth + 1)) {
-                    return false;
-                }
-                skip_ws();
-                if (pos_ < text_.size() && text_[pos_] == ',') {
-                    ++pos_;
-                    continue;
-                }
-                return expect(']');
-            }
-        }
-        // true / false / null / 数字：扫到分隔符即可
-        const std::size_t begin = pos_;
-        while (pos_ < text_.size()) {
-            const char d = text_[pos_];
-            if (d == ',' || d == '}' || d == ']' || std::isspace(static_cast<unsigned char>(d)) != 0) {
-                break;
-            }
-            ++pos_;
-        }
-        return pos_ > begin;
-    }
-
-    bool parse_bool_token(bool& out) {
-        skip_ws();
-        if (pos_ + 4 <= text_.size() && text_.compare(pos_, 4, "true") == 0) {
-            pos_ += 4;
-            out = true;
-            return true;
-        }
-        if (pos_ + 5 <= text_.size() && text_.compare(pos_, 5, "false") == 0) {
-            pos_ += 5;
-            out = false;
-            return true;
-        }
-        return fail("期望布尔值");
-    }
-
-    // 捕获字符串、布尔值或整数（VALUE:["avtr_..."] / VALUE:[true] / VALUE:[1] / VALUE:"..."）
-    bool parse_value_capture(Node& node) {
-        node.has_bool_value = false;
-        node.has_int_value  = false;
-        skip_ws();
-        if (pos_ < text_.size() && text_[pos_] == '"') {
-            return parse_string(node.value_string);
-        }
-        if (pos_ < text_.size() && (text_[pos_] == 't' || text_[pos_] == 'f')) {
-            if (!parse_bool_token(node.value_bool)) {
+    for (const auto& [key, entry] : value.object) {
+        if (key == "FULL_PATH") {
+            if (!entry.is_string()) {
+                error = "FULL_PATH 期望字符串";
                 return false;
             }
-            node.has_bool_value = true;
-            return true;
-        }
-        if (pos_ < text_.size() && (text_[pos_] == '-' || (text_[pos_] >= '0' && text_[pos_] <= '9'))) {
-            const std::size_t saved = pos_;
-            int v                   = 0;
-            if (parse_int(v) && (pos_ >= text_.size() || text_[pos_] != '.')) {
-                node.value_int     = v;
-                node.has_int_value = true;
-                return true;
-            }
-            pos_ = saved;
-            return skip_value(1);
-        }
-        if (pos_ < text_.size() && text_[pos_] == '[') {
-            ++pos_;
-            skip_ws();
-            bool captured = false;
-            if (pos_ < text_.size() && text_[pos_] == '"') {
-                captured = parse_string(node.value_string);
-                if (!captured) {
-                    return false;
-                }
-            } else if (pos_ < text_.size() && (text_[pos_] == 't' || text_[pos_] == 'f')) {
-                if (!parse_bool_token(node.value_bool)) {
-                    return false;
-                }
-                node.has_bool_value = true;
-                captured            = true;
-            } else if (pos_ < text_.size() &&
-                       (text_[pos_] == '-' || (text_[pos_] >= '0' && text_[pos_] <= '9'))) {
-                const std::size_t saved = pos_;
-                int v                   = 0;
-                if (parse_int(v) && (pos_ >= text_.size() || text_[pos_] != '.')) {
-                    node.value_int     = v;
-                    node.has_int_value = true;
-                    captured           = true;
-                } else {
-                    pos_ = saved;
-                }
-            }
-            skip_ws();
-            if (captured && pos_ < text_.size() && text_[pos_] == ',') {
-                ++pos_;
-                skip_ws();
-            }
-            while (pos_ < text_.size() && text_[pos_] != ']') {
-                if (!skip_value(1)) {
-                    return false;
-                }
-                skip_ws();
-                if (pos_ < text_.size() && text_[pos_] == ',') {
-                    ++pos_;
-                    skip_ws();
-                }
-            }
-            return expect(']');
-        }
-        return skip_value(1);
-    }
-
-    bool parse_contents(Node& node, int depth) {
-        skip_ws();
-        if (pos_ >= text_.size() || text_[pos_] != '{') {
-            return skip_value(depth + 1);
-        }
-        ++pos_;
-        skip_ws();
-        if (pos_ < text_.size() && text_[pos_] == '}') {
-            ++pos_;
-            return true;
-        }
-        for (;;) {
-            std::string key;
-            if (!parse_string(key) || !expect(':')) {
+            node.full_path = entry.string;
+        } else if (key == "TYPE") {
+            if (!entry.is_string()) {
+                error = "TYPE 期望字符串";
                 return false;
             }
-            Node child;
-            if (!parse_object(child, depth + 1)) {
+            node.type = entry.string;
+        } else if (key == "ACCESS") {
+            if (!entry.is_number() || !number_to_int(entry.number, node.access)) {
+                error = "ACCESS 期望有效整数";
                 return false;
             }
-            node.children.push_back(std::move(child));
-            skip_ws();
-            if (pos_ < text_.size() && text_[pos_] == ',') {
-                ++pos_;
-                continue;
+            node.has_access = true;
+        } else if (key == "VALUE") {
+            node.has_bool_value = false;
+            node.has_int_value  = false;
+            node.value_string.clear();
+            if (entry.is_array()) {
+                if (!entry.array.empty()) {
+                    capture_scalar_value(entry.array.front(), node);
+                }
+            } else {
+                capture_scalar_value(entry, node);
             }
-            return expect('}');
+        } else if (key == "CONTENTS" && entry.is_object()) {
+            node.children.reserve(entry.object.size());
+            for (const auto& [child_key, child_val] : entry.object) {
+                (void)child_key;
+                Node child;
+                if (!value_to_node(child_val, child, error, depth + 1)) {
+                    return false;
+                }
+                node.children.push_back(std::move(child));
+            }
         }
     }
+    return true;
+}
 
-    bool parse_object(Node& node, int depth) {
-        if (depth > 64) {
-            return fail("JSON 嵌套过深");
-        }
-        if (!expect('{')) {
-            return false;
-        }
-        skip_ws();
-        if (pos_ < text_.size() && text_[pos_] == '}') {
-            ++pos_;
-            return true;
-        }
-        for (;;) {
-            std::string key;
-            if (!parse_string(key)) {
-                return false;
-            }
-            if (!expect(':')) {
-                return false;
-            }
-            if (key == "FULL_PATH") {
-                if (!parse_string(node.full_path)) {
-                    return false;
-                }
-            } else if (key == "TYPE") {
-                if (!parse_string(node.type)) {
-                    return false;
-                }
-            } else if (key == "ACCESS") {
-                if (!parse_int(node.access)) {
-                    return false;
-                }
-                node.has_access = true;
-            } else if (key == "VALUE") {
-                if (!parse_value_capture(node)) {
-                    return false;
-                }
-            } else if (key == "CONTENTS") {
-                if (!parse_contents(node, depth)) {
-                    return false;
-                }
-            } else if (!skip_value(depth + 1)) {
-                return false;
-            }
-            skip_ws();
-            if (pos_ < text_.size() && text_[pos_] == ',') {
-                ++pos_;
-                continue;
-            }
-            return expect('}');
-        }
+bool parse_node(std::string_view text, Node& root, std::string& error) {
+    json::Value parsed;
+    if (!json::parse(text, parsed, error)) {
+        return false;
     }
-
-    std::string_view text_;
-    std::size_t pos_ = 0;
-    std::string error_;
-};
+    return value_to_node(parsed, root, error, 0);
+}
 
 const Node* find_node(const Node& node, std::string_view path) {
     if (node.full_path == path) {
@@ -568,9 +250,10 @@ bool parse_oscquery_tree(std::string_view json, AvatarConfig& out, std::string& 
     error.clear();
 
     Node root;
-    Parser parser{json};
-    if (!parser.parse(root)) {
-        error = parser.error().empty() ? "OSCQuery JSON 解析失败" : parser.error();
+    if (!parse_node(json, root, error)) {
+        if (error.empty()) {
+            error = "OSCQuery JSON 解析失败";
+        }
         return false;
     }
 
@@ -612,8 +295,8 @@ bool parse_oscquery_tree(std::string_view json, AvatarConfig& out, std::string& 
 bool parse_oscquery_avatar_change(std::string_view json, std::string& id) {
     id.clear();
     Node root;
-    Parser parser{json};
-    if (!parser.parse(root)) {
+    std::string ignored_error;
+    if (!parse_node(json, root, ignored_error)) {
         return false;
     }
     const Node* change = find_node(root, "/avatar/change");
@@ -627,8 +310,8 @@ bool parse_oscquery_avatar_change(std::string_view json, std::string& id) {
 bool parse_oscquery_full_face_tracking(std::string_view json, bool& enabled) {
     enabled = false;
     Node root;
-    Parser parser{json};
-    if (!parser.parse(root)) {
+    std::string ignored_error;
+    if (!parse_node(json, root, ignored_error)) {
         return false;
     }
     const Node* node = find_node_ci(root, "/avatar/avatarfullfacetracking");

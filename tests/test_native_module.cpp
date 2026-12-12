@@ -8,12 +8,14 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace fgb;
@@ -656,4 +658,40 @@ FGB_TEST(native_module_rejects_dll_without_export) {
     NativeModuleSource source{config};
     FGB_CHECK(!source.start());
     FGB_CHECK(!source.last_error().empty());
+}
+
+FGB_TEST(native_module_status_reads_are_thread_safe_during_updates) {
+    const fs::path status_dll = exe_dir() / "fgb-test-status-cycle.dll";
+    if (!fs::exists(status_dll)) {
+        return;
+    }
+    NativeSourceConfig config;
+    config.dll         = status_dll;
+    config.module_id   = "com.fgbbridge.test.statuscycle";
+    config.module_name = "Status Cycle";
+    config.tick_hz     = 1000;
+
+    NativeModuleSource source{config};
+    FGB_CHECK(source.start());
+
+    std::atomic<bool> done{false};
+    std::size_t reads = 0;
+    std::thread reader([&] {
+        while (!done.load(std::memory_order_relaxed)) {
+            const auto st = source.module_status();
+            if (st.has_value()) {
+                reads += st->error.size() + 1;
+            }
+            (void)source.last_error();
+        }
+    });
+
+    FaceFrame frame;
+    for (int i = 0; i < 400; ++i) {
+        source.poll(frame);
+    }
+    done.store(true, std::memory_order_relaxed);
+    reader.join();
+    source.stop();
+    FGB_CHECK(reads > 0);
 }

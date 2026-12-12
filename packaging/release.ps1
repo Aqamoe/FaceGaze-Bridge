@@ -126,11 +126,15 @@ if (-not (Test-Path $sdkZip)) { throw "找不到 SDK 包：$sdkZip" }
 # CI 没有 VRCFT 安装目录，把运行时压缩包作为 release 资产带出去，后续 tag
 # 构建就能直接复用（release.yml 会优先下载它）。
 $runtimeZipOut = Join-Path $OutputDir "vrcft-runtime.zip"
-Compress-Archive -Path (Join-Path $runtimeDest "*") -DestinationPath $runtimeZipOut -Force
+$archives = @($setup, $sdkZip)
+if ((-not $SkipRuntime) -and (Test-Path $runtimeDest) -and ((Get-ChildItem -Path $runtimeDest -Force | Measure-Object).Count -gt 0)) {
+    Compress-Archive -Path (Join-Path $runtimeDest "*") -DestinationPath $runtimeZipOut -Force
+    $archives += $runtimeZipOut
+}
 
 $sumFile = Join-Path $OutputDir "SHA256SUMS.txt"
 $lines = @()
-foreach ($file in @($setup, $runtimeZipOut, $sdkZip)) {
+foreach ($file in $archives) {
     $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
     $lines += "$hash  $([System.IO.Path]::GetFileName($file))"
 }
@@ -138,7 +142,9 @@ Set-Content -Path $sumFile -Value $lines -Encoding ascii
 
 Write-Host ""
 Write-Host "安装包：$setup（$([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB）"
-Write-Host "运行时：$runtimeZipOut"
+if (Test-Path $runtimeZipOut) {
+    Write-Host "运行时：$runtimeZipOut"
+}
 Write-Host "SDK：$sdkZip"
 Write-Host "校验和：$sumFile"
 

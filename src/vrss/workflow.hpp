@@ -94,6 +94,9 @@ private:
     std::thread area_worker_;
     std::thread identity_worker_;
     std::atomic<bool> busy_{false};
+    std::atomic<bool> area_busy_{false};
+    std::atomic<bool> identity_busy_{false};
+    std::atomic<bool> stop_busy_{false};
     std::atomic<bool> cancel_{false};
     bool enabled_           = false;
     int port_               = 5556;

@@ -57,8 +57,15 @@ private:
         have_env_  = false;
     }
 
-    SeqLock<GazeProfile> profile_snapshot_{};
+    struct ProfileSnapshot {
+        std::uint64_t epoch = 0;
+        GazeProfile profile{};
+    };
+
+    SeqLock<ProfileSnapshot> profile_snapshot_{};
+    std::atomic<std::uint64_t> profile_epoch_{0};
     GazeProfile engine_copy_{};   // 只由引擎线程读写：读快照失败时沿用上一帧
+    std::uint64_t engine_epoch_ = 0;
     // 几何会被自动检测线程热更新（换头显 / 调 IPD 不用重启引擎），
     // 读侧每帧 load 一次，整块值语义，不需要 seqlock 的重试与"读到半截"风险。
     std::atomic<GazeProjection> projection_{GazeProjection{}};

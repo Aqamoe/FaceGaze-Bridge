@@ -214,8 +214,11 @@ void OpenVrGazeSink::set_config(const OpenVrSinkConfig& config) noexcept {
     }
     enabled_flag_.store(config.enabled, std::memory_order_release);
     if (!config.enabled) {
+        disabled_shm_dirty_.store(true, std::memory_order_release);
         submitting_flag_.store(false, std::memory_order_release);
         write_disabled_shm();
+    } else {
+        disabled_shm_dirty_.store(true, std::memory_order_release);
     }
     trigger_probe();
 }
@@ -357,8 +360,12 @@ void OpenVrGazeSink::monitor_loop() {
             }
         }
 
+        // 关闭状态下延长后台探测周期（2s），避免闲置时高频枚举进程与读盘；
+        // set_config / trigger_probe / stop 会立刻唤醒。
+        const auto wait_interval =
+            enabled ? std::chrono::milliseconds(250) : std::chrono::milliseconds(2000);
         std::unique_lock<std::mutex> lock(probe_mutex_);
-        probe_cv_.wait_for(lock, std::chrono::milliseconds(250), [this] {
+        probe_cv_.wait_for(lock, wait_interval, [this] {
             return stop_monitor_.load(std::memory_order_acquire) || probe_wake_;
         });
     }
@@ -475,6 +482,19 @@ bool OpenVrGazeSink::build_payload(const GazeState& gaze, std::uint64_t now_ns,
 void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint64_t now_ns) {
     (void)frame;
 
+    // 默认关闭时的 120 Hz 热路径零锁快返：仅在首次切入关闭态时同步一次 SHM 与状态。
+    if (!started_ || !enabled_flag_.load(std::memory_order_acquire)) {
+        if (disabled_shm_dirty_.exchange(false, std::memory_order_acq_rel)) {
+            submitting_flag_.store(false, std::memory_order_release);
+            write_disabled_shm();
+            std::lock_guard<std::mutex> lock(mutex_);
+            status_.enabled = config_.enabled;
+            status_.active  = false;
+            status_.reason  = OpenVrNoData::Disabled;
+        }
+        return;
+    }
+
     OpenVrSinkConfig cfg;
     std::uint64_t interval_ns = 0;
     {
@@ -483,13 +503,8 @@ void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::
         interval_ns = interval_ns_;
     }
 
-    if (!started_ || !cfg.enabled) {
-        submitting_flag_.store(false, std::memory_order_release);
-        write_disabled_shm();
-        std::lock_guard<std::mutex> lock(mutex_);
-        status_.enabled = cfg.enabled;
-        status_.active  = false;
-        status_.reason  = OpenVrNoData::Disabled;
+    if (!cfg.enabled) {
+        disabled_shm_dirty_.store(true, std::memory_order_release);
         return;
     }
 

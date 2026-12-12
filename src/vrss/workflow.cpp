@@ -181,6 +181,10 @@ void Workflow::request_launch_vrchat() {
 }
 
 void Workflow::apply_area(float percent) {
+    // 已有写盘/UAC 在途时拒绝重入，不在 120 Hz 引擎线程上同步 join 阻塞主循环。
+    if (area_busy_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
     if (area_worker_.joinable()) {
         area_worker_.join();
     }
@@ -193,17 +197,23 @@ void Workflow::apply_area(float percent) {
     area_worker_ = std::thread([this, percent] {
         std::string error;
         const bool ok = runtime_.set_area(percent, error);
-        std::lock_guard<std::mutex> lock(mutex_);
-        snap_.area_state  = ok ? "applied" : "failed";
-        snap_.area_detail = ok ? "范围已写入；重启 VRChat 后生效"
-                               : ("写入失败：" + error);
-        if (ok) {
-            area_applied_percent_ = percent;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.area_state  = ok ? "applied" : "failed";
+            snap_.area_detail = ok ? "范围已写入；重启 VRChat 后生效"
+                                   : ("写入失败：" + error);
+            if (ok) {
+                area_applied_percent_ = percent;
+            }
         }
+        area_busy_.store(false, std::memory_order_release);
     });
 }
 
 void Workflow::clear_identity() {
+    if (identity_busy_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
     if (identity_worker_.joinable()) {
         identity_worker_.join();
     }
@@ -211,12 +221,15 @@ void Workflow::clear_identity() {
         std::string error;
         const bool ok = clear_persistent_identity(error);
         const PersistentIdentity state = persistent_identity();
-        std::lock_guard<std::mutex> lock(mutex_);
-        snap_.identity  = state;
-        identity_ready_ = false;
-        if (!ok) {
-            snap_.last_error = "清除持久身份失败：" + error;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.identity  = state;
+            identity_ready_ = false;
+            if (!ok) {
+                snap_.last_error = "清除持久身份失败：" + error;
+            }
         }
+        identity_busy_.store(false, std::memory_order_release);
     });
 }
 
@@ -228,20 +241,26 @@ void Workflow::stop() {
     cancel_ = true;
     // 用户显式停止：本轮 SteamVR 会话内不要再自动拉起，否则"停止"形同虚设。
     auto_session_ = true;
+    if (stop_busy_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
     if (stopper_.joinable()) {
         stopper_.join();
     }
     stopper_ = std::thread([this] {
         std::string error;
         runtime_.stop_provider(error);
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& step : snap_.steps) {
-            step.state  = StepState::Pending;
-            step.detail.clear();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto& step : snap_.steps) {
+                step.state  = StepState::Pending;
+                step.detail.clear();
+            }
+            snap_.provider = ProviderStatus{};
+            snap_.state    = "stopped";
+            snap_.last_error = error;
         }
-        snap_.provider = ProviderStatus{};
-        snap_.state    = "stopped";
-        snap_.last_error = error;
+        stop_busy_.store(false, std::memory_order_release);
     });
 }
 

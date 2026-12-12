@@ -541,3 +541,34 @@ FGB_TEST(face_filter_freezes_gaze_while_blinking) {
     ungated.process(back2);
     FGB_CHECK(back2.eyes.left.gazePitchYawDeg.x > 1.0f); // 还在回味这段污染
 }
+
+FGB_TEST(face_filter_syncs_gaze_dir_when_filtering_non_blinking) {
+    OneEuroConfig config;
+    config.min_cutoff = 0.5f;
+    FaceFilter filter(config);
+    filter.set_enabled(true);
+    filter.set_blink_gate(0.25f);
+
+    // 首帧在原点预热
+    FaceFrame prime = eye_frame(1.0f);
+    filter.process(prime);
+
+    // 睁眼状态下偏转视角，非眨眼平滑后 gazeDirLocal 必须与 gazePitchYawDeg 严格同步
+    FaceFrame turned = eye_frame(1.0f);
+    turned.eyes.left.gazePitchYawDeg  = Vec2{18.0f, -12.0f};
+    turned.eyes.right.gazePitchYawDeg = Vec2{18.0f, -12.0f};
+    turned.eyes.left.gazeDirLocal     = pitch_yaw_deg_to_dir(18.0f, -12.0f);
+    turned.eyes.right.gazeDirLocal    = turned.eyes.left.gazeDirLocal;
+    turned.eyes.left.pupilValid       = false;
+    turned.eyes.left.pupilDiameterMm  = 4.2f;
+    filter.process(turned);
+
+    const Vec3 expected_dir =
+        pitch_yaw_deg_to_dir(turned.eyes.left.gazePitchYawDeg.x, turned.eyes.left.gazePitchYawDeg.y);
+    FGB_CHECK(turned.eyes.left.gazePitchYawDeg.x < 18.0f); // 确已参与平滑而非直通
+    FGB_CHECK_NEAR(turned.eyes.left.gazeDirLocal.x, expected_dir.x, 1e-5);
+    FGB_CHECK_NEAR(turned.eyes.left.gazeDirLocal.y, expected_dir.y, 1e-5);
+    FGB_CHECK_NEAR(turned.eyes.left.gazeDirLocal.z, expected_dir.z, 1e-5);
+    // 无效属性不该被滤波器改动
+    FGB_CHECK_NEAR(turned.eyes.left.pupilDiameterMm, 4.2f, 1e-6);
+}

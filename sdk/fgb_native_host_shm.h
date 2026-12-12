@@ -24,7 +24,7 @@
 #include <stdint.h>
 
 #define FGB_HOST_SHM_MAGIC 0x48424746u /* "FGBH" little-endian */
-#define FGB_HOST_SHM_VERSION 1u
+#define FGB_HOST_SHM_VERSION 2u
 #define FGB_HOST_SHM_SLOTS 2u
 #define FGB_HOST_SHM_MAX_SHAPES 88u
 #define FGB_HOST_SHM_ERROR_MAX 256u
@@ -64,6 +64,8 @@ typedef struct FgbNativeHostEyeV1 {
     uint64_t openness_ts_ns;
     uint64_t pupil_ts_ns;
     uint64_t gaze_ts_ns;
+    uint32_t openness_valid;
+    uint32_t pupil_valid;
 } FgbNativeHostEyeV1;
 
 typedef struct FgbNativeHostGazeSampleV1 {

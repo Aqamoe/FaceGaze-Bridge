@@ -2,6 +2,7 @@
 
 #include "base/hash.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "config/ini.hpp"
 #include "net/http_client.hpp"
 
@@ -235,11 +236,11 @@ bool installed_copy(const std::filesystem::path& exe_dir, std::filesystem::path*
 }
 
 std::filesystem::path default_data_dir() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{std::string{local}} / "FaceGazeBridge";
+    return local / "FaceGazeBridge";
 }
 
 Manager::Manager(std::filesystem::path data_dir, std::filesystem::path exe_dir,

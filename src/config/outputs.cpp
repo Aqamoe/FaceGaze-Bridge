@@ -334,11 +334,11 @@ std::filesystem::path find_profile(const std::filesystem::path& dir, std::string
 } // namespace
 
 std::filesystem::path default_outputs_path() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "outputs.ini";
+    return local / "FaceGazeBridge" / "outputs.ini";
 }
 
 bool parse_target(std::string_view text, std::string& host, std::uint16_t& port) noexcept {
@@ -529,11 +529,11 @@ bool save_outputs(const std::filesystem::path& path, const OutputOptions& option
 }
 
 std::filesystem::path default_profiles_dir() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "outputs-profiles";
+    return local / "FaceGazeBridge" / "outputs-profiles";
 }
 
 std::filesystem::path path_from_utf8(std::string_view text) {

@@ -38,7 +38,7 @@ public:
     std::size_t total_frames() const noexcept { return total_; }
 
 private:
-    bool load_next() noexcept;
+    bool load_next(bool* wrapped = nullptr) noexcept;
     std::uint64_t due_ns() const noexcept;
 
     ReplayConfig config_;
@@ -49,6 +49,7 @@ private:
     SeqLock<FaceFrame> snapshot_{};
 
     std::vector<std::byte> payload_;
+    std::size_t payload_len_ = 0;
     std::uint64_t next_ts_ = 0;
     bool have_next_        = false;
     bool finished_         = false;

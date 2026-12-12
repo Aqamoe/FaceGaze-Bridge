@@ -118,6 +118,7 @@ private:
 
     std::atomic<bool> stop_monitor_{false};
     std::atomic<bool> enabled_flag_{false};
+    std::atomic<bool> disabled_shm_dirty_{true};
     std::atomic<bool> submitting_flag_{false};
     std::atomic<bool> steamvr_running_{false};
     std::atomic<bool> steamvr_quit_seen_{false};

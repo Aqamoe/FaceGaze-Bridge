@@ -67,12 +67,7 @@ void write_sidecar(const std::filesystem::path& dump_path, const char* reason,
         }
         wchar_t module[MAX_PATH]{};
         if (::GetModuleFileNameW(nullptr, module, MAX_PATH) > 0) {
-            std::wstring wide(module);
-            out << "module: ";
-            for (const wchar_t c : wide) {
-                out << static_cast<char>(c < 128 ? c : '?');
-            }
-            out << "\n";
+            out << "module: " << fgb::paths::narrow(module) << "\n";
         }
         out.flush();
     } catch (...) {
@@ -137,11 +132,11 @@ LONG WINAPI unhandled_filter(EXCEPTION_POINTERS* info) {
 } // namespace
 
 std::filesystem::path default_crash_dir() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "crashes";
+    return local / "FaceGazeBridge" / "crashes";
 }
 
 void install(const std::filesystem::path& crash_dir, std::string_view version) {

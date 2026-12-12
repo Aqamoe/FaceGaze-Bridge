@@ -4,6 +4,7 @@
 #include "base/json.hpp"
 #include "base/json_value.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "base/version.hpp"
 #include "fgb_module_api.h"
 #include "net/http_client.hpp"
@@ -428,11 +429,11 @@ bool verify_native_package(const std::filesystem::path& root, const NativeEntry&
 }
 
 std::filesystem::path default_native_library_cache_path() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "native-library.json";
+    return local / "FaceGazeBridge" / "native-library.json";
 }
 
 NativeLibrary::NativeLibrary(ModuleRegistry* registry, std::filesystem::path cache_path)

@@ -65,6 +65,7 @@ private:
         std::string out;        // 待发送字节：对端读得慢时不能把引擎主循环卡住
         std::size_t out_sent = 0;
         bool upgraded     = false;
+        bool in_fragment  = false;
         bool dead         = false;
         bool close_after_send = false; // HTTP/Close 帧发完就关，不能提前丢掉缓冲
     };

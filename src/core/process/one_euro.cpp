@@ -118,6 +118,9 @@ void FaceFilter::process(FaceFrame& frame) noexcept {
     // 顺带的效果：这段时间头像的 eye look 也不动。眼睑是闭着的，眼睛本身看不见，
     // 所以这比"眼睛在闭着的眼皮底下乱窜"更接近真实。
     const auto filter_eye = [this](OneEuroFilter& fx, OneEuroFilter& fy, EyeState& eye) {
+        if (!eye.gazeValid) {
+            return;
+        }
         const bool blinking = blink_gate_ > 0.0f && eye.opennessValid &&
                               eye.openness < blink_gate_;
         if (blinking && fx.primed() && fy.primed()) {
@@ -129,16 +132,25 @@ void FaceFilter::process(FaceFrame& frame) noexcept {
         }
         eye.gazePitchYawDeg.y = fx.filter(eye.gazePitchYawDeg.y);
         eye.gazePitchYawDeg.x = fy.filter(eye.gazePitchYawDeg.x);
+        eye.gazeDirLocal      = pitch_yaw_deg_to_dir(eye.gazePitchYawDeg.x, eye.gazePitchYawDeg.y);
     };
 
     filter_eye(gaze_left_x_, gaze_left_y_, l);
     filter_eye(gaze_right_x_, gaze_right_y_, r);
 
-    l.openness = openness_left_.filter(l.openness);
-    r.openness = openness_right_.filter(r.openness);
+    if (l.opennessValid) {
+        l.openness = openness_left_.filter(l.openness);
+    }
+    if (r.opennessValid) {
+        r.openness = openness_right_.filter(r.openness);
+    }
 
-    l.pupilDiameterMm = pupil_left_.filter(l.pupilDiameterMm);
-    r.pupilDiameterMm = pupil_right_.filter(r.pupilDiameterMm);
+    if (l.pupilValid) {
+        l.pupilDiameterMm = pupil_left_.filter(l.pupilDiameterMm);
+    }
+    if (r.pupilValid) {
+        r.pupilDiameterMm = pupil_right_.filter(r.pupilDiameterMm);
+    }
 }
 
 } // namespace fgb

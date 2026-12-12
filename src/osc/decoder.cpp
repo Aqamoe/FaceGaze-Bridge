@@ -96,7 +96,15 @@ std::size_t MessageView::byte_size() const noexcept {
                 return 0;
             }
             const std::uint32_t len = read_be32(data_.data() + pos);
-            pos += 4 + pad4(len);
+            pos += 4;
+            if (len > data_.size() - pos) {
+                return 0;
+            }
+            const std::size_t padded = pad4(len);
+            if (padded < len || padded > data_.size() - pos) {
+                return 0;
+            }
+            pos += padded;
             break;
         }
         default:
@@ -152,7 +160,15 @@ std::size_t MessageView::arg_offset(std::size_t index, char& tag) const noexcept
                 return kInvalid;
             }
             const std::uint32_t len = read_be32(data_.data() + pos);
-            pos += 4 + pad4(len);
+            pos += 4;
+            if (len > data_.size() - pos) {
+                return kInvalid;
+            }
+            const std::size_t padded = pad4(len);
+            if (padded < len || padded > data_.size() - pos) {
+                return kInvalid;
+            }
+            pos += padded;
             break;
         }
         default:

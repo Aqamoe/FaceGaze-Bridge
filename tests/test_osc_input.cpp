@@ -202,3 +202,41 @@ FGB_TEST(osc_source_receives_and_maps) {
 
     source.stop();
 }
+
+FGB_TEST(osc_source_eye_openness_only_leaves_gaze_and_pupil_invalid) {
+    OscSourceConfig config;
+    config.port     = static_cast<std::uint16_t>(kTestPort + 1);
+    config.mappings = {
+        {"/lid", "EyeLidLeft", 1.0f, 0.0f, false},
+    };
+
+    OscSource source{config};
+    FGB_CHECK(source.start());
+
+    net::UdpSocket sender;
+    FGB_CHECK(sender.open_sender());
+
+    FaceFrame frame;
+    bool got                     = false;
+    const std::uint64_t deadline = clock::now_ns() + 1'500'000'000ULL;
+    while (clock::now_ns() < deadline) {
+        std::byte buffer[256];
+        osc::BundleWriter writer(buffer);
+        const float v = 0.25f;
+        writer.write_floats("/lid", std::span<const float>{&v, 1});
+        sender.send_to(writer.data(), "127.0.0.1", config.port);
+        if (wait_for_frame(source, frame, 25)) {
+            got = true;
+            break;
+        }
+    }
+    FGB_CHECK(got);
+    if (got) {
+        FGB_CHECK(frame.eyes.left.valid);
+        FGB_CHECK(frame.eyes.left.opennessValid);
+        FGB_CHECK(!frame.eyes.left.gazeValid);
+        FGB_CHECK(!frame.eyes.left.pupilValid);
+        FGB_CHECK(!frame.eyes.right.valid);
+    }
+    source.stop();
+}

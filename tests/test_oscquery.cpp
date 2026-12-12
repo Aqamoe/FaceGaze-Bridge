@@ -366,3 +366,16 @@ FGB_TEST(mdns_prefers_loopback_when_multiple_a_records) {
         FGB_CHECK(services[0].address == "127.0.0.1");
     }
 }
+
+FGB_TEST(oscquery_rejects_invalid_and_overflow_integers) {
+    params::AvatarConfig config;
+    std::string error;
+
+    // 孤立符号和有符号整型溢出都不能静默通过或触发 UB
+    FGB_CHECK(!params::parse_oscquery_tree(
+        R"({"FULL_PATH":"/","ACCESS":+,"CONTENTS":{}})", config, error));
+    FGB_CHECK(!params::parse_oscquery_tree(
+        R"({"FULL_PATH":"/","ACCESS":-,"CONTENTS":{}})", config, error));
+    FGB_CHECK(!params::parse_oscquery_tree(
+        R"({"FULL_PATH":"/","ACCESS":999999999999999,"CONTENTS":{}})", config, error));
+}

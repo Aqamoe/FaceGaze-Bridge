@@ -31,11 +31,15 @@
 #include <WebView2EnvironmentOptions.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using Microsoft::WRL::Callback;
@@ -76,6 +80,14 @@ constexpr ULONGLONG kStableRunMs   = 30000;
 constexpr UINT kTrayCallback = WM_APP + 21;
 // 引擎进程句柄变更有信号时立即唤醒主循环，不用再等 kEngineTimer 的 1 秒轮询
 constexpr UINT kEngineExitedMsg = WM_APP + 22;
+// 后台引擎健康探测结果投递回 UI 线程，避免同步 connect/recv 阻塞窗口消息泵
+constexpr UINT kProbeResultMsg  = WM_APP + 23;
+enum ProbeReason : UINT {
+    kProbeNavigate   = 1,
+    kProbeEnginePoll = 2,
+    kProbeRestart    = 3,
+    kProbeNavError   = 4,
+};
 constexpr UINT kMenuShow     = 501;
 constexpr UINT kMenuEngine   = 502;
 constexpr UINT kMenuRestart  = 503;
@@ -151,7 +163,112 @@ bool http_control(std::uint16_t port, const char* path);
 HRESULT create_environment();
 void attach_webview();
 void navigate_once();
+void do_navigate_now();
 bool spawn_engine(const std::wstring& source);
+
+// 单后台工作线程：把本机 /healthz 探测与 /api/quit|/api/restart 控制请求移出 Win32 消息泵。
+class ShellProbeWorker {
+public:
+    void start(HWND hwnd) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        hwnd_ = hwnd;
+        if (thread_.joinable()) {
+            return;
+        }
+        stop_   = false;
+        thread_ = std::thread([this] { run(); });
+    }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+            hwnd_ = nullptr;
+            jobs_.clear();
+            pending_probe_mask_ = 0;
+        }
+        cv_.notify_one();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    void post_probe(std::uint16_t port, UINT reason, int extra = 0) {
+        const unsigned bit = 1u << (reason & 31u);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stop_ || (pending_probe_mask_ & bit) != 0) {
+                return;
+            }
+            pending_probe_mask_ |= bit;
+            jobs_.push_back(Job{true, port, reason, extra, {}});
+        }
+        cv_.notify_one();
+    }
+
+    void post_control(std::uint16_t port, const char* path) {
+        if (path == nullptr) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stop_) {
+                return;
+            }
+            jobs_.push_back(Job{false, port, 0, 0, path});
+        }
+        cv_.notify_one();
+    }
+
+private:
+    struct Job {
+        bool is_probe      = true;
+        std::uint16_t port = 0;
+        UINT reason        = 0;
+        int extra          = 0;
+        std::string path;
+    };
+
+    void run() {
+        for (;;) {
+            Job job;
+            HWND target = nullptr;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                cv_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
+                if (stop_) {
+                    return;
+                }
+                job = std::move(jobs_.front());
+                jobs_.pop_front();
+                if (job.is_probe) {
+                    pending_probe_mask_ &= ~(1u << (job.reason & 31u));
+                }
+                target = hwnd_;
+            }
+
+            if (job.is_probe) {
+                const bool up = engine_present(job.port);
+                if (target != nullptr) {
+                    const LPARAM payload = MAKELPARAM(up ? 1 : 0, static_cast<WORD>(job.extra));
+                    ::PostMessageW(target, kProbeResultMsg, static_cast<WPARAM>(job.reason), payload);
+                }
+            } else {
+                (void)http_control(job.port, job.path.c_str());
+            }
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<Job> jobs_;
+    unsigned pending_probe_mask_ = 0;
+    HWND hwnd_                   = nullptr;
+    bool stop_                   = true;
+    std::thread thread_;
+};
+
+ShellProbeWorker g_probe_worker;
 
 void set_title(const wchar_t* suffix) {
     if (g_host.hwnd == nullptr) {
@@ -428,7 +545,7 @@ void handle_tray_command(UINT command) {
     case kMenuEngine:
         if (g_host.engine_alive) {
             g_host.stop_requested = true;
-            http_control(g_host.port, "/api/quit");
+            g_probe_worker.post_control(g_host.port, "/api/quit");
         } else if (spawn_engine(g_host.default_source)) {
             g_host.engine_alive = true;
             update_tray_state();
@@ -440,7 +557,7 @@ void handle_tray_command(UINT command) {
     case kMenuRestart:
         if (g_host.engine_alive) {
             // 引擎退出码 3 → on_engine_exit 原地重启，窗口不重新导航
-            http_control(g_host.port, "/api/restart");
+            g_probe_worker.post_control(g_host.port, "/api/restart");
         } else if (spawn_engine(g_host.default_source)) {
             g_host.engine_alive = true;
             update_tray_state();
@@ -469,11 +586,7 @@ void show_tray_menu() {
     ::AppendMenuW(menu, MF_STRING, kMenuShow, text.show);
     ::SetMenuDefaultItem(menu, kMenuShow, FALSE);
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    UINT engine_flags = MF_STRING;
-    if (!g_host.engine_alive) {
-        // 停止/重启只在引擎活着时可用；"启动引擎"则相反
-        engine_flags = MF_STRING | (g_host.engine_alive ? 0 : MF_GRAYED);
-    }
+    const UINT engine_flags = MF_STRING;
     ::AppendMenuW(menu, engine_flags, kMenuEngine,
                   g_host.engine_alive ? text.stop : text.start);
     ::AppendMenuW(menu, MF_STRING | (g_host.engine_alive ? 0 : MF_GRAYED), kMenuRestart,
@@ -545,15 +658,8 @@ void paint_loading(HDC dc, const RECT& client) {
     DeleteObject(status_font);
 }
 
-void navigate_once() {
+void do_navigate_now() {
     if (!g_host.webview) {
-        return;
-    }
-    // 引擎没应答就不导航：错误页会闪一下，而且原来的重试间隔让首屏白等 1.5 s
-    if (g_host.expect_engine && !engine_present(g_host.port)) {
-        set_title(L"等待引擎…");
-        g_host.status = L"正在等待引擎";
-        SetTimer(g_host.hwnd, kRetryTimer, kRetryIntervalMs, nullptr);
         return;
     }
     // 一次只放一个导航。WebView2 冷启动加载页面可能比重试间隔长得多，半路再
@@ -565,6 +671,18 @@ void navigate_once() {
     g_host.navigated_ok = false;
     g_host.navigating   = true;
     g_host.webview->Navigate(g_host.url.c_str());
+}
+
+void navigate_once() {
+    if (!g_host.webview || g_host.navigating) {
+        return;
+    }
+    // 引擎没应答就不导航：探测丢给后台线程，不阻塞 UI 消息泵。
+    if (g_host.expect_engine) {
+        g_probe_worker.post_probe(g_host.port, kProbeNavigate);
+        return;
+    }
+    do_navigate_now();
 }
 
 // ---------- 页面 → 外壳的直连通道（ADR-0051） ----------
@@ -579,7 +697,7 @@ void on_page_message(const std::wstring& command) {
         trace_startup(L"页面请求拉起引擎");
         if (g_host.engine_alive) {
             // 活着就让它自己重启（退出码 3 → 原地拉起），页面不重新导航
-            (void)http_control(g_host.port, "/api/restart");
+            g_probe_worker.post_control(g_host.port, "/api/restart");
             return;
         }
         if (!spawn_engine(g_host.default_source)) {
@@ -656,7 +774,11 @@ void on_controller_ready(unsigned epoch, HRESULT result, ICoreWebView2Controller
     if (SUCCEEDED(g_host.webview->get_Settings(&settings)) && settings) {
         settings->put_AreDefaultContextMenusEnabled(FALSE);
         settings->put_IsStatusBarEnabled(FALSE);
+#ifdef NDEBUG
+        settings->put_AreDevToolsEnabled(FALSE);
+#else
         settings->put_AreDevToolsEnabled(TRUE); // 排障用；产品化时按构建类型关掉
+#endif
         settings->put_IsZoomControlEnabled(FALSE);
         settings->put_IsScriptEnabled(TRUE);
     }
@@ -692,19 +814,7 @@ void on_controller_ready(unsigned epoch, HRESULT result, ICoreWebView2Controller
                     // 把错误码和引擎是否应答记下来，才分得清该修哪一头。
                     COREWEBVIEW2_WEB_ERROR_STATUS code = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                     args->get_WebErrorStatus(&code);
-                    const bool engine_up = engine_present(g_host.port);
-                    if (!g_host.nav_error_logged) {
-                        g_host.nav_error_logged = true;
-                        wchar_t line[192];
-                        std::swprintf(line, 192,
-                                      L"页面加载失败（WebErrorStatus=%d，引擎%s）：重试中",
-                                      static_cast<int>(code), engine_up ? L"已应答" : L"未应答");
-                        trace_startup(line);
-                    }
-                    // 引擎明明在跑还写"等待引擎"会把人带偏，那条路本来是给引擎没起来用的
-                    set_title(engine_up ? L"页面加载失败，重试中…" : L"等待引擎…");
-                    g_host.status = engine_up ? L"正在重新加载页面" : L"正在等待引擎";
-                    SetTimer(g_host.hwnd, kRetryTimer, kRetryIntervalMs, nullptr);
+                    g_probe_worker.post_probe(g_host.port, kProbeNavError, static_cast<int>(code));
                 }
                 return S_OK;
             })
@@ -1287,17 +1397,8 @@ void poll_engine() {
         return;
     }
 
-    // 附着别人起的引擎：只观察、不接管。托盘菜单的状态要跟着变，
-    // 否则用户会对着一个"停止引擎"点下去却什么都没发生。
-    const bool alive = engine_present(g_host.port);
-    if (alive != g_host.engine_alive) {
-        g_host.engine_alive = alive;
-        set_title(alive ? L"" : L"引擎已停止");
-        update_tray_state();
-        if (!alive) {
-            show_tray_balloon(tray_text().stopped);
-        }
-    }
+    // 附着别人起的引擎：后台异步探测，不在 UI 线程阻塞 connect/recv。
+    g_probe_worker.post_probe(g_host.port, kProbeEnginePoll);
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -1316,6 +1417,57 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
 
     switch (message) {
+    case kProbeResultMsg: {
+        const UINT reason  = static_cast<UINT>(wparam);
+        const bool present = LOWORD(lparam) != 0;
+        if (reason == kProbeNavigate) {
+            if (!g_host.webview || g_host.navigated_ok || g_host.navigating) {
+                return 0;
+            }
+            if (present) {
+                do_navigate_now();
+            } else {
+                set_title(L"等待引擎…");
+                g_host.status = L"正在等待引擎";
+                SetTimer(g_host.hwnd, kRetryTimer, kRetryIntervalMs, nullptr);
+            }
+        } else if (reason == kProbeEnginePoll) {
+            if (g_host.engine_owned) {
+                return 0;
+            }
+            if (present != g_host.engine_alive) {
+                g_host.engine_alive = present;
+                set_title(present ? L"" : L"引擎已停止");
+                update_tray_state();
+                if (!present) {
+                    show_tray_balloon(tray_text().stopped);
+                }
+            }
+        } else if (reason == kProbeRestart) {
+            if (present) {
+                set_title(L"");
+                KillTimer(hwnd, kRestartTimer);
+            }
+        } else if (reason == kProbeNavError) {
+            if (g_host.navigated_ok) {
+                return 0;
+            }
+            const int code = static_cast<int>(HIWORD(lparam));
+            if (!g_host.nav_error_logged) {
+                g_host.nav_error_logged = true;
+                wchar_t line[192];
+                std::swprintf(line, 192,
+                              L"页面加载失败（WebErrorStatus=%d，引擎%s）：重试中",
+                              code, present ? L"已应答" : L"未应答");
+                trace_startup(line);
+            }
+            set_title(present ? L"页面加载失败，重试中…" : L"等待引擎…");
+            g_host.status = present ? L"正在重新加载页面" : L"正在等待引擎";
+            SetTimer(g_host.hwnd, kRetryTimer, kRetryIntervalMs, nullptr);
+        }
+        return 0;
+    }
+
     case kTrayCallback:
         switch (LOWORD(lparam)) {
         case WM_LBUTTONUP:
@@ -1350,10 +1502,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         } else if (wparam == kEngineTimer) {
             poll_engine();
         } else if (wparam == kRestartTimer) {
-            if (engine_present(g_host.port)) {
-                set_title(L"");
-                KillTimer(hwnd, kRestartTimer);
-            }
+            g_probe_worker.post_probe(g_host.port, kProbeRestart);
         } else if (wparam == kCrashTimer) {
             // 延迟到期：这时候才真的拉起，让连续的崩溃之间留出退避间隔
             KillTimer(hwnd, kCrashTimer);
@@ -1712,6 +1861,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         }
     }
 
+    g_probe_worker.start(g_host.hwnd);
+
     if (fatal) {
         // 托盘形态下留在托盘里（用户可以重试或退出），窗口形态直接退出
         if (!g_host.tray_mode) {
@@ -1732,6 +1883,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         DispatchMessageW(&message);
     }
 
+    g_probe_worker.stop();
     release_webview();
     remove_tray_icon();
 

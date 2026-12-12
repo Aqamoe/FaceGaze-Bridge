@@ -117,15 +117,21 @@ void VmcSource::handle_message(const osc::MessageView& message) noexcept {
 void VmcSource::handle_blend_value(std::string_view name, float value) noexcept {
     // 眨眼单独走 EyeState：它既是表情也是眼追，塞进形状数组会造成两处真相
     if (name == "eyeBlinkLeft") {
-        pending_.eyes.left.openness  = clamp01(1.0f - value);
-        pending_.eyes.left.valid     = true;
-        pending_.eyes.left.opennessConf = 1.0f;
+        pending_.eyes.left.openness      = clamp01(1.0f - value);
+        pending_.eyes.left.valid         = true;
+        pending_.eyes.left.opennessValid = true;
+        pending_.eyes.left.pupilValid    = false;
+        pending_.eyes.left.gazeValid     = false;
+        pending_.eyes.left.opennessConf  = 1.0f;
         return;
     }
     if (name == "eyeBlinkRight") {
-        pending_.eyes.right.openness    = clamp01(1.0f - value);
-        pending_.eyes.right.valid       = true;
-        pending_.eyes.right.opennessConf = 1.0f;
+        pending_.eyes.right.openness      = clamp01(1.0f - value);
+        pending_.eyes.right.valid         = true;
+        pending_.eyes.right.opennessValid = true;
+        pending_.eyes.right.pupilValid    = false;
+        pending_.eyes.right.gazeValid     = false;
+        pending_.eyes.right.opennessConf  = 1.0f;
         return;
     }
 

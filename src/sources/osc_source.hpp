@@ -23,7 +23,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -63,9 +65,19 @@ private:
     void handle_message(const osc::MessageView& message) noexcept;
     void publish() noexcept;
 
+    struct TransparentStringHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+        std::size_t operator()(const std::string& s) const noexcept {
+            return std::hash<std::string_view>{}(s);
+        }
+    };
+
     OscSourceConfig config_;
     std::vector<Entry> entries_;
-    std::unordered_map<std::string, std::size_t> index_;
+    std::unordered_map<std::string, std::size_t, TransparentStringHash, std::equal_to<>> index_;
 
     net::UdpSocket socket_;
     std::thread thread_;

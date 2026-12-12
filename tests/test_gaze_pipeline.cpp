@@ -592,3 +592,51 @@ FGB_TEST(gaze_calibrator_learns_wider_range_than_profile_bounds) {
     calibrator.apply(pinned);
     FGB_CHECK(pinned.saturated);
 }
+
+FGB_TEST(gaze_calibrator_resets_saturation_when_profile_changes) {
+    GazeCalibrator calibrator;
+
+    auto make_profile = []() {
+        GazeProfile profile;
+        profile.version         = 2;
+        profile.source_kind     = GazeSourceKind::points;
+        profile.have_bounds     = true;
+        profile.input_bounds[0] = {0.31f, 0.74f, 0.31f, 0.74f};
+        profile.input_bounds[1] = {0.31f, 0.74f, 0.31f, 0.74f};
+        profile.eyes[0].active  = true;
+        profile.eyes[0].a       = 1.0f;
+        profile.eyes[1].active  = true;
+        profile.eyes[1].a       = 1.0f;
+        return profile;
+    };
+
+    const auto frame = [](float left_x, float right_x) {
+        GazeState gaze;
+        gaze.capture_ts_ns     = kNow;
+        gaze.left_point_valid  = true;
+        gaze.right_point_valid = true;
+        gaze.left_point_2d     = {left_x, 0.52f};
+        gaze.right_point_2d    = {right_x, 0.52f};
+        return gaze;
+    };
+
+    calibrator.set_profile(make_profile());
+    GazeState inside = frame(0.52f, 0.52f);
+    calibrator.apply(inside);
+
+    // 连续贴边进入饱和冻结状态
+    for (int i = 0; i < GazeCalibrator::kSaturatedHoldFrames; ++i) {
+        GazeState s = frame(0.90f, 0.90f);
+        calibrator.apply(s);
+    }
+    GazeState frozen = frame(0.90f, 0.90f);
+    calibrator.apply(frozen);
+    FGB_CHECK(frozen.saturated);
+
+    // 即便新旧档案 format version 相同，重新 set_profile 必须立即清理旧饱和状态
+    calibrator.set_profile(make_profile());
+    GazeState after_switch = frame(0.85f, 0.85f);
+    calibrator.apply(after_switch);
+    FGB_CHECK(!after_switch.saturated);
+    FGB_CHECK_NEAR(after_switch.left_point_2d.x, 0.85f, 1e-6f);
+}

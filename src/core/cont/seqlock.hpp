@@ -38,8 +38,8 @@ public:
             }
             std::atomic_thread_fence(std::memory_order_acquire);
             out = data_;
-            std::atomic_thread_fence(std::memory_order_acquire);
-            const std::uint64_t s2 = seq_.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acq_rel);
+            const std::uint64_t s2 = seq_.load(std::memory_order_seq_cst);
             if (s1 == s2) {
                 return true;
             }

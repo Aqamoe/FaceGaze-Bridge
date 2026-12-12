@@ -20,9 +20,9 @@
 
 #define FGB_SDK_VERSION_MAJOR 1
 #define FGB_SDK_VERSION_MINOR 2
-#define FGB_SDK_VERSION_PATCH 0
+#define FGB_SDK_VERSION_PATCH 1
 
 /* 必须与上面三个宏一致；打包脚本会校验。 */
-#define FGB_SDK_VERSION "1.2.0"
+#define FGB_SDK_VERSION "1.2.1"
 
 #endif

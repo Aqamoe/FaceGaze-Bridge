@@ -158,3 +158,31 @@ FGB_TEST(replay_source_reports_missing_file) {
     FaceFrame frame;
     FGB_CHECK(!source.poll(frame));
 }
+
+FGB_TEST(replay_source_speed_zero_with_loop_does_not_hang) {
+    const std::string path = temp_path("unit_replay_loop_speed0.fgbrec");
+    const auto body        = make_body(0.6f, 0.4f);
+    {
+        capture::Writer writer;
+        FGB_CHECK(writer.open(path));
+        for (int i = 0; i < 3; ++i) {
+            FGB_CHECK(writer.write(static_cast<std::uint64_t>(i) * 10'000'000ULL, body.data(),
+                                   body.size()));
+        }
+    }
+
+    ReplayConfig cfg;
+    cfg.path  = path;
+    cfg.speed = 0.0f;
+    cfg.loop  = true;
+
+    ReplaySource source{cfg};
+    FGB_CHECK(source.start());
+
+    FaceFrame frame;
+    for (int round = 0; round < 3; ++round) {
+        FGB_CHECK(source.poll(frame));
+    }
+    FGB_CHECK(source.stats().packets >= 9);
+    source.stop();
+}

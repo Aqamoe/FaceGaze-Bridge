@@ -101,6 +101,8 @@ FGB_TEST(native_host_process_loads_v2_module) {
         FGB_CHECK(frame.has_channel(channel::kEyes));
         FGB_CHECK(!frame.has_channel(channel::kGaze));
         FGB_CHECK(frame.eyes.any_valid());
+        FGB_CHECK(frame.eyes.left.opennessValid);
+        FGB_CHECK(frame.eyes.left.pupilValid);
         FGB_CHECK(!frame.eyes.left.gazeValid);
     }
     const auto status = source.module_status();

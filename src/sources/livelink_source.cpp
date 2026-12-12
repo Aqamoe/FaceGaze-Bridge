@@ -62,6 +62,7 @@ void set_eye_gaze(EyeState& eye, float x, float y) noexcept {
     eye.gazePitchYawDeg   = {pitch_deg, yaw_deg};
     eye.gazeDirLocal      = pitch_yaw_deg_to_dir(pitch_deg, yaw_deg);
     eye.gazeConf          = 1.0f;
+    eye.gazeValid         = true;
 }
 
 } // namespace
@@ -131,15 +132,24 @@ bool parse_livelink_frame(std::span<const std::byte> packet, FaceFrame& out,
     }
     frame.add_channel(channel::kExpression);
 
+    frame.eyes.left.opennessValid  = false;
+    frame.eyes.left.pupilValid     = false;
+    frame.eyes.left.gazeValid      = false;
+    frame.eyes.right.opennessValid = false;
+    frame.eyes.right.pupilValid    = false;
+    frame.eyes.right.gazeValid     = false;
+
     if (shape_count > 0) {
-        frame.eyes.left.openness     = clamp01(1.0f - curves[0]);
-        frame.eyes.left.opennessConf = 1.0f;
-        frame.eyes.left.valid        = true;
+        frame.eyes.left.openness      = clamp01(1.0f - curves[0]);
+        frame.eyes.left.opennessConf  = 1.0f;
+        frame.eyes.left.opennessValid = true;
+        frame.eyes.left.valid         = true;
     }
     if (shape_count > 7) {
-        frame.eyes.right.openness     = clamp01(1.0f - curves[7]);
-        frame.eyes.right.opennessConf = 1.0f;
-        frame.eyes.right.valid        = true;
+        frame.eyes.right.openness      = clamp01(1.0f - curves[7]);
+        frame.eyes.right.opennessConf  = 1.0f;
+        frame.eyes.right.opennessValid = true;
+        frame.eyes.right.valid         = true;
     }
     frame.add_channel(channel::kEyes);
     // 眼姿用 eyeLook* 而不用曲线 55..60：前者语义在 ARKit 文档里是明确的

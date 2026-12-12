@@ -1,5 +1,7 @@
 #include "base/paths.hpp"
 
+#include <cstdlib>
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -99,6 +101,53 @@ std::filesystem::path from_native(std::string_view native) {
 #else
     return std::filesystem::path{std::string{native}};
 #endif
+}
+
+std::string native_to_utf8(std::string_view native) {
+    if (native.empty()) {
+        return {};
+    }
+#ifdef _WIN32
+    const std::wstring wide = code_page_to_wide(native, CP_ACP, /*strict=*/false);
+    if (!wide.empty()) {
+        return narrow(wide);
+    }
+#endif
+    return std::string{native};
+}
+
+std::string ec_to_utf8(const std::error_code& ec) {
+    if (!ec) {
+        return {};
+    }
+    return native_to_utf8(ec.message());
+}
+
+std::filesystem::path env_path(const char* name) {
+    if (name == nullptr || name[0] == '\0') {
+        return {};
+    }
+#ifdef _WIN32
+    const std::wstring wname = widen(name);
+    if (wname.empty()) {
+        return {};
+    }
+    const wchar_t* value = ::_wgetenv(wname.c_str());
+    if (value == nullptr || value[0] == L'\0') {
+        return {};
+    }
+    return std::filesystem::path{value};
+#else
+    const char* value = std::getenv(name);
+    if (value == nullptr || value[0] == '\0') {
+        return {};
+    }
+    return std::filesystem::path{value};
+#endif
+}
+
+std::string env_utf8(const char* name) {
+    return to_utf8(env_path(name));
 }
 
 std::size_t utf8_sequence_length(std::string_view text, std::size_t i) {

@@ -1,5 +1,7 @@
 ﻿#include "capture/capture_file.hpp"
 
+#include "base/paths.hpp"
+
 #include <cstring>
 
 namespace fgb::capture {
@@ -13,11 +15,11 @@ constexpr std::size_t kRecordSize   = kRecordHeader + kPayloadSize;
 
 Writer::~Writer() { close(); }
 
-bool Writer::open(const std::string& path) {
+bool Writer::open(const std::filesystem::path& path) {
     close();
-    path_ = path;
+    path_ = fgb::paths::to_utf8(path);
 #ifdef _WIN32
-    if (fopen_s(&file_, path.c_str(), "wb") != 0) {
+    if (_wfopen_s(&file_, path.c_str(), L"wb") != 0) {
         file_ = nullptr;
     }
 #else
@@ -43,6 +45,13 @@ bool Writer::open(const std::string& path) {
     }
     frames_ = 0;
     return true;
+}
+
+bool Writer::open(const std::string& path) {
+    const std::filesystem::path target = fgb::paths::is_valid_utf8(path)
+                                             ? fgb::paths::from_utf8(path)
+                                             : fgb::paths::from_native(path);
+    return open(target);
 }
 
 bool Writer::write(std::uint64_t ts_ns, const std::byte* payload, std::size_t size) {
@@ -71,7 +80,7 @@ void Writer::close() {
 
 Reader::~Reader() { close(); }
 
-bool Reader::open(const std::string& path) {
+bool Reader::open(const std::filesystem::path& path) {
     close();
     error_.clear();
     index_            = 0;
@@ -79,7 +88,7 @@ bool Reader::open(const std::string& path) {
     estimated_frames_ = 0;
 
 #ifdef _WIN32
-    if (fopen_s(&file_, path.c_str(), "rb") != 0) {
+    if (_wfopen_s(&file_, path.c_str(), L"rb") != 0) {
         file_ = nullptr;
     }
 #else
@@ -127,6 +136,13 @@ bool Reader::open(const std::string& path) {
         std::fseek(file_, static_cast<long>(kHeaderSize), SEEK_SET);
     }
     return true;
+}
+
+bool Reader::open(const std::string& path) {
+    const std::filesystem::path target = fgb::paths::is_valid_utf8(path)
+                                             ? fgb::paths::from_utf8(path)
+                                             : fgb::paths::from_native(path);
+    return open(target);
 }
 
 bool Reader::next() {

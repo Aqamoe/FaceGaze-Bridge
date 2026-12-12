@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
 
 namespace fgb {
@@ -41,7 +42,7 @@ public:
     SourceStats stats() const noexcept override;
     std::optional<ModuleRuntimeStatus> module_status() const override;
 
-    const std::string& last_error() const noexcept { return last_error_; }
+    std::string last_error() const;
 
 private:
     static void host_log(void* ctx, int level, const char* message);
@@ -77,6 +78,9 @@ private:
     FaceFrame pending_{};
     bool has_frame_   = false;
     bool initialized_ = false;
+    void set_last_error(std::string text);
+
+    mutable std::mutex error_mutex_;
     std::string last_error_;
     // 逐帧诊断的连续帧计数与一次性告警（见 native_gaze_parse.hpp）
     int placeholder_frames_   = 0; // 伪造 -Z 方向的指纹

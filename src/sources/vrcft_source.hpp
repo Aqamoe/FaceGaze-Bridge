@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -63,9 +64,9 @@ public:
     std::optional<ModuleRuntimeStatus> module_status() const override;
 
     // 诊断信息，供 UI 显示"为什么没数据"
-    const std::string& last_error() const noexcept { return last_error_; }
+    std::string last_error() const;
     // 模块自己报的最后一条 error（已压平成一行的截断版），没有则为空
-    const std::string& module_error() const noexcept { return module_error_; }
+    std::string module_error() const;
     int restart_count() const noexcept { return restarts_.load(std::memory_order_relaxed); }
     bool module_alive() const noexcept { return host_.alive(); }
     std::size_t recorded_frames() const noexcept { return recorder_.frames(); }
@@ -110,6 +111,11 @@ private:
     std::atomic<std::uint64_t> frames_{0};
     std::atomic<std::uint64_t> packets_{0};
 
+    void set_last_error(std::string text);
+    void set_module_error(std::string text);
+    void clear_errors();
+
+    mutable std::mutex error_mutex_;
     std::string last_error_;
     std::string module_error_;
     // 会话失败重启由 run_loop 线程写，界面在引擎线程读，必须原子

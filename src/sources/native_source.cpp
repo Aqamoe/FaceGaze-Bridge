@@ -2,6 +2,7 @@
 
 #include "base/clock.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "base/version.hpp"
 #include "sources/native_gaze_parse.hpp"
 
@@ -73,13 +74,30 @@ void NativeModuleSource::emit_report(const std::string& text) {
     write_line(FGB_LOG_WARN, std::string{config_.module_name} + " 报告错误：" + text);
 }
 
+std::string NativeModuleSource::last_error() const {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    return last_error_;
+}
+
+void NativeModuleSource::set_last_error(std::string text) {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    last_error_ = std::move(text);
+}
+
 void NativeModuleSource::drain_folded_logs(std::uint64_t now_ns) {
     // 折叠小结不能等"下一次同类消息"才吐：模块一见停就不再说话了，
     // 用户就永远看不到"还折叠了多少条"。
-    for (const auto& text : log_gate_.drain_expired(now_ns)) {
+    std::vector<std::string> expired_logs;
+    std::vector<std::string> expired_reports;
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        expired_logs    = log_gate_.drain_expired(now_ns);
+        expired_reports = report_gate_.drain_expired(now_ns);
+    }
+    for (const auto& text : expired_logs) {
         emit_log(FGB_LOG_WARN, text);
     }
-    for (const auto& text : report_gate_.drain_expired(now_ns)) {
+    for (const auto& text : expired_reports) {
         emit_report(text);
     }
 }
@@ -91,7 +109,11 @@ void NativeModuleSource::host_log(void* ctx, int level, const char* message) {
     auto* self = static_cast<NativeModuleSource*>(ctx);
     // 模块可以在 update() 里每帧报同一句话。真机上有个模块按 100 行/秒刷同一个
     // 未识别地址，不去重能把 engine.log 写到 GB 级（ADR-0046）。
-    const auto emitted = self->log_gate_.offer(message, clock::now_ns());
+    log::RepetitionGate::Emission emitted;
+    {
+        std::lock_guard<std::mutex> lock(self->error_mutex_);
+        emitted = self->log_gate_.offer(message, clock::now_ns());
+    }
     if (!emitted.folded.empty()) {
         self->emit_log(level, emitted.folded);
     }
@@ -108,10 +130,15 @@ void NativeModuleSource::host_report(void* ctx, int state, const char* detail) {
     switch (state) {
     case FGB_STATUS_ERROR: {
         self->alive_.store(true, std::memory_order_release);
-        self->last_error_ = (detail != nullptr && detail[0] != '\0') ? detail : "模块报告错误";
+        std::string err = (detail != nullptr && detail[0] != '\0') ? detail : "模块报告错误";
         // 界面上要的"当前错误"照旧每帧镜像；只是日志按类折叠，不然一个坏掉的
         // 看门狗能每 0.3 秒写一行写一整晚（ADR-0046）
-        const auto emitted = self->report_gate_.offer(self->last_error_, clock::now_ns());
+        log::RepetitionGate::Emission emitted;
+        {
+            std::lock_guard<std::mutex> lock(self->error_mutex_);
+            self->last_error_ = err;
+            emitted           = self->report_gate_.offer(self->last_error_, clock::now_ns());
+        }
         if (!emitted.folded.empty()) {
             self->emit_report(emitted.folded);
         }
@@ -124,13 +151,18 @@ void NativeModuleSource::host_report(void* ctx, int state, const char* detail) {
         self->alive_.store(false, std::memory_order_release);
         break;
     case FGB_STATUS_ACTIVE: {
-        self->last_error_.clear();
         self->alive_.store(true, std::memory_order_release);
         // 恢复意味着这一类错误结束：把欠下的条数结清，下一轮同样的错误重新计
-        for (const auto& text : self->report_gate_.flush()) {
+        std::vector<std::string> flushed;
+        {
+            std::lock_guard<std::mutex> lock(self->error_mutex_);
+            self->last_error_.clear();
+            flushed = self->report_gate_.flush();
+            self->report_gate_.reset();
+        }
+        for (const auto& text : flushed) {
             self->emit_report(text);
         }
-        self->report_gate_.reset();
         break;
     }
     default:
@@ -170,7 +202,7 @@ void NativeModuleSource::host_commit(void* ctx, FgbFrameSlot* slot, uint64_t cap
     }
     auto* self = static_cast<NativeModuleSource*>(ctx);
     if (slot != &self->slot_) {
-        self->last_error_ = "模块提交了宿主未分配的帧槽";
+        self->set_last_error("模块提交了宿主未分配的帧槽");
         return;
     }
     self->apply_slot(*slot, capture_ts_ns);
@@ -410,12 +442,12 @@ bool NativeModuleSource::start() {
     if (initialized_) {
         return true;
     }
-    last_error_.clear();
+    set_last_error(std::string{});
 
 #ifdef _WIN32
     std::error_code ec;
     if (!std::filesystem::exists(config_.dll, ec)) {
-        last_error_ = "找不到模块 DLL：" + config_.dll.string();
+        set_last_error("找不到模块 DLL：" + fgb::paths::to_utf8(config_.dll));
         return false;
     }
     library_ = ::LoadLibraryW(config_.dll.c_str());
@@ -497,8 +529,8 @@ bool NativeModuleSource::start() {
 
     void* self = nullptr;
     if (api_->initialize(&self, &services_, &params) == 0) {
-        if (last_error_.empty()) {
-            last_error_ = "模块初始化失败";
+        if (last_error().empty()) {
+            set_last_error("模块初始化失败");
         }
         stop();
         return false;
@@ -583,7 +615,7 @@ std::optional<ModuleRuntimeStatus> NativeModuleSource::module_status() const {
     status.frames       = stats().frames;
     status.restarts     = restarts_.load(std::memory_order_acquire);
     status.capabilities = api_ != nullptr ? api_->capabilities : 0;
-    status.error        = last_error_;
+    status.error        = last_error();
     return status;
 }
 

@@ -44,13 +44,17 @@ void ReplaySource::stop() noexcept {
     reader_.close();
 }
 
-bool ReplaySource::load_next() noexcept {
+bool ReplaySource::load_next(bool* wrapped) noexcept {
+    if (wrapped != nullptr) {
+        *wrapped = false;
+    }
     if (!reader_.next()) {
         if (config_.loop && !config_.path.empty()) {
             const SourceStats keep = stats_;
             reader_.close();
             if (reader_.open(config_.path)) {
                 payload_.assign(capture::kPayloadSize, std::byte{0});
+                payload_len_ = 0;
                 stats_ = keep;
                 t0_    = clock::now_ns();
                 if (reader_.next()) {
@@ -59,7 +63,11 @@ bool ReplaySource::load_next() noexcept {
                         payload_.resize(n);
                     }
                     std::memcpy(payload_.data(), reader_.payload(), n);
-                    next_ts_ = reader_.timestamp_ns();
+                    payload_len_ = n;
+                    next_ts_     = reader_.timestamp_ns();
+                    if (wrapped != nullptr) {
+                        *wrapped = true;
+                    }
                     return true;
                 }
             }
@@ -73,7 +81,8 @@ bool ReplaySource::load_next() noexcept {
         payload_.resize(n);
     }
     std::memcpy(payload_.data(), reader_.payload(), n);
-    next_ts_ = reader_.timestamp_ns();
+    payload_len_ = n;
+    next_ts_     = reader_.timestamp_ns();
     return true;
 }
 
@@ -103,7 +112,7 @@ bool ReplaySource::poll(FaceFrame& out) {
 
         ++stats_.packets;
         vrcft::UpdateData data{};
-        if (vrcft::decode_update(std::span<const std::byte>{payload_.data(), payload_.size()},
+        if (vrcft::decode_update(std::span<const std::byte>{payload_.data(), payload_len_},
                                  data)) {
             if (data.has_any_valid()) {
                 vrcft::ConvertOptions options;
@@ -116,8 +125,13 @@ bool ReplaySource::poll(FaceFrame& out) {
             ++stats_.parse_errors;
         }
 
-        if (!load_next()) {
+        bool wrapped = false;
+        if (!load_next(&wrapped)) {
             have_next_ = false;
+            break;
+        }
+        // speed <= 0 且 loop 时文件一圈结束必须交还控制权，否则会在单次 tick 内无限回绕挂死引擎。
+        if (wrapped) {
             break;
         }
     }

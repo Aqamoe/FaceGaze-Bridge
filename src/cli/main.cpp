@@ -401,8 +401,8 @@ int cmd_run(int argc, char** argv) {
     bool osc_lan                    = false;
     std::filesystem::path osc_map_path = fgb::config::default_osc_map_path();
     fgb::ReplayConfig replay_cfg;
-    std::string record_path;
-    std::string calibration_path;
+    std::filesystem::path record_path;
+    std::filesystem::path calibration_path;
     std::filesystem::path calibration_profiles_dir =
         fgb::params::default_calibration_archive_dir();
     bool filter_enabled   = settings.filter_enabled;
@@ -481,7 +481,7 @@ int cmd_run(int argc, char** argv) {
         if (arg == "--no-saved-outputs") {
             apply_saved_outputs = false;
         } else if (arg == "--outputs-config" && i + 1 < argc) {
-            outputs_path = argv[++i];
+            outputs_path = fgb::paths::from_native(argv[++i]);
         }
     }
 
@@ -658,7 +658,7 @@ int cmd_run(int argc, char** argv) {
             }
             ui_dir = fgb::paths::from_native(v);
         } else if (arg == "--calibration") {
-            calibration_path = std::string{next_value(arg)};
+            calibration_path = fgb::paths::from_native(next_value(arg));
         } else if (arg == "--calibration-profiles") {
             const auto v = next_value(arg);
             if (v.empty()) {
@@ -673,9 +673,9 @@ int cmd_run(int argc, char** argv) {
         } else if (arg == "--filter-beta") {
             filter_beta = static_cast<float>(std::atof(std::string{next_value(arg)}.c_str()));
         } else if (arg == "--record") {
-            record_path = std::string{next_value(arg)};
+            record_path = fgb::paths::from_native(next_value(arg));
         } else if (arg == "--replay") {
-            replay_cfg.path = std::string{next_value(arg)};
+            replay_cfg.path = fgb::paths::to_utf8(fgb::paths::from_native(next_value(arg)));
         } else if (arg == "--replay-speed") {
             const auto v = next_value(arg);
             replay_cfg.speed = static_cast<float>(std::atof(std::string{v}.c_str()));
@@ -684,12 +684,12 @@ int cmd_run(int argc, char** argv) {
         } else if (arg == "--module-exe") {
             const auto v = next_value(arg);
             if (!v.empty()) {
-                module_exe = std::string(v);
+                module_exe = fgb::paths::from_native(v);
             }
         } else if (arg == "--module-dll") {
             const auto v = next_value(arg);
             if (!v.empty()) {
-                module_dll = std::string(v);
+                module_dll = fgb::paths::from_native(v);
             }
         } else if (arg == "--module-id") {
             const auto v = next_value(arg);
@@ -726,7 +726,7 @@ int cmd_run(int argc, char** argv) {
                 std::fprintf(stderr, "--osc-map 需要一个文件路径\n");
                 return 2;
             }
-            osc_map_path = std::string{v};
+            osc_map_path = fgb::paths::from_native(v);
         } else if (arg == "--osc-in-lan") {
             osc_lan = true;
         } else if (arg == "--shm") {
@@ -1416,13 +1416,13 @@ int cmd_run(int argc, char** argv) {
     }
 
     const bool calibration_explicit = !calibration_path.empty();
-    std::string calibration_load_path = calibration_path;
+    std::filesystem::path calibration_load_path = calibration_path;
     if (!calibration_explicit) {
         // 默认档案：界面保存到这里，下次启动自动生效（--calibration 显式指定时优先）
         const auto fallback = fgb::params::default_calibration_path();
         std::error_code ec;
         if (std::filesystem::exists(fallback, ec)) {
-            calibration_load_path = fallback.string();
+            calibration_load_path = fallback;
         }
     }
 
@@ -1431,14 +1431,15 @@ int cmd_run(int argc, char** argv) {
     if (!calibration_load_path.empty()) {
         if (fgb::params::load_profile(calibration_load_path, calibration_profile)) {
             calibration_loaded = true;
-            FGB_INFO("cli", "校准档案：%s（%zu 个形状参与）", calibration_load_path.c_str(),
+            FGB_INFO("cli", "校准档案：%s（%zu 个形状参与）",
+                     fgb::paths::to_utf8(calibration_load_path).c_str(),
                      calibration_profile.active_shape_count());
         } else if (calibration_explicit) {
             std::fprintf(stderr, "%s%s\n", "校准档案读取失败，继续但不做校准：",
-                         calibration_load_path.c_str());
+                         fgb::paths::to_utf8(calibration_load_path).c_str());
         } else {
             FGB_WARN("calib", "默认校准档案读取失败，按不做校准继续：%s",
-                     calibration_load_path.c_str());
+                     fgb::paths::to_utf8(calibration_load_path).c_str());
         }
     }
 
@@ -1451,8 +1452,8 @@ int cmd_run(int argc, char** argv) {
         engine.add_processor(std::move(applier));
     }
     // 界面保存的目标：显式 --calibration 优先，否则写默认档案
-    const std::string calibration_save_path =
-        calibration_explicit ? calibration_path : fgb::params::default_calibration_path().string();
+    const std::filesystem::path calibration_save_path =
+        calibration_explicit ? calibration_path : fgb::params::default_calibration_path();
     // 滤波器总是挂上，用 enabled 开关：这样面板能在运行时开关，不用重启
     fgb::OneEuroConfig filter_cfg;
     filter_cfg.min_cutoff = filter_min_cutoff;
@@ -1534,7 +1535,7 @@ int cmd_run(int argc, char** argv) {
 
         fgb::GazeProfile gaze_profile;
         std::string profile_error;
-        const std::string profile_path = fgb::params::default_gaze_profile_path().string();
+        const std::filesystem::path profile_path = fgb::params::default_gaze_profile_path();
         if (fgb::params::load_gaze_profile(profile_path, gaze_profile, profile_error)) {
             engine.set_gaze_profile(gaze_profile);
             FGB_INFO("gaze", "注视标定档案 v%u（%s，残差 %.4f）已加载", gaze_profile.version,

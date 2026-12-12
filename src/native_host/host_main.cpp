@@ -4,10 +4,12 @@
 // 模块 ABI 的解析完全复用 NativeModuleSource，避免出现第二套 v1/v2 兼容逻辑。
 #include "base/clock.hpp"
 #include "base/log.hpp"
+#include "base/log_rotate.hpp"
 #include "fgb_native_host_shm.h"
 #include "sources/native_source.hpp"
 
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
 #endif
 
@@ -109,6 +111,8 @@ void copy_eye(const fgb::EyeState& in, FgbNativeHostEyeV1& out) {
     out.openness_ts_ns        = in.opennessTsNs;
     out.pupil_ts_ns           = in.pupilTsNs;
     out.gaze_ts_ns            = in.gazeTsNs;
+    out.openness_valid        = in.opennessValid ? 1u : 0u;
+    out.pupil_valid           = in.pupilValid ? 1u : 0u;
 }
 
 void copy_gaze(const fgb::GazeSample& in, FgbNativeHostGazeSampleV1& out) {
@@ -126,7 +130,8 @@ void copy_gaze(const fgb::GazeSample& in, FgbNativeHostGazeSampleV1& out) {
 void write_frame(FgbNativeHostBlockV1* block, const fgb::FaceFrame& frame, std::uint64_t now_ns) {
     std::atomic_ref<std::uint64_t> sequence(block->sequence);
     std::atomic_ref<std::uint32_t> active(block->active_slot);
-    sequence.fetch_add(1, std::memory_order_relaxed); // 奇数：写入中
+    sequence.fetch_add(1, std::memory_order_acq_rel); // 奇数：写入中
+    std::atomic_thread_fence(std::memory_order_release);
 
     const std::uint32_t slot = 1u - active.load(std::memory_order_acquire);
     FgbNativeHostFrameV1& out = block->slots[slot];
@@ -198,9 +203,14 @@ int run(const Options& options) {
     if (!options.log_path.parent_path().empty()) {
         std::filesystem::create_directories(options.log_path.parent_path(), ec);
     }
+    // 宿主日志同样按 4 MB 滚动，并只打开一次句柄让 stdout/stderr 共享写端，避免双开竞争。
+    fgb::rotate_log_file(options.log_path, 4u * 1024u * 1024u);
     FILE* log_file = nullptr;
-    _wfreopen_s(&log_file, options.log_path.wstring().c_str(), L"ab", stderr);
-    _wfreopen_s(&log_file, options.log_path.wstring().c_str(), L"ab", stdout);
+    if (_wfreopen_s(&log_file, options.log_path.wstring().c_str(), L"ab", stderr) == 0 &&
+        log_file != nullptr) {
+        std::fflush(stdout);
+        ::_dup2(::_fileno(stderr), ::_fileno(stdout));
+    }
 #endif
 
     fgb::log::set_level(fgb::log::Level::info);

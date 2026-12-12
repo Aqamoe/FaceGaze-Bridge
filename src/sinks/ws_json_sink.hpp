@@ -45,6 +45,9 @@ public:
     bool listening() const noexcept { return started_.load(); }
 
     // 供测试/探针对照：生成一帧 JSON 文本
+    static void build_json_into(std::string& out, const FaceFrame& frame, const GazeState& gaze,
+                                std::uint64_t now_ns, std::uint64_t seq,
+                                std::string_view source, bool all_shapes, float epsilon);
     static std::string build_json(const FaceFrame& frame, const GazeState& gaze,
                                   std::uint64_t now_ns, std::uint64_t seq,
                                   std::string_view source, bool all_shapes, float epsilon);
@@ -54,6 +57,7 @@ private:
     net::WsServer server_;
     SinkStats stats_{};
     SinkThrottle throttle_;
+    std::string scratch_;
     std::uint64_t seq_ = 0;
     std::atomic<bool> started_{false};
 };

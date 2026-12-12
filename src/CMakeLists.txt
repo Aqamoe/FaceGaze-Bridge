@@ -167,6 +167,10 @@ target_include_directories(fgb_engine PUBLIC "${CMAKE_SOURCE_DIR}/sdk")
 # 控制面：WebSocket IPC + 本地静态页面
 add_library(fgb_web STATIC
     web/ipc.cpp
+    web/ipc_telemetry.cpp
+    web/ipc_calibration.cpp
+    web/ipc_modules.cpp
+    web/ipc_http.cpp
     gaze_calib/session.cpp
     gaze_calib/probe.cpp)
 target_link_libraries(fgb_web PUBLIC fgb_engine fgb_net fgb_process fgb_steamvr)

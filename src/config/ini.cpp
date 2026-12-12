@@ -34,7 +34,16 @@ bool ini_load(const std::filesystem::path& path,
 
     std::string section;
     std::string line;
+    bool first_line = true;
     while (std::getline(in, line)) {
+        if (first_line) {
+            first_line = false;
+            if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB &&
+                static_cast<unsigned char>(line[2]) == 0xBF) {
+                line.erase(0, 3);
+            }
+        }
         std::string_view view = trim(line);
         if (view.empty() || view.front() == '#' || view.front() == ';') {
             continue;
@@ -82,26 +91,42 @@ void IniWriter::close() {
     }
 }
 
+namespace {
+std::string sanitize_ini_token(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        if (c != '\r' && c != '\n') {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+} // namespace
+
 void IniWriter::section(std::string_view name) {
     if (file_ == nullptr) {
         return;
     }
-    std::fprintf(file_, "\n[%.*s]\n", static_cast<int>(name.size()), name.data());
+    const std::string clean = sanitize_ini_token(name);
+    std::fprintf(file_, "\n[%s]\n", clean.c_str());
 }
 
 void IniWriter::kv(std::string_view key, std::string_view value) {
     if (file_ == nullptr) {
         return;
     }
-    std::fprintf(file_, "%.*s = %.*s\n", static_cast<int>(key.size()), key.data(),
-                 static_cast<int>(value.size()), value.data());
+    const std::string clean_k = sanitize_ini_token(key);
+    const std::string clean_v = sanitize_ini_token(value);
+    std::fprintf(file_, "%s = %s\n", clean_k.c_str(), clean_v.c_str());
 }
 
 void IniWriter::kv(std::string_view key, double value, int decimals) {
     if (file_ == nullptr) {
         return;
     }
-    std::fprintf(file_, "%.*s = %.*f\n", static_cast<int>(key.size()), key.data(), decimals, value);
+    const std::string clean_k = sanitize_ini_token(key);
+    std::fprintf(file_, "%s = %.*f\n", clean_k.c_str(), decimals, value);
 }
 
 void IniWriter::kv_bool(std::string_view key, bool value) {
@@ -112,7 +137,8 @@ void IniWriter::comment(std::string_view text) {
     if (file_ == nullptr) {
         return;
     }
-    std::fprintf(file_, "# %.*s\n", static_cast<int>(text.size()), text.data());
+    const std::string clean = sanitize_ini_token(text);
+    std::fprintf(file_, "# %s\n", clean.c_str());
 }
 
 float parse_float(std::string_view text, float fallback) noexcept {

@@ -23,13 +23,20 @@ std::string lower(std::string_view text) {
 
 } // namespace
 
+void SourceMerger::set_policy(const MergePolicy& policy) {
+    policy_ = policy;
+    rebuild_plan();
+}
+
 void SourceMerger::add(ISource* source) {
     if (source == nullptr) {
         return;
     }
     Slot slot;
-    slot.source = source;
-    slots_.push_back(slot);
+    slot.source     = source;
+    slot.name_lower = lower(source->name());
+    slots_.push_back(std::move(slot));
+    rebuild_plan();
 }
 
 void SourceMerger::remove(ISource* source) {
@@ -38,6 +45,62 @@ void SourceMerger::remove(ISource* source) {
                  slots_.end());
     // 策略里留下的旧名字不用清：pick() 找不到就按"没指定"回落到注册顺序，
     // 用户下次把同名实例加回来时策略仍然有效。
+    rebuild_plan();
+}
+
+void SourceMerger::rebuild_plan() {
+    const auto collect_name = [this](std::string_view wanted_raw) {
+        IndexList out{};
+        if (wanted_raw.empty()) {
+            return out;
+        }
+        const std::string wanted = lower(wanted_raw);
+        for (std::size_t i = 0; i < slots_.size(); ++i) {
+            if (slots_[i].source != nullptr && slots_[i].name_lower == wanted) {
+                out.push_unique(static_cast<int>(i));
+            }
+        }
+        return out;
+    };
+
+    explicit_expr_ = collect_name(policy_.expression_source);
+    explicit_eye_  = collect_name(policy_.eye_source);
+    explicit_eye_left_ =
+        collect_name(policy_.eye_left_source.empty() ? policy_.eye_source : policy_.eye_left_source);
+    explicit_eye_right_ = collect_name(
+        policy_.eye_right_source.empty() ? policy_.eye_source : policy_.eye_right_source);
+    explicit_gaze_ = collect_name(policy_.gaze_source);
+    explicit_gaze_left_ = collect_name(
+        policy_.gaze_left_source.empty() ? policy_.gaze_source : policy_.gaze_left_source);
+    explicit_gaze_right_ = collect_name(
+        policy_.gaze_right_source.empty() ? policy_.gaze_source : policy_.gaze_right_source);
+    explicit_head_ = collect_name(policy_.head_source);
+
+    attr_configured_.fill(false);
+    attr_slots_.fill(IndexList{});
+    static constexpr std::array<std::string_view, static_cast<std::size_t>(EyeAttr::Count)>
+        kAttrNames = {
+            "left-openness",  "left-pupil", "left-gaze",
+            "right-openness", "right-pupil", "right-gaze",
+            "vergence",
+        };
+    for (std::size_t a = 0; a < kAttrNames.size(); ++a) {
+        for (const AttributeSourceList& entry : policy_.attribute_sources) {
+            if (lower(entry.attribute) != kAttrNames[a]) {
+                continue;
+            }
+            attr_configured_[a] = true;
+            for (const std::string& wanted_name : entry.sources) {
+                const std::string wanted = lower(wanted_name);
+                for (std::size_t i = 0; i < slots_.size(); ++i) {
+                    if (slots_[i].source != nullptr && slots_[i].name_lower == wanted) {
+                        attr_slots_[a].push_unique(static_cast<int>(i));
+                    }
+                }
+            }
+            break;
+        }
+    }
 }
 
 bool SourceMerger::fresh(const Slot& slot, std::uint64_t now_ns,                         std::uint64_t stale_ns) const noexcept {
@@ -78,27 +141,21 @@ bool SourceMerger::provides_head(const Slot& slot) const noexcept {
 }
 
 int SourceMerger::pick(int channel, std::uint64_t now_ns) const noexcept {
-    const std::string* explicit_name = nullptr;
     switch (channel) {
     case kExpression:
-        explicit_name = &policy_.expression_source;
-        break;
+        return pick_for(channel, explicit_expr_, now_ns);
     case kEyes:
-        explicit_name = &policy_.eye_source;
-        break;
+        return pick_for(channel, explicit_eye_, now_ns);
     case kGaze:
-        explicit_name = &policy_.gaze_source;
-        break;
+        return pick_for(channel, explicit_gaze_, now_ns);
     case kHead:
-        explicit_name = &policy_.head_source;
-        break;
+        return pick_for(channel, explicit_head_, now_ns);
     default:
         return -1;
     }
-    return pick_for(channel, *explicit_name, now_ns);
 }
 
-int SourceMerger::pick_for(int channel, const std::string& explicit_name,
+int SourceMerger::pick_for(int channel, const IndexList& explicit_slots,
                            std::uint64_t now_ns) const noexcept {
     auto provides = [this, channel](const Slot& slot) {
         switch (channel) {
@@ -114,18 +171,15 @@ int SourceMerger::pick_for(int channel, const std::string& explicit_name,
     };
     const std::uint64_t stale_ns = stale_for(channel);
 
-    if (!explicit_name.empty()) {
-        const std::string wanted = lower(explicit_name);
-        for (std::size_t i = 0; i < slots_.size(); ++i) {
-            const Slot& slot = slots_[i];
-            if (slot.source == nullptr || lower(slot.source->name()) != wanted) {
-                continue;
-            }
-            if (fresh(slot, now_ns, stale_ns) && provides(slot)) {
-                return static_cast<int>(i);
-            }
+    for (std::size_t k = 0; k < explicit_slots.count; ++k) {
+        const int idx = explicit_slots.items[k];
+        if (idx < 0 || static_cast<std::size_t>(idx) >= slots_.size()) {
+            continue;
         }
-        // 名字写错或那个源没有这一路：不整路哑掉，退回自动选择
+        const Slot& slot = slots_[static_cast<std::size_t>(idx)];
+        if (slot.source != nullptr && fresh(slot, now_ns, stale_ns) && provides(slot)) {
+            return idx;
+        }
     }
 
     for (std::size_t i = 0; i < slots_.size(); ++i) {
@@ -141,85 +195,66 @@ int SourceMerger::pick_for(int channel, const std::string& explicit_name,
 }
 
 int SourceMerger::pick_eye_side(bool right, std::uint64_t now_ns) const noexcept {
-    const std::string& side = right ? policy_.eye_right_source : policy_.eye_left_source;
-    return pick_for(kEyes, side.empty() ? policy_.eye_source : side, now_ns);
+    return pick_for(kEyes, right ? explicit_eye_right_ : explicit_eye_left_, now_ns);
 }
 
 int SourceMerger::pick_gaze_side(bool right, std::uint64_t now_ns) const noexcept {
-    const std::string& side = right ? policy_.gaze_right_source : policy_.gaze_left_source;
-    return pick_for(kGaze, side.empty() ? policy_.gaze_source : side, now_ns);
+    return pick_for(kGaze, right ? explicit_gaze_right_ : explicit_gaze_left_, now_ns);
 }
 
-const std::vector<std::string>* SourceMerger::attribute_list(std::string_view attribute) const {
-    const std::string needle = lower(attribute);
-    for (const AttributeSourceList& entry : policy_.attribute_sources) {
-        if (lower(entry.attribute) == needle) {
-            return &entry.sources;
-        }
-    }
-    return nullptr;
-}
-
-bool SourceMerger::provides_attribute(const Slot& slot,
-                                      std::string_view attribute) const noexcept {
-    const std::string attr = lower(attribute);
-    const EyeState* eye    = nullptr;
-    if (attr.rfind("left-", 0) == 0) {
-        eye = &slot.last.eyes.left;
-    } else if (attr.rfind("right-", 0) == 0) {
-        eye = &slot.last.eyes.right;
-    }
-    if (attr == "vergence") {
+bool SourceMerger::provides_attribute(const Slot& slot, EyeAttr attr) const noexcept {
+    switch (attr) {
+    case EyeAttr::LeftOpenness:
+        return slot.last.eyes.left.valid && slot.last.eyes.left.opennessValid;
+    case EyeAttr::LeftPupil:
+        return slot.last.eyes.left.valid && slot.last.eyes.left.pupilValid;
+    case EyeAttr::LeftGaze:
+        return slot.last.eyes.left.valid && slot.last.eyes.left.gazeValid;
+    case EyeAttr::RightOpenness:
+        return slot.last.eyes.right.valid && slot.last.eyes.right.opennessValid;
+    case EyeAttr::RightPupil:
+        return slot.last.eyes.right.valid && slot.last.eyes.right.pupilValid;
+    case EyeAttr::RightGaze:
+        return slot.last.eyes.right.valid && slot.last.eyes.right.gazeValid;
+    case EyeAttr::Vergence:
         return slot.last.eyes.hasVergence;
-    }
-    if (eye == nullptr || !eye->valid) {
+    default:
         return false;
     }
-    if (attr.size() >= 8 && attr.compare(attr.size() - 8, 8, "openness") == 0) {
-        return eye->opennessValid;
-    }
-    if (attr.size() >= 5 && attr.compare(attr.size() - 5, 5, "pupil") == 0) {
-        return eye->pupilValid;
-    }
-    if (attr.size() >= 4 && attr.compare(attr.size() - 4, 4, "gaze") == 0) {
-        return eye->gazeValid;
-    }
-    return false;
 }
 
-std::vector<int> SourceMerger::attribute_candidates(std::string_view attribute,
-                                                    std::uint64_t now_ns) const {
-    std::vector<int> out;
-    const std::vector<std::string>* sources = attribute_list(attribute);
-    if (sources == nullptr || sources->empty()) {
+SourceMerger::IndexList SourceMerger::attribute_candidates(
+    EyeAttr attr, std::uint64_t now_ns) const noexcept {
+    IndexList out{};
+    const std::size_t a = static_cast<std::size_t>(attr);
+    if (a >= attr_slots_.size() || !attr_configured_[a]) {
         return out;
     }
+    const IndexList& configured  = attr_slots_[a];
     const std::uint64_t stale_ns = stale_for(kEyes);
-    for (const std::string& wanted_name : *sources) {
-        const std::string wanted = lower(wanted_name);
-        for (std::size_t i = 0; i < slots_.size(); ++i) {
-            const Slot& slot = slots_[i];
-            if (slot.source == nullptr || lower(slot.source->name()) != wanted) {
-                continue;
-            }
-            if (!fresh(slot, now_ns, stale_ns) || !provides_attribute(slot, attribute)) {
-                continue;
-            }
-            if (std::find(out.begin(), out.end(), static_cast<int>(i)) == out.end()) {
-                out.push_back(static_cast<int>(i));
-            }
+    for (std::size_t k = 0; k < configured.count; ++k) {
+        const int idx = configured.items[k];
+        if (idx < 0 || static_cast<std::size_t>(idx) >= slots_.size()) {
+            continue;
         }
+        const Slot& slot = slots_[static_cast<std::size_t>(idx)];
+        if (slot.source == nullptr || !fresh(slot, now_ns, stale_ns) ||
+            !provides_attribute(slot, attr)) {
+            continue;
+        }
+        out.push_unique(idx);
     }
     return out;
 }
 
-int SourceMerger::pick_attribute(std::string_view attribute, int fallback_index,
+int SourceMerger::pick_attribute(EyeAttr attr, int fallback_index,
                                  std::uint64_t now_ns) const noexcept {
-    if (attribute_list(attribute) == nullptr) {
+    const std::size_t a = static_cast<std::size_t>(attr);
+    if (a >= attr_configured_.size() || !attr_configured_[a]) {
         return fallback_index;
     }
-    const std::vector<int> candidates = attribute_candidates(attribute, now_ns);
-    return candidates.empty() ? -1 : candidates.front();
+    const IndexList candidates = attribute_candidates(attr, now_ns);
+    return candidates.empty() ? -1 : candidates.items[0];
 }
 
 bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
@@ -340,9 +375,6 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
     } else {
         // B.2：属性级选源。每个字段独立走“属性 → 有序源列表”；未配置的属性
         // 回退到该眼的整眼源。
-        const auto attr_name = [](bool right, const char* field) {
-            return std::string{right ? "right-" : "left-"} + field;
-        };
         const auto source_eye = [this](int index, bool right) -> const EyeState& {
             const FaceFrame& frame = slots_[static_cast<std::size_t>(index)].last;
             return right ? frame.eyes.right : frame.eyes.left;
@@ -354,23 +386,27 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
             out.pupilValid    = false;
             out.gazeValid     = false;
 
-            const auto candidates_for = [&](const char* field, int fb) {
-                const std::string attr = attr_name(right, field);
-                if (policy_.fuse_attributes && attribute_list(attr) != nullptr) {
+            const auto candidates_for = [&](EyeAttr attr, int fb) -> IndexList {
+                const std::size_t a = static_cast<std::size_t>(attr);
+                if (policy_.fuse_attributes && a < attr_configured_.size() &&
+                    attr_configured_[a]) {
                     return attribute_candidates(attr, now_ns);
                 }
-                const int idx = pick_attribute(attr, fb, now_ns);
-                return idx >= 0 ? std::vector<int>{idx} : std::vector<int>{};
+                IndexList single{};
+                single.push_unique(pick_attribute(attr, fb, now_ns));
+                return single;
             };
 
-            const std::vector<int> open_candidates = candidates_for("openness", fallback);
+            const IndexList open_candidates =
+                candidates_for(right ? EyeAttr::RightOpenness : EyeAttr::LeftOpenness, fallback);
             if (!open_candidates.empty()) {
-                if (policy_.fuse_attributes && open_candidates.size() > 1) {
+                if (policy_.fuse_attributes && open_candidates.count > 1) {
                     float sum = 0.0f;
                     float weights = 0.0f;
                     float conf_sum = 0.0f;
                     std::uint64_t ts = 0;
-                    for (const int index : open_candidates) {
+                    for (std::size_t k = 0; k < open_candidates.count; ++k) {
+                        const int index     = open_candidates.items[k];
                         const EyeState& src = source_eye(index, right);
                         if (!src.valid || !src.opennessValid) {
                             continue;
@@ -386,13 +422,13 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
                     if (weights > 0.0f) {
                         out.openness       = clamp01(sum / weights);
                         out.opennessConf   = clamp01(conf_sum /
-                                                     static_cast<float>(open_candidates.size()));
+                                                     static_cast<float>(open_candidates.count));
                         out.opennessTsNs   = ts;
                         out.opennessSource = kInvalidSource;
                         out.opennessValid  = true;
                     }
                 } else {
-                    const int index = open_candidates.front();
+                    const int index     = open_candidates.items[0];
                     const EyeState& src = source_eye(index, right);
                     if (src.valid && src.opennessValid) {
                         out.openness       = src.openness;
@@ -406,14 +442,16 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
                 }
             }
 
-            const std::vector<int> pupil_candidates = candidates_for("pupil", fallback);
+            const IndexList pupil_candidates =
+                candidates_for(right ? EyeAttr::RightPupil : EyeAttr::LeftPupil, fallback);
             if (!pupil_candidates.empty()) {
-                if (policy_.fuse_attributes && pupil_candidates.size() > 1) {
+                if (policy_.fuse_attributes && pupil_candidates.count > 1) {
                     float diameter = 0.0f;
                     float dilation = 0.0f;
                     int count      = 0;
                     std::uint64_t ts = 0;
-                    for (const int index : pupil_candidates) {
+                    for (std::size_t k = 0; k < pupil_candidates.count; ++k) {
+                        const int index     = pupil_candidates.items[k];
                         const EyeState& src = source_eye(index, right);
                         if (!src.valid || !src.pupilValid) {
                             continue;
@@ -432,7 +470,7 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
                         out.pupilValid      = true;
                     }
                 } else {
-                    const int index = pupil_candidates.front();
+                    const int index     = pupil_candidates.items[0];
                     const EyeState& src = source_eye(index, right);
                     if (src.valid && src.pupilValid) {
                         out.pupilDiameterMm = src.pupilDiameterMm;
@@ -446,14 +484,16 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
                 }
             }
 
-            const std::vector<int> gaze_candidates = candidates_for("gaze", fallback);
+            const IndexList gaze_candidates =
+                candidates_for(right ? EyeAttr::RightGaze : EyeAttr::LeftGaze, fallback);
             if (!gaze_candidates.empty()) {
-                if (policy_.fuse_attributes && gaze_candidates.size() > 1) {
+                if (policy_.fuse_attributes && gaze_candidates.count > 1) {
                     Vec3 dir{0.0f, 0.0f, 0.0f};
                     float weights  = 0.0f;
                     float conf_sum = 0.0f;
                     std::uint64_t ts = 0;
-                    for (const int index : gaze_candidates) {
+                    for (std::size_t k = 0; k < gaze_candidates.count; ++k) {
+                        const int index     = gaze_candidates.items[k];
                         const EyeState& src = source_eye(index, right);
                         if (!src.valid || !src.gazeValid) {
                             continue;
@@ -474,7 +514,7 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
                         out.gazeValid       = true;
                     }
                 } else {
-                    const int index = gaze_candidates.front();
+                    const int index     = gaze_candidates.items[0];
                     const EyeState& src = source_eye(index, right);
                     if (src.valid && src.gazeValid) {
                         out.gazeDirLocal    = src.gazeDirLocal;
@@ -493,7 +533,7 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
         merge_side(true, eye_right);
 
         const int verg_fallback = eye_left >= 0 ? eye_left : eye_right;
-        const int verg_idx = pick_attribute("vergence", verg_fallback, now_ns);
+        const int verg_idx      = pick_attribute(EyeAttr::Vergence, verg_fallback, now_ns);
         if (verg_idx >= 0 &&
             slots_[static_cast<std::size_t>(verg_idx)].last.eyes.hasVergence) {
             const EyePair& src = slots_[static_cast<std::size_t>(verg_idx)].last.eyes;

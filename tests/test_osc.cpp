@@ -200,3 +200,18 @@ FGB_TEST(osc_type_mismatch_returns_false) {
         FGB_CHECK(as_int == 42);
     });
 }
+
+FGB_TEST(osc_rejects_huge_blob_length_overflow) {
+    // 畸形 blob：长度字段 0xFFFFFFFD / 0xFFFFFFFF 不得在对齐计算中回绕或越界
+    const std::uint8_t raw[] = {
+        '/', 'b', 0, 0, // address
+        ',', 'b', 0, 0, // type tag: blob
+        0xFF, 0xFF, 0xFF, 0xFD // huge big-endian length
+    };
+    const osc::MessageView msg{
+        std::span<const std::byte>{reinterpret_cast<const std::byte*>(raw), sizeof(raw)}};
+    FGB_CHECK(msg.valid());
+    FGB_CHECK(msg.byte_size() == 0);
+    std::span<const std::byte> blob;
+    FGB_CHECK(!msg.get_blob(0, blob));
+}

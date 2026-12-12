@@ -24,8 +24,10 @@ bool project_eye(Vec3 dir_local, const EyeProjection& eye, Vec2& out) noexcept {
 } // namespace
 
 void GazeCalibrator::set_profile(const GazeProfile& profile) noexcept {
-    profile_snapshot_.publish(profile);
-    engine_copy_ = profile;
+    // 仅发布快照：绝不直接写 engine_copy_，既避免跨线程数据竞争，
+    // 也保证 apply() 能感知新老档案切换（即便新旧 version 同为 2）并重置饱和历史。
+    const std::uint64_t epoch = profile_epoch_.fetch_add(1, std::memory_order_relaxed) + 1;
+    profile_snapshot_.publish(ProfileSnapshot{epoch, profile});
 }
 
 void GazeCalibrator::set_projection(const GazeProjection& projection) noexcept {
@@ -33,23 +35,24 @@ void GazeCalibrator::set_projection(const GazeProjection& projection) noexcept {
 }
 
 GazeProfile GazeCalibrator::profile() const noexcept {
-    GazeProfile copy;
+    ProfileSnapshot copy;
     if (!profile_snapshot_.read(copy)) {
-        copy = GazeProfile{};
+        return GazeProfile{};
     }
-    return copy;
+    return copy.profile;
 }
 
 void GazeCalibrator::apply(GazeState& gaze) noexcept {
     // 快照读失败说明控制线程正在替换档案（几百纳秒）；沿用上一帧比"这帧不标定"平滑。
-    GazeProfile fresh;
+    ProfileSnapshot fresh;
     if (profile_snapshot_.read(fresh)) {
         // 换档案 = 换映射：饱和历史（上一帧原始值、连续帧计数）必须跟着作废，
         // 否则新档案的前几帧会拿旧档案的原始值去比"值有没有变"。
-        if (fresh.version != engine_copy_.version) {
+        if (fresh.epoch != engine_epoch_) {
             reset_saturation_state();
+            engine_epoch_ = fresh.epoch;
         }
-        engine_copy_ = fresh;
+        engine_copy_ = fresh.profile;
     }
     const GazeProfile& profile = engine_copy_;
     // 几何可能在这一帧之前被自动检测线程换掉：整块取一次，后面的判断都用同一份，

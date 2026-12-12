@@ -184,8 +184,8 @@ std::filesystem::path resolve_module_icon(const std::filesystem::path& directory
     };
 
     if (!declared.empty()) {
-        const std::filesystem::path relative{declared};
-        if (relative.is_absolute() || relative.has_root_name() ||
+        const std::filesystem::path relative = fgb::paths::from_utf8(declared);
+        if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
             relative.has_root_directory()) {
             return {};
         }
@@ -585,27 +585,27 @@ const ModuleInfo* find_module(const std::vector<ModuleInfo>& modules, std::strin
 }
 
 std::filesystem::path vrcft_module_root() {
-    const char* appdata = std::getenv("APPDATA");
-    if (appdata == nullptr || appdata[0] == '\0') {
+    const std::filesystem::path appdata = fgb::paths::env_path("APPDATA");
+    if (appdata.empty()) {
         return {};
     }
-    return std::filesystem::path{appdata} / "VRCFaceTracking" / "CustomLibs";
+    return appdata / "VRCFaceTracking" / "CustomLibs";
 }
 
 std::filesystem::path default_store_dir() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "modules";
+    return local / "FaceGazeBridge" / "modules";
 }
 
 std::filesystem::path default_state_path() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "modules.ini";
+    return local / "FaceGazeBridge" / "modules.ini";
 }
 
 std::optional<VrcftRuntime> find_vrcft_runtime() {
@@ -619,10 +619,8 @@ std::optional<VrcftRuntime> find_vrcft_runtime() {
         candidates.emplace_back(
             std::filesystem::path{buffer}.parent_path() / L"runtime" / L"vrcft", "bundled");
     }
-    if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && local[0] != '\0') {
-        candidates.emplace_back(std::filesystem::path{local} / "FaceGazeBridge" / "runtime" /
-                                    "vrcft",
-                                "local");
+    if (const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA"); !local.empty()) {
+        candidates.emplace_back(local / "FaceGazeBridge" / "runtime" / "vrcft", "local");
     }
 #endif
     candidates.emplace_back(

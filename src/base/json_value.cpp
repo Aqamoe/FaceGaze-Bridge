@@ -143,13 +143,18 @@ private:
                 if (!hex4(code)) {
                     return fail("\\u 转义不完整");
                 }
-                if (code >= 0xD800 && code <= 0xDBFF && text_.compare(pos_, 2, "\\u") == 0) {
+                if (code >= 0xD800 && code <= 0xDBFF) {
+                    if (text_.compare(pos_, 2, "\\u") != 0) {
+                        return fail("\\u 高代理项缺少低代理项");
+                    }
                     pos_ += 2;
                     unsigned low = 0;
                     if (!hex4(low) || low < 0xDC00 || low > 0xDFFF) {
                         return fail("\\u 代理对不完整");
                     }
                     code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                } else if (code >= 0xDC00 && code <= 0xDFFF) {
+                    return fail("孤立的 UTF-16 低代理项");
                 }
                 append_utf8(out, code);
                 break;

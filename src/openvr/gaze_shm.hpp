@@ -89,8 +89,8 @@ inline bool read_engine(const OpenVrGazeShm& shm, EngineToDriver& out) noexcept 
         }
         std::atomic_thread_fence(std::memory_order_acquire);
         out = shm.engine_data;
-        std::atomic_thread_fence(std::memory_order_acquire);
-        const std::uint64_t s2 = shm.engine_seq.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        const std::uint64_t s2 = shm.engine_seq.load(std::memory_order_seq_cst);
         if (s1 == s2) {
             return true;
         }

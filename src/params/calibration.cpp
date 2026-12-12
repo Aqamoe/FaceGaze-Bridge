@@ -1,6 +1,7 @@
 ﻿#include "params/calibration.hpp"
 
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "capture/capture_file.hpp"
 #include "config/ini.hpp"
 #include "config/outputs.hpp" // 名字校验与 UTF-8 路径规则与命名输出预设共用一份
@@ -743,7 +744,10 @@ std::filesystem::path calibration_default_slot_path(const std::filesystem::path&
 
 bool save_profile_atomic(const std::string& path, const CalibrationProfile& profile,
                          std::string& error) {
-    return save_profile_atomic(std::filesystem::path{path}, profile, error);
+    const std::filesystem::path target = fgb::paths::is_valid_utf8(path)
+                                             ? fgb::paths::from_utf8(path)
+                                             : fgb::paths::from_native(path);
+    return save_profile_atomic(target, profile, error);
 }
 
 bool save_profile_atomic(const std::filesystem::path& target, const CalibrationProfile& profile,
@@ -872,7 +876,7 @@ bool list_calibration_archives(const std::filesystem::path& dir,
     }
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
         if (ec) {
-            error = "读取存档目录失败：" + ec.message();
+            error = "读取存档目录失败：" + fgb::paths::ec_to_utf8(ec);
             return false;
         }
         if (!entry.is_regular_file() || entry.path().extension() != ".ini") {
@@ -913,7 +917,7 @@ bool save_calibration_archive(const std::filesystem::path& dir, std::string_view
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) {
-        error = "无法创建存档目录：" + ec.message();
+        error = "无法创建存档目录：" + fgb::paths::ec_to_utf8(ec);
         return false;
     }
 
@@ -978,7 +982,7 @@ bool delete_calibration_archive(const std::filesystem::path& dir, std::string_vi
     }
     std::error_code ec;
     if (!std::filesystem::remove(target, ec) || ec) {
-        error = "删除存档失败：" + ec.message();
+        error = "删除存档失败：" + fgb::paths::ec_to_utf8(ec);
         return false;
     }
     return true;

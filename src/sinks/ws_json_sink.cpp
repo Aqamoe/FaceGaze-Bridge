@@ -53,11 +53,13 @@ void WsJsonSink::stop() noexcept {
     server_.close();
 }
 
-std::string WsJsonSink::build_json(const FaceFrame& frame, const GazeState& gaze,
-                                   std::uint64_t now_ns, std::uint64_t seq,
-                                   std::string_view source, bool all_shapes, float epsilon) {
-    std::string out;
-    out.reserve(4096);
+void WsJsonSink::build_json_into(std::string& out, const FaceFrame& frame, const GazeState& gaze,
+                                 std::uint64_t now_ns, std::uint64_t seq,
+                                 std::string_view source, bool all_shapes, float epsilon) {
+    out.clear();
+    if (out.capacity() < 4096) {
+        out.reserve(4096);
+    }
     json::JsonWriter writer{out};
 
     writer.obj_begin();
@@ -147,6 +149,13 @@ std::string WsJsonSink::build_json(const FaceFrame& frame, const GazeState& gaze
     writer.obj_end();
 
     writer.obj_end();
+}
+
+std::string WsJsonSink::build_json(const FaceFrame& frame, const GazeState& gaze,
+                                   std::uint64_t now_ns, std::uint64_t seq,
+                                   std::string_view source, bool all_shapes, float epsilon) {
+    std::string out;
+    build_json_into(out, frame, gaze, now_ns, seq, source, all_shapes, epsilon);
     return out;
 }
 
@@ -166,15 +175,15 @@ void WsJsonSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint
         return;
     }
 
-    const std::string text = build_json(frame, gaze, now_ns, ++seq_, config_.source_name,
-                                        config_.all_shapes, config_.shape_epsilon);
-    const std::size_t delivered = server_.broadcast(text);
+    build_json_into(scratch_, frame, gaze, now_ns, ++seq_, config_.source_name,
+                    config_.all_shapes, config_.shape_epsilon);
+    const std::size_t delivered = server_.broadcast(scratch_);
     if (delivered == 0) {
         ++stats_.suppressed;
         return;
     }
     stats_.messages += delivered;
-    stats_.bytes += text.size() * delivered;
+    stats_.bytes += scratch_.size() * delivered;
 }
 
 } // namespace fgb

@@ -3,10 +3,18 @@
 // 这一层的价值全在"逐字节对不对"：握手摘要错一个字节，Chromium 就会静默断开，
 // 现场只看到"页面一直重连"。所以这里有 RFC 的原文向量，也有构造出来的帧。
 #include "net/ws_codec.hpp"
+#include "net/ws_server.hpp"
 
 #include "test_framework.hpp"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -172,3 +180,164 @@ FGB_TEST(ws_http_response_has_content_length) {
     FGB_CHECK(response.find("Content-Length: 11\r\n") != std::string::npos);
     FGB_CHECK(response.find("\r\n\r\n{\"ok\":true}") != std::string::npos);
 }
+
+#ifdef _WIN32
+namespace {
+
+SOCKET connect_loopback(std::uint16_t port) {
+    SOCKET sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == INVALID_SOCKET) {
+        return INVALID_SOCKET;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port   = htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (::connect(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::closesocket(sock);
+        return INVALID_SOCKET;
+    }
+    return sock;
+}
+
+bool send_all_sock(SOCKET sock, std::string_view data) {
+    std::size_t sent = 0;
+    while (sent < data.size()) {
+        const int n = ::send(sock, data.data() + sent, static_cast<int>(data.size() - sent), 0);
+        if (n <= 0) {
+            return false;
+        }
+        sent += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+} // namespace
+
+FGB_TEST(ws_server_http_does_not_duplicate_response_after_close_after_send) {
+    fgb::net::WsServer server;
+    std::string error;
+    FGB_CHECK(server.listen(0, error));
+    int http_hits = 0;
+    const std::string big_body(512 * 1024, 'x');
+    server.on_http = [&](const fgb::net::ws::HttpHead& head, std::string& body,
+                         std::string& content_type) {
+        if (head.path == "/big") {
+            ++http_hits;
+            content_type = "application/octet-stream";
+            body         = big_body;
+            return true;
+        }
+        return false;
+    };
+
+    SOCKET client = connect_loopback(server.port());
+    FGB_CHECK(client != INVALID_SOCKET);
+    // 故意在同一连接里连续发两份 HTTP 请求：首份进入 close_after_send 后不得再被重复解析。
+    const std::string req = "GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                            "GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    FGB_CHECK(send_all_sock(client, req));
+
+    // 先不急着读空 socket，让服务器多次 poll 覆盖背压 + close_after_send 状态
+    for (int i = 0; i < 6; ++i) {
+        server.poll(5);
+    }
+    u_long nb = 1;
+    ::ioctlsocket(client, FIONBIO, &nb);
+    std::string received;
+    char buf[16384];
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+        server.poll(5);
+        const int n = ::recv(client, buf, sizeof(buf), 0);
+        if (n > 0) {
+            received.append(buf, static_cast<std::size_t>(n));
+        } else if (n == 0) {
+            break;
+        }
+    }
+    ::closesocket(client);
+    server.close();
+
+    FGB_CHECK(http_hits == 1);
+    FGB_CHECK(received.size() > big_body.size());
+    FGB_CHECK(received.size() < big_body.size() * 2);
+}
+
+FGB_TEST(ws_server_enforces_fragment_state_machine) {
+    fgb::net::WsServer server;
+    std::string error;
+    FGB_CHECK(server.listen(0, error));
+
+    std::vector<std::string> texts;
+    server.on_text = [&](fgb::net::WsServer::ConnId, std::string_view text) {
+        texts.emplace_back(text);
+    };
+
+    const auto upgrade = [&](SOCKET sock) {
+        const std::string hs =
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n";
+        FGB_CHECK(send_all_sock(sock, hs));
+        for (int i = 0; i < 10 && server.ready_count() == 0; ++i) {
+            server.poll(10);
+        }
+        char resp[512];
+        ::recv(sock, resp, sizeof(resp), 0);
+    };
+
+    // 1. 孤立的 kOpContinuation 必须断开连接
+    {
+        SOCKET c1 = connect_loopback(server.port());
+        FGB_CHECK(c1 != INVALID_SOCKET);
+        upgrade(c1);
+        FGB_CHECK(server.ready_count() == 1);
+        const std::string bad =
+            masked_frame(fgb::net::ws::kOpContinuation, true, "orphan", {1, 2, 3, 4});
+        FGB_CHECK(send_all_sock(c1, bad));
+        for (int i = 0; i < 10 && server.ready_count() > 0; ++i) {
+            server.poll(10);
+        }
+        FGB_CHECK(server.ready_count() == 0);
+        ::closesocket(c1);
+    }
+
+    // 2. 空首片（fin=false, payload=""）后紧跟新的 kOpText 必须断开连接
+    {
+        SOCKET c2 = connect_loopback(server.port());
+        FGB_CHECK(c2 != INVALID_SOCKET);
+        upgrade(c2);
+        FGB_CHECK(server.ready_count() == 1);
+        const std::string empty_first =
+            masked_frame(fgb::net::ws::kOpText, false, "", {5, 6, 7, 8});
+        const std::string bad_second =
+            masked_frame(fgb::net::ws::kOpText, true, "nested", {5, 6, 7, 8});
+        FGB_CHECK(send_all_sock(c2, empty_first + bad_second));
+        for (int i = 0; i < 10 && server.ready_count() > 0; ++i) {
+            server.poll(10);
+        }
+        FGB_CHECK(server.ready_count() == 0);
+        ::closesocket(c2);
+    }
+
+    // 3. 空首片 + 正常续传帧应合并送达
+    {
+        SOCKET c3 = connect_loopback(server.port());
+        FGB_CHECK(c3 != INVALID_SOCKET);
+        upgrade(c3);
+        const std::string empty_first =
+            masked_frame(fgb::net::ws::kOpText, false, "", {9, 8, 7, 6});
+        const std::string cont =
+            masked_frame(fgb::net::ws::kOpContinuation, true, "ok", {9, 8, 7, 6});
+        FGB_CHECK(send_all_sock(c3, empty_first + cont));
+        for (int i = 0; i < 10 && texts.empty(); ++i) {
+            server.poll(10);
+        }
+        FGB_CHECK(texts.size() == 1 && texts[0] == "ok");
+        ::closesocket(c3);
+    }
+
+    server.close();
+}
+#endif

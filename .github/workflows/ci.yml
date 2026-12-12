@@ -28,6 +28,15 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
 
+      - name: UI JS syntax check
+        if: matrix.config == 'Release'
+        shell: pwsh
+        run: |
+          Get-ChildItem ui\*.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Smoke test (VMC to OSC)
         if: matrix.config == 'Release'
         env:

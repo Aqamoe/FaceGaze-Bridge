@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 // 进程内的字符串约定：**std::string 一律是 UTF-8**。
 //
@@ -32,6 +33,14 @@ std::string to_utf8(const std::filesystem::path& path);
 // 系统窄编码（ANSI 代码页）字符串 → 路径。只给 argv、GetLastError/errno 文案这类
 // 由 CRT / Win32 产出的窄串用；界面来的 JSON 一律走 from_utf8。
 std::filesystem::path from_native(std::string_view native);
+
+// 系统窄编码（如 ec.message()）→ UTF-8。Windows 上防止中文系统的 GBK 字节污染 JSON/日志。
+std::string native_to_utf8(std::string_view native);
+std::string ec_to_utf8(const std::error_code& ec);
+
+// 环境变量读取（Windows 走 _wgetenv），防止中文用户名在 std::getenv 下丢字或乱码。
+std::filesystem::path env_path(const char* name);
+std::string env_utf8(const char* name);
 
 // true 表示这段字节是合法 UTF-8。JSON 写出前用它兜底，别让一个坏字节毁掉整条消息。
 bool is_valid_utf8(std::string_view text);

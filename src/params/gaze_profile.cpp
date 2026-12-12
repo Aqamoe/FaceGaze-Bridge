@@ -1,6 +1,7 @@
 #include "params/gaze_profile.hpp"
 
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "config/ini.hpp"
 
 #include <cmath>
@@ -52,7 +53,7 @@ std::filesystem::path default_gaze_profile_path() {
     return std::filesystem::path{"gaze.ini"};
 }
 
-bool load_gaze_profile(const std::string& path, GazeProfile& profile, std::string& error) {
+bool load_gaze_profile(const std::filesystem::path& path, GazeProfile& profile, std::string& error) {
     profile = GazeProfile{};
     error.clear();
 
@@ -139,11 +140,11 @@ bool load_gaze_profile(const std::string& path, GazeProfile& profile, std::strin
     });
 
     if (!opened) {
-        error = "读不到注视标定档案：" + path;
+        error = "读不到注视标定档案：" + fgb::paths::to_utf8(path);
         return false;
     }
     if (!saw_any) {
-        error = "注视标定档案是空的：" + path;
+        error = "注视标定档案是空的：" + fgb::paths::to_utf8(path);
         return false;
     }
     if (!profile.ready()) {
@@ -153,24 +154,32 @@ bool load_gaze_profile(const std::string& path, GazeProfile& profile, std::strin
     return true;
 }
 
-bool save_gaze_profile(const std::string& path, const GazeProfile& profile, std::string& error) {
+bool load_gaze_profile(const std::string& path, GazeProfile& profile, std::string& error) {
+    const std::filesystem::path target = fgb::paths::is_valid_utf8(path)
+                                             ? fgb::paths::from_utf8(path)
+                                             : fgb::paths::from_native(path);
+    return load_gaze_profile(target, profile, error);
+}
+
+bool save_gaze_profile(const std::filesystem::path& target, const GazeProfile& profile,
+                       std::string& error) {
     namespace fs = std::filesystem;
     error.clear();
 
-    const fs::path target{path};
-    const fs::path temp = target.string() + ".tmp";
+    fs::path temp = target;
+    temp += ".tmp";
     std::error_code ec;
     if (target.has_parent_path()) {
         fs::create_directories(target.parent_path(), ec);
         if (ec) {
-            error = "创建注视标定目录失败：" + ec.message();
+            error = "创建注视标定目录失败：" + fgb::paths::ec_to_utf8(ec);
             return false;
         }
     }
 
     config::IniWriter writer;
     if (!writer.open(temp)) {
-        error = "写不了注视标定临时文件：" + temp.string();
+        error = "写不了注视标定临时文件：" + fgb::paths::to_utf8(temp);
         return false;
     }
     writer.comment("注视标定档案（ADR-0042）。换头显或重新佩戴后必须重标。");
@@ -224,6 +233,13 @@ bool save_gaze_profile(const std::string& path, const GazeProfile& profile, std:
         return false;
     }
     return true;
+}
+
+bool save_gaze_profile(const std::string& path, const GazeProfile& profile, std::string& error) {
+    const std::filesystem::path target = fgb::paths::is_valid_utf8(path)
+                                             ? fgb::paths::from_utf8(path)
+                                             : fgb::paths::from_native(path);
+    return save_gaze_profile(target, profile, error);
 }
 
 } // namespace fgb::params

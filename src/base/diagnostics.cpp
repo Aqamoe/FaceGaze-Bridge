@@ -1,11 +1,15 @@
 #include "base/diagnostics.hpp"
 
+#include "base/paths.hpp"
+
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <system_error>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -31,13 +35,11 @@ std::string timestamp_compact() {
 }
 
 std::filesystem::path local_appdata() {
-    const char* value = std::getenv("LOCALAPPDATA");
-    return value == nullptr ? std::filesystem::path{} : std::filesystem::path{value};
+    return fgb::paths::env_path("LOCALAPPDATA");
 }
 
 std::filesystem::path roam_appdata() {
-    const char* value = std::getenv("APPDATA");
-    return value == nullptr ? std::filesystem::path{} : std::filesystem::path{value};
+    return fgb::paths::env_path("APPDATA");
 }
 
 void copy_if_exists(const std::filesystem::path& source, const std::filesystem::path& destination) {
@@ -191,7 +193,7 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
     std::error_code ec;
     std::filesystem::create_directories(staging, ec);
     if (ec) {
-        error = "无法创建临时目录：" + ec.message();
+        error = "无法创建临时目录：" + fgb::paths::ec_to_utf8(ec);
         return false;
     }
 
@@ -202,6 +204,36 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
 
     const std::filesystem::path local = local_appdata() / "FaceGazeBridge";
     copy_if_exists(local / "engine.log", staging / "engine.log");
+    copy_if_exists(local / "engine.log.1", staging / "engine.log.1");
+    // 跨进程原生模块宿主日志：按修改时间取最近 10 份，避免诊断包漏掉独立宿主报错
+    if (std::filesystem::is_directory(local, ec)) {
+        struct HostLogItem {
+            std::filesystem::path path;
+            std::filesystem::file_time_type mtime{};
+        };
+        std::vector<HostLogItem> host_logs;
+        for (const auto& entry : std::filesystem::directory_iterator(local, ec)) {
+            if (ec) {
+                break;
+            }
+            if (!entry.is_regular_file(ec)) {
+                continue;
+            }
+            const std::string fname = fgb::paths::to_utf8(entry.path().filename());
+            if (fname.rfind("fgb-host-", 0) == 0 &&
+                (entry.path().extension() == ".log" || fname.ends_with(".log.1"))) {
+                std::error_code tec;
+                host_logs.push_back(HostLogItem{entry.path(), entry.last_write_time(tec)});
+            }
+        }
+        std::sort(host_logs.begin(), host_logs.end(),
+                  [](const HostLogItem& a, const HostLogItem& b) { return a.mtime > b.mtime; });
+        const std::size_t limit = std::min<std::size_t>(host_logs.size(), 10);
+        for (std::size_t i = 0; i < limit; ++i) {
+            copy_if_exists(host_logs[i].path,
+                           staging / "host-logs" / host_logs[i].path.filename());
+        }
+    }
     copy_if_exists(local / "calibration.ini", staging / "calibration.ini");
     // 「默认存档」自己的那份（ADR-0054）：排查"改了默认存档却好像没生效"要看它，
     // 只看启动镜像 calibration.ini 会以为用户什么都没改
@@ -254,14 +286,14 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
                     size += file.file_size(ec);
                 }
             }
-            out << entry.path().filename().string() << "  (" << size << " bytes)\n";
+            out << fgb::paths::to_utf8(entry.path().filename()) << "  (" << size << " bytes)\n";
         }
     }
 
     for (const auto& [name, content] : request.extra_files) {
         // 附件名只允许相对路径；不能借诊断包写到目录外
-        const std::filesystem::path relative{name};
-        bool unsafe = name.empty() || relative.is_absolute();
+        const std::filesystem::path relative = fgb::paths::from_utf8(name);
+        bool unsafe = name.empty() || relative.empty() || relative.is_absolute();
         for (const auto& part : relative) {
             if (part == "..") {
                 unsafe = true;

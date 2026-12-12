@@ -1,5 +1,7 @@
 #include "vrss/paths.hpp"
 
+#include "base/paths.hpp"
+
 #include <cstdlib>
 
 #ifdef _WIN32
@@ -9,11 +11,11 @@
 namespace fgb::vrss {
 
 std::filesystem::path data_dir() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "vrss";
+    return local / "FaceGazeBridge" / "vrss";
 }
 
 std::filesystem::path run_dir() { return data_dir() / "run"; }

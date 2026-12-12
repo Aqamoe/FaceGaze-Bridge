@@ -100,7 +100,8 @@ void ShmSink::write_frame(const FaceFrame& frame, const GazeState& gaze,
     const std::uint32_t slot = 1u - active.load(std::memory_order_acquire);
     FgbSharedFrameV1& out    = block->slots[slot];
 
-    sequence.fetch_add(1, std::memory_order_relaxed); // 奇数：写入中
+    sequence.fetch_add(1, std::memory_order_acq_rel); // 奇数：写入中
+    std::atomic_thread_fence(std::memory_order_release);
 
     out.sequence      = ++write_sequence_;
     out.capture_ts_ns = frame.captureTsNs;

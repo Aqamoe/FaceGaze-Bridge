@@ -1,6 +1,7 @@
 ﻿#include "params/avatar_config.hpp"
 
 #include "base/log.hpp"
+#include "base/paths.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -105,11 +106,11 @@ std::string read_text_file(const fs::path& path) {
 } // namespace
 
 std::string default_osc_root() {
-    const char* profile = std::getenv("USERPROFILE");
-    if (profile == nullptr || *profile == '\0') {
+    const std::filesystem::path profile = fgb::paths::env_path("USERPROFILE");
+    if (profile.empty()) {
         return {};
     }
-    std::string root{profile};
+    std::string root = fgb::paths::to_utf8(profile);
     root += '/';
     root += kOscSub;
     return root;

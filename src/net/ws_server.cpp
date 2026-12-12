@@ -265,7 +265,7 @@ void WsServer::read_client(Client& client) {
 
 void WsServer::process(Client& client) {
     for (;;) {
-        if (client.dead) {
+        if (client.dead || client.close_after_send) {
             return;
         }
 
@@ -283,6 +283,7 @@ void WsServer::process(Client& client) {
             if (head.upgrade == "websocket") {
                 if (head.ws_key.empty()) {
                     const std::string body = R"({"ok":false,"error":"missing Sec-WebSocket-Key"})";
+                    client.in.erase(0, head.head_bytes);
                     client.close_after_send = true;
                     send_raw(client, ws::http_response(400, "application/json", body));
                     return;
@@ -311,6 +312,7 @@ void WsServer::process(Client& client) {
                 body = R"({"ok":false,"error":"not found"})";
             }
             // 诊断接口不保持连接，但响应可能还没发完：发完再关，别截断大文件
+            client.in.erase(0, head.head_bytes);
             client.close_after_send = true;
             send_raw(client, ws::http_response(handled ? 200 : 404, content_type, body));
             return;
@@ -352,10 +354,15 @@ void WsServer::process(Client& client) {
         }
         case ws::kOpContinuation:
         case ws::kOpText: {
-            if (frame.opcode == ws::kOpText && !client.fragments.empty()) {
+            if (frame.opcode == ws::kOpText && client.in_fragment) {
                 client.dead = true; // 上一段文本还没收完就又开新消息
                 return;
             }
+            if (frame.opcode == ws::kOpContinuation && !client.in_fragment) {
+                client.dead = true; // 未曾开启分片就发续传帧
+                return;
+            }
+            client.in_fragment = !frame.fin;
             client.fragments.append(frame.payload);
             if (client.fragments.size() > ws::kMaxPayload) {
                 client.dead = true;
@@ -400,45 +407,92 @@ bool WsServer::poll(int timeout_ms) {
         return false;
     }
 
+    const NativeSocket listener = native(handle_);
+#ifdef _WIN32
+    std::vector<WSAPOLLFD> fds;
+    fds.reserve(1 + clients_.size());
+    fds.push_back(WSAPOLLFD{listener, POLLRDNORM, 0});
+
+    std::vector<std::size_t> client_indices;
+    client_indices.reserve(clients_.size());
+    for (std::size_t i = 0; i < clients_.size(); ++i) {
+        const Client& client = clients_[i];
+        if (client.dead) {
+            continue;
+        }
+        SHORT events = POLLRDNORM;
+        if (client.out_sent < client.out.size()) {
+            events |= POLLWRNORM;
+        }
+        fds.push_back(WSAPOLLFD{static_cast<SOCKET>(native(client.conn)), events, 0});
+        client_indices.push_back(i);
+    }
+
+    const int ready = ::WSAPoll(fds.data(), static_cast<ULONG>(fds.size()), timeout_ms);
+    if (ready <= 0) {
+        return false;
+    }
+
+    bool activity = false;
+    if ((fds[0].revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        activity = true;
+        accept_new();
+    }
+
+    for (std::size_t k = 0; k < client_indices.size(); ++k) {
+        Client& client      = clients_[client_indices[k]];
+        const SHORT revents = fds[k + 1].revents;
+        if (revents == 0 || client.dead) {
+            continue;
+        }
+        if ((revents & POLLNVAL) != 0) {
+            client.dead = true;
+            continue;
+        }
+        if ((revents & POLLWRNORM) != 0) {
+            activity = true;
+            flush(client);
+            if (client.dead) {
+                continue;
+            }
+        }
+        if ((revents & (POLLRDNORM | POLLHUP | POLLERR)) != 0) {
+            activity = true;
+            read_client(client);
+        }
+    }
+
+    sweep();
+    return activity;
+#else
     fd_set read_set;
     fd_set write_set;
     FD_ZERO(&read_set);
     FD_ZERO(&write_set);
-    const NativeSocket listener = native(handle_);
     FD_SET(listener, &read_set);
 
-#ifndef _WIN32
     int max_fd = static_cast<int>(listener);
-#endif
     for (const Client& client : clients_) {
         if (client.dead) {
             continue;
         }
         const NativeSocket sock = native(client.conn);
+        if (sock >= FD_SETSIZE) {
+            continue;
+        }
         FD_SET(sock, &read_set);
         if (client.out_sent < client.out.size()) {
             FD_SET(sock, &write_set);
         }
-#ifdef _WIN32
-        // Winsock 忽略 select 的第一个参数
-#else
         max_fd = std::max(max_fd, static_cast<int>(sock));
-#endif
     }
 
     timeval tv{};
     tv.tv_sec  = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
 
-#ifdef _WIN32
-    const int ready = ::select(0, &read_set, &write_set, nullptr, &tv);
-#else
     const int ready = ::select(max_fd + 1, &read_set, &write_set, nullptr, &tv);
-#endif
-    if (ready < 0) {
-        return false;
-    }
-    if (ready == 0) {
+    if (ready <= 0) {
         return false;
     }
 
@@ -455,6 +509,9 @@ bool WsServer::poll(int timeout_ms) {
             continue;
         }
         const NativeSocket sock = native(client.conn);
+        if (sock >= FD_SETSIZE) {
+            continue;
+        }
         if (FD_ISSET(sock, &write_set)) {
             activity = true;
             flush(client);
@@ -471,6 +528,7 @@ bool WsServer::poll(int timeout_ms) {
 
     sweep();
     return activity;
+#endif
 }
 
 } // namespace fgb::net

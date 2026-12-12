@@ -214,7 +214,7 @@ void main() {
   v_world = pos;
   // 基色与高光/腔体权重逐顶点插值，避免嘴唇、口腔边缘沿三角形产生硬锯齿跳变
   v_color = a_color;
-  v_spec = u_mat_spec[int(a_mat)];
+  v_spec = u_mat_spec[clamp(int(a_mat), 0, 15)];
   v_cavity = (a_mat == 6u) ? 1.0 : 0.0;
   gl_Position = u_mvp * vec4(pos, 1.0);
 }`;

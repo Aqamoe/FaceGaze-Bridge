@@ -395,6 +395,7 @@ void hook_hmd_deactivate(vr::ITrackedDeviceServerDriver* self) noexcept {
             g_shm->native_active.store(0, std::memory_order_release);
             g_shm->native_declared.store(0, std::memory_order_release);
         }
+        g_hmd = nullptr;
     }
     if (g_orig_hmd_deactivate != nullptr) {
         g_orig_hmd_deactivate(self);

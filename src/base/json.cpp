@@ -2,34 +2,122 @@
 
 #include "base/paths.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
 namespace fgb::json {
 namespace {
 
-// 在主串里找 "key" 之后紧跟的冒号，返回其后的第一个非空白字符位置
-std::size_t find_value_after(std::string_view text, std::string_view key) {
-    std::string needle;
-    needle.reserve(key.size() + 2);
-    needle.push_back('"');
-    needle.append(key);
-    needle.push_back('"');
-
-    std::size_t pos = text.find(needle);
-    if (pos == std::string_view::npos) {
-        return std::string_view::npos;
-    }
-    pos = text.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) {
-        return std::string_view::npos;
-    }
-    ++pos;
+bool skip_ws(std::string_view text, std::size_t& pos) {
     while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' ||
                                  text[pos] == '\n')) {
         ++pos;
     }
-    return pos;
+    return pos < text.size();
+}
+
+// 词法安全的顶层对象字段定位：跳过字符串字面量与嵌套容器内部，避免被字符串内容或内层撞名字段误命中。
+std::size_t find_value_after(std::string_view text, std::string_view key) {
+    int brace_depth   = 0;
+    int bracket_depth = 0;
+    std::size_t i     = 0;
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '{') {
+            ++brace_depth;
+            ++i;
+            continue;
+        }
+        if (c == '}') {
+            if (brace_depth > 0) {
+                --brace_depth;
+            }
+            ++i;
+            continue;
+        }
+        if (c == '[') {
+            ++bracket_depth;
+            ++i;
+            continue;
+        }
+        if (c == ']') {
+            if (bracket_depth > 0) {
+                --bracket_depth;
+            }
+            ++i;
+            continue;
+        }
+        if (c != '"') {
+            ++i;
+            continue;
+        }
+        const std::size_t str_start = i + 1;
+        ++i;
+        bool has_escape = false;
+        while (i < text.size()) {
+            if (text[i] == '\\' && i + 1 < text.size()) {
+                has_escape = true;
+                i += 2;
+                continue;
+            }
+            if (text[i] == '"') {
+                break;
+            }
+            ++i;
+        }
+        if (i >= text.size()) {
+            break;
+        }
+        const std::string_view raw_key = text.substr(str_start, i - str_start);
+        ++i; // 跳过闭合引号
+        std::size_t colon = i;
+        if (brace_depth == 1 && bracket_depth == 0 && !has_escape && raw_key == key &&
+            skip_ws(text, colon) && text[colon] == ':') {
+            std::size_t val = colon + 1;
+            if (skip_ws(text, val)) {
+                return val;
+            }
+            return std::string_view::npos;
+        }
+    }
+    return std::string_view::npos;
+}
+
+bool read_quoted_string(std::string_view text, std::size_t& i, std::string& out) {
+    if (i >= text.size() || text[i] != '"') {
+        return false;
+    }
+    out.clear();
+    ++i;
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '\\' && i + 1 < text.size()) {
+            switch (text[i + 1]) {
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            default:
+                out.push_back(text[i + 1]); // \" \\ \/ 等
+                break;
+            }
+            i += 2;
+            continue;
+        }
+        if (c == '"') {
+            ++i;
+            return true;
+        }
+        out.push_back(c);
+        ++i;
+    }
+    return false;
 }
 
 } // namespace
@@ -147,9 +235,22 @@ JsonWriter& JsonWriter::str(std::string_view value) {
 
 JsonWriter& JsonWriter::num(double value, int decimals) {
     separate();
+    if (!std::isfinite(value)) {
+        out_.push_back('0');
+        need_comma_ = true;
+        return *this;
+    }
     char buffer[64];
-    std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, value);
-    out_.append(buffer);
+    const int n = std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, value);
+    if (n >= 0 && static_cast<std::size_t>(n) < sizeof(buffer)) {
+        out_.append(buffer, static_cast<std::size_t>(n));
+    } else if (n > 0) {
+        std::string large(static_cast<std::size_t>(n) + 1, '\0');
+        std::snprintf(large.data(), large.size(), "%.*f", decimals, value);
+        out_.append(large.data(), static_cast<std::size_t>(n));
+    } else {
+        out_.push_back('0');
+    }
     need_comma_ = true;
     return *this;
 }
@@ -221,22 +322,10 @@ bool field_string_array(std::string_view text, std::string_view key,
             continue;
         }
         std::string value;
-        ++i;
-        while (i < text.size()) {
-            const char c = text[i];
-            if (c == '\\' && i + 1 < text.size()) {
-                value.push_back(text[i + 1]);
-                i += 2;
-                continue;
-            }
-            if (c == '"') {
-                ++i;
-                values.push_back(std::move(value));
-                break;
-            }
-            value.push_back(c);
-            ++i;
+        if (!read_quoted_string(text, i, value)) {
+            return false;
         }
+        values.push_back(std::move(value));
     }
     return false;
 }
@@ -249,35 +338,12 @@ bool field_string(std::string_view text, std::string_view key, std::string& out)
     }
 
     std::string value;
-    std::size_t i = pos + 1;
-    while (i < text.size()) {
-        const char c = text[i];
-        if (c == '\\' && i + 1 < text.size()) {
-            switch (text[i + 1]) {
-            case 'n':
-                value.push_back('\n');
-                break;
-            case 'r':
-                value.push_back('\r');
-                break;
-            case 't':
-                value.push_back('\t');
-                break;
-            default:
-                value.push_back(text[i + 1]); // \" \\ \/ 等
-                break;
-            }
-            i += 2;
-            continue;
-        }
-        if (c == '"') {
-            out = std::move(value);
-            return true;
-        }
-        value.push_back(c);
-        ++i;
+    std::size_t i = pos;
+    if (!read_quoted_string(text, i, value)) {
+        return false;
     }
-    return false;
+    out = std::move(value);
+    return true;
 }
 
 } // namespace fgb::json

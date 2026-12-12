@@ -1,4 +1,4 @@
-﻿#include "sources/vrcft_source.hpp"
+#include "sources/vrcft_source.hpp"
 
 #include "base/clock.hpp"
 #include "base/log.hpp"
@@ -26,29 +26,55 @@ VrcftSource::VrcftSource(VrcftSourceConfig config) : config_(std::move(config)) 
 
 VrcftSource::~VrcftSource() { stop(); }
 
+std::string VrcftSource::last_error() const {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    return last_error_;
+}
+
+std::string VrcftSource::module_error() const {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    return module_error_;
+}
+
+void VrcftSource::set_last_error(std::string text) {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    last_error_ = std::move(text);
+}
+
+void VrcftSource::set_module_error(std::string text) {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    module_error_ = std::move(text);
+}
+
+void VrcftSource::clear_errors() {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    last_error_.clear();
+    module_error_.clear();
+}
+
 bool VrcftSource::start() {
     if (running_.load(std::memory_order_acquire)) {
         return true;
     }
     std::error_code ec;
     if (!std::filesystem::exists(config_.module_process_exe, ec)) {
-        last_error_ = "找不到 VRCFaceTracking.ModuleProcess.exe";
-        FGB_ERROR(kTag, "%s", last_error_.c_str());
+        set_last_error("找不到 VRCFaceTracking.ModuleProcess.exe");
+        FGB_ERROR(kTag, "%s", last_error().c_str());
         return false;
     }
     if (!std::filesystem::exists(config_.module_dll, ec)) {
-        last_error_ = "找不到模块 DLL";
-        FGB_ERROR(kTag, "%s", last_error_.c_str());
+        set_last_error("找不到模块 DLL");
+        FGB_ERROR(kTag, "%s", last_error().c_str());
         return false;
     }
     if (!server_.open(0)) {
-        last_error_ = "无法创建沙箱 UDP 端口";
-        FGB_ERROR(kTag, "%s", last_error_.c_str());
+        set_last_error("无法创建沙箱 UDP 端口");
+        FGB_ERROR(kTag, "%s", last_error().c_str());
         return false;
     }
     if (!config_.record_path.empty()) {
         capture_t0_ = 0;
-        if (!recorder_.open(config_.record_path.string())) {
+        if (!recorder_.open(config_.record_path)) {
             // 录制失败不该阻断面捕本身，只告警
             FGB_WARN(kTag, "无法创建录制文件 %s，本次不录制",
                      fgb::paths::to_utf8(config_.record_path).c_str());
@@ -69,8 +95,7 @@ bool VrcftSource::restart() {
     // stop() 会把会话线程 join 掉，之后改 restarts_ / 清错误都不与 run_loop 抢。
     // VRCFT 模块本来就跑在 ModuleProcess.exe 里，"重启实例"只是换一个干净会话。
     stop();
-    last_error_.clear();
-    module_error_.clear();
+    clear_errors();
     restarts_.fetch_add(1, std::memory_order_relaxed);
     return start();
 }
@@ -80,7 +105,7 @@ std::optional<ModuleRuntimeStatus> VrcftSource::module_status() const {
     status.alive    = module_alive();
     status.frames   = stats().frames;
     status.restarts = restart_count();
-    status.error    = !module_error().empty() ? module_error() : last_error();
+    status.error    = [&] { std::lock_guard<std::mutex> lock(error_mutex_); return !module_error_.empty() ? module_error_ : last_error_; }();
     return status;
 }
 
@@ -110,12 +135,12 @@ void VrcftSource::run_loop() noexcept {
             continue; // 会话正常结束（模块自行退出），立刻重来
         }
         if (++attempt > config_.max_restarts) {
-            FGB_ERROR(kTag, "连续 %d 次失败，放弃：%s", attempt - 1, last_error_.c_str());
+            FGB_ERROR(kTag, "连续 %d 次失败，放弃：%s", attempt - 1, last_error().c_str());
             break;
         }
         ++restarts_;
         const int backoff_ms = 500 * attempt; // 0.5s / 1s / 1.5s
-        FGB_WARN(kTag, "会话失败（%s），%d ms 后重启模块（第 %d 次）", last_error_.c_str(), backoff_ms,
+        FGB_WARN(kTag, "会话失败（%s），%d ms 后重启模块（第 %d 次）", last_error().c_str(), backoff_ms,
                  attempt);
         const clock::Ns sleep_until = clock::now_ns() + ms_to_ns(backoff_ms);
         const clock::Ns step_cap    = ms_to_ns(20);
@@ -254,7 +279,7 @@ void VrcftSource::log_event(std::span<const std::byte> packet) noexcept {
                 text.resize(600);
                 text.append("…");
             }
-            module_error_ = std::move(text);
+            set_module_error(std::move(text));
         } catch (...) {
             // 内存不够时宁可不显示原因，也不能让模块线程挂掉
         }
@@ -341,7 +366,7 @@ void VrcftSource::publish() noexcept {
 
 bool VrcftSource::run_session() noexcept {
     if (!host_.launch(config_.module_process_exe, config_.module_dll, server_.port())) {
-        last_error_ = "无法启动 ModuleProcess";
+        set_last_error("无法启动 ModuleProcess");
         return false;
     }
     server_.clear_peer();
@@ -351,17 +376,17 @@ bool VrcftSource::run_session() noexcept {
 
     // ---- 1. 握手 ----
     if (!wait_packet(PacketType::Handshake, config_.handshake_timeout_ms)) {
-        last_error_ = "等待握手超时";
+        set_last_error("等待握手超时");
         return false;
     }
     HandshakeInfo handshake{};
     if (!parse_handshake(std::span<const std::byte>{rx_.data(), last_len_}, handshake) ||
         !handshake.challenge_ok) {
-        last_error_ = "握手挑战字校验失败";
+        set_last_error("握手挑战字校验失败");
         return false;
     }
     if (!server_.send(std::span<const std::byte>{rx_.data(), last_len_}, server_.peer())) {
-        last_error_ = "握手 ACK 发送失败";
+        set_last_error("握手 ACK 发送失败");
         return false;
     }
     FGB_DEBUG(kTag, "握手完成 pid=%d", handshake.pid);
@@ -369,36 +394,36 @@ bool VrcftSource::run_session() noexcept {
     // ---- 2. 能力查询 ----
     std::size_t n = write_simple(PacketType::EventGetSupported, out);
     if (n == 0 || !server_.send(std::span<const std::byte>{out, n}, server_.peer())) {
-        last_error_ = "GetSupported 发送失败";
+        set_last_error("GetSupported 发送失败");
         return false;
     }
     if (!wait_packet(PacketType::ReplyGetSupported, 5000)) {
-        last_error_ = "等待能力查询回复超时";
+        set_last_error("等待能力查询回复超时");
         return false;
     }
     ReplySupported supported{};
     if (!parse_reply_supported(std::span<const std::byte>{rx_.data(), last_len_}, supported)) {
-        last_error_ = "能力查询回复解析失败";
+        set_last_error("能力查询回复解析失败");
         return false;
     }
     if (!supported.eye && !supported.expression) {
-        last_error_ = "模块不支持眼追也不支持表情";
+        set_last_error("模块不支持眼追也不支持表情");
         return false;
     }
 
     // ---- 3. 初始化 ----
     n = write_flags(PacketType::EventInit, supported.eye, supported.expression, out);
     if (n == 0 || !server_.send(std::span<const std::byte>{out, n}, server_.peer())) {
-        last_error_ = "Init 发送失败";
+        set_last_error("Init 发送失败");
         return false;
     }
     if (!wait_packet(PacketType::ReplyInit, config_.init_timeout_ms)) {
-        last_error_ = "等待初始化回复超时";
+        set_last_error("等待初始化回复超时");
         return false;
     }
     ReplyInitInfo init{};
     if (!parse_reply_init(std::span<const std::byte>{rx_.data(), last_len_}, init)) {
-        last_error_ = "初始化回复解析失败";
+        set_last_error("初始化回复解析失败");
         return false;
     }
     FGB_INFO(kTag, "模块已初始化: %.*s（眼追=%d 表情=%d）", static_cast<int>(init.module_name.size()),
@@ -407,14 +432,13 @@ bool VrcftSource::run_session() noexcept {
     // ---- 4. 状态同步（不发这一步，模块 Update 会空转）----
     n = write_status(ModuleState::Active, init.eye_success, init.expression_success, out);
     if (n == 0 || !server_.send(std::span<const std::byte>{out, n}, server_.peer())) {
-        last_error_ = "状态同步发送失败";
+        set_last_error("状态同步发送失败");
         return false;
     }
 
     // 新会话已经跑起来了：上一轮会话的失败原因和模块当时报的错都不再描述现状。
     // 不清掉的话，模块自愈/自动重启之后界面仍然一直显示"故障"。
-    last_error_.clear();
-    module_error_.clear();
+    clear_errors();
 
     // ---- 5. 拉取循环 ----
     const clock::Ns period = 1'000'000'000ULL / static_cast<clock::Ns>(config_.tick_hz > 0
@@ -426,7 +450,7 @@ bool VrcftSource::run_session() noexcept {
 
     while (running_.load(std::memory_order_acquire)) {
         if (!host_.alive()) {
-            last_error_ = "模块进程已退出";
+            set_last_error("模块进程已退出");
             return false;
         }
 
@@ -441,7 +465,7 @@ bool VrcftSource::run_session() noexcept {
         if (now_frames == frames_at_start) {
             if (++invalid_run >= config_.no_data_threshold) {
                 // 连上了但硬件没数据：重启模块有机会拿到干净的 socket
-                last_error_ = "模块已连接但无硬件数据";
+                set_last_error("模块已连接但无硬件数据");
                 return false;
             }
         } else {

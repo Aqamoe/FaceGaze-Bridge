@@ -271,9 +271,25 @@ private:
     std::string restart_instances(const std::vector<std::string>& names, std::size_t* restored);
     void broadcast_notice(bool ok, const std::string& text);
     void sync_auto_hmd_geometry();
+    void poll_pending_delete();
+    void finish_pending_delete(bool removed, const std::string& remove_error);
+
+    // 删除模块遇到 DLL 句柄延迟释放时，在 pump() 里按 80 ms 非阻塞重试，
+    // 绝不在 120 Hz 引擎线程里 sleep_for(720 ms)。
+    struct PendingDeleteJob {
+        bool active = false;
+        net::WsServer::ConnId conn = -1;
+        std::string id;
+        std::string name;
+        std::vector<std::string> stopped;
+        int attempts_left = 0;
+        std::chrono::steady_clock::time_point next_try{};
+    };
+    PendingDeleteJob pending_delete_;
 
     IpcContext ctx_;
     net::WsServer server_;
+    std::string broadcast_scratch_;
     std::string catalog_json_;
     bool catalog_dirty_ = true;
     bool catalog_sync_init_ = false;

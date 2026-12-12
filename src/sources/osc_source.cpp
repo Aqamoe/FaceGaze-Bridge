@@ -108,7 +108,7 @@ void OscSource::receive_loop() noexcept {
 }
 
 void OscSource::handle_message(const osc::MessageView& message) noexcept {
-    const auto it = index_.find(std::string{message.address()});
+    const auto it = index_.find(message.address());
     if (it == index_.end()) {
         return;
     }
@@ -200,8 +200,11 @@ void OscSource::publish() noexcept {
         if (!eye_seen[eye]) {
             continue;
         }
-        state.valid = true;
-        state.opennessConf = 1.0f;
+        state.valid         = true;
+        state.opennessValid = lid_seen[eye];
+        state.pupilValid    = false;
+        state.gazeValid     = gaze_seen[eye];
+        state.opennessConf  = lid_seen[eye] ? 1.0f : 0.0f;
         if (!lid_seen[eye]) {
             state.openness = 1.0f;
         }

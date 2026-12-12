@@ -188,3 +188,20 @@ FGB_TEST(livelink_source_receives_udp) {
 
     source.stop();
 }
+
+FGB_TEST(livelink_short_frame_leaves_unprovided_eye_fields_invalid) {
+    // 只有前 2 条曲线（eyeBlinkLeft + eyeLookDownLeft，没有 look* 的其余通道、没有右眼）
+    const std::vector<float> curves = {0.4f, 0.0f};
+    FaceFrame frame;
+    FGB_CHECK(parse_livelink_frame(make_frame(curves), frame));
+
+    FGB_CHECK(frame.eyes.left.valid);
+    FGB_CHECK(frame.eyes.left.opennessValid);
+    FGB_CHECK(!frame.eyes.left.gazeValid);
+    FGB_CHECK(!frame.eyes.left.pupilValid);
+
+    FGB_CHECK(!frame.eyes.right.valid);
+    FGB_CHECK(!frame.eyes.right.opennessValid);
+    FGB_CHECK(!frame.eyes.right.gazeValid);
+    FGB_CHECK(!frame.eyes.right.pupilValid);
+}

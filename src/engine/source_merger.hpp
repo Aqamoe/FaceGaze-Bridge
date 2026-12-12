@@ -23,6 +23,8 @@
 
 #include "sources/source.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -86,7 +88,7 @@ struct SourceReport {
 
 class SourceMerger {
 public:
-    void set_policy(const MergePolicy& policy) { policy_ = policy; }
+    void set_policy(const MergePolicy& policy);
     const MergePolicy& policy() const noexcept { return policy_; }
 
     // 注册顺序即优先级
@@ -103,14 +105,48 @@ public:
     std::vector<SourceReport> report(std::uint64_t now_ns) const;
 
 private:
+    static constexpr std::size_t kMaxSources = 32;
+
+    enum class EyeAttr : std::size_t {
+        LeftOpenness = 0,
+        LeftPupil,
+        LeftGaze,
+        RightOpenness,
+        RightPupil,
+        RightGaze,
+        Vergence,
+        Count,
+    };
+
+    struct IndexList {
+        std::array<int, kMaxSources> items{};
+        std::size_t count = 0;
+
+        bool empty() const noexcept { return count == 0; }
+        void push_unique(int idx) noexcept {
+            if (idx < 0 || count >= kMaxSources) {
+                return;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                if (items[i] == idx) {
+                    return;
+                }
+            }
+            items[count++] = idx;
+        }
+    };
+
     struct Slot {
         ISource* source          = nullptr;
+        std::string name_lower;
         FaceFrame last{};
         std::uint64_t updated_ns = 0;
         std::uint64_t frames     = 0;
         bool has_frame           = false;
     };
 
+    // 策略或源列表变化时预计算候选下标表，保证 120 Hz poll() 热路径零堆分配、真 noexcept。
+    void rebuild_plan();
     bool fresh(const Slot& slot, std::uint64_t now_ns, std::uint64_t stale_ns) const noexcept;
     bool provides_expression(const Slot& slot) const noexcept;
     bool provides_eyes(const Slot& slot) const noexcept;
@@ -119,19 +155,27 @@ private:
     std::uint64_t stale_for(int channel) const noexcept;
     // 返回槽位下标，-1 表示没有可用来源
     int pick(int channel, std::uint64_t now_ns) const noexcept;
-    int pick_for(int channel, const std::string& explicit_name,
+    int pick_for(int channel, const IndexList& explicit_slots,
                  std::uint64_t now_ns) const noexcept;
     int pick_eye_side(bool right, std::uint64_t now_ns) const noexcept;
     int pick_gaze_side(bool right, std::uint64_t now_ns) const noexcept;
-    const std::vector<std::string>* attribute_list(std::string_view attribute) const;
-    int pick_attribute(std::string_view attribute, int fallback_index,
+    int pick_attribute(EyeAttr attr, int fallback_index,
                        std::uint64_t now_ns) const noexcept;
-    bool provides_attribute(const Slot& slot, std::string_view attribute) const noexcept;
-    std::vector<int> attribute_candidates(std::string_view attribute,
-                                          std::uint64_t now_ns) const;
+    bool provides_attribute(const Slot& slot, EyeAttr attr) const noexcept;
+    IndexList attribute_candidates(EyeAttr attr, std::uint64_t now_ns) const noexcept;
 
     MergePolicy policy_;
     std::vector<Slot> slots_;
+    IndexList explicit_expr_{};
+    IndexList explicit_eye_{};
+    IndexList explicit_eye_left_{};
+    IndexList explicit_eye_right_{};
+    IndexList explicit_gaze_{};
+    IndexList explicit_gaze_left_{};
+    IndexList explicit_gaze_right_{};
+    IndexList explicit_head_{};
+    std::array<bool, static_cast<std::size_t>(EyeAttr::Count)> attr_configured_{};
+    std::array<IndexList, static_cast<std::size_t>(EyeAttr::Count)> attr_slots_{};
     std::uint64_t frames_in_ = 0;
 };
 

@@ -2,6 +2,7 @@
 
 #include "base/clock.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -60,6 +61,8 @@ std::string block_error_from(const FgbNativeHostBlockV1* block) {
 
 void copy_eye(const FgbNativeHostEyeV1& in, EyeState& out) {
     out.valid            = in.valid != 0;
+    out.opennessValid    = in.openness_valid != 0;
+    out.pupilValid       = in.pupil_valid != 0;
     out.gazeValid        = in.gaze_valid != 0;
     out.openness         = in.openness;
     out.opennessConf     = in.openness_confidence;
@@ -167,11 +170,11 @@ bool NativeHostSource::spawn() {
 #ifdef _WIN32
     std::error_code ec;
     if (!std::filesystem::exists(config_.host_exe, ec)) {
-        last_error_ = "找不到原生模块宿主：" + config_.host_exe.string();
+        last_error_ = "找不到原生模块宿主：" + fgb::paths::to_utf8(config_.host_exe);
         return false;
     }
     if (!std::filesystem::exists(config_.module_dll, ec)) {
-        last_error_ = "找不到模块 DLL：" + config_.module_dll.string();
+        last_error_ = "找不到模块 DLL：" + fgb::paths::to_utf8(config_.module_dll);
         return false;
     }
 

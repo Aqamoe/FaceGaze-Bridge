@@ -2,7 +2,9 @@
 
 #include "base/hash.hpp"
 #include "base/json.hpp"
+#include "base/json_value.hpp"
 #include "base/log.hpp"
+#include "base/paths.hpp"
 #include "net/http_client.hpp"
 
 #include <windows.h>
@@ -100,245 +102,50 @@ bool valid_download_url(std::string_view url) {
            url.rfind("http://localhost", 0) == 0;
 }
 
-// ---------- registry JSON ----------
+// ---------- registry JSON（复用 base/json_value.hpp，不再维护独立解析器） ----------
 
-class Reader {
-public:
-    explicit Reader(std::string_view text) : text_(text) {}
-
-    void skip_ws() {
-        while (pos_ < text_.size()) {
-            const char c = text_[pos_];
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                ++pos_;
-            } else {
-                break;
-            }
-        }
+std::string value_to_string(const json::Value* val) {
+    if (val == nullptr) {
+        return {};
     }
-
-    bool eof() const { return pos_ >= text_.size(); }
-    char peek() const { return eof() ? '\0' : text_[pos_]; }
-
-    bool consume(char expected) {
-        if (peek() != expected) {
-            return false;
-        }
-        ++pos_;
-        return true;
+    if (val->is_string()) {
+        return val->string;
     }
-
-    bool string_value(std::string& out) {
-        if (!consume('"')) {
-            return false;
-        }
-        out.clear();
-        while (pos_ < text_.size()) {
-            const char c = text_[pos_++];
-            if (c == '"') {
-                return true;
-            }
-            if (c != '\\') {
-                out.push_back(c);
-                continue;
-            }
-            if (pos_ >= text_.size()) {
-                return false;
-            }
-            const char esc = text_[pos_++];
-            switch (esc) {
-            case 'n':
-                out.push_back('\n');
-                break;
-            case 'r':
-                out.push_back('\r');
-                break;
-            case 't':
-                out.push_back('\t');
-                break;
-            case 'b':
-                out.push_back('\b');
-                break;
-            case 'f':
-                out.push_back('\f');
-                break;
-            case 'u': {
-                unsigned code = 0;
-                if (pos_ + 4 > text_.size()) {
-                    return false;
-                }
-                for (int i = 0; i < 4; ++i) {
-                    const char h = text_[pos_++];
-                    code <<= 4;
-                    if (h >= '0' && h <= '9') {
-                        code |= static_cast<unsigned>(h - '0');
-                    } else if (h >= 'a' && h <= 'f') {
-                        code |= static_cast<unsigned>(h - 'a' + 10);
-                    } else if (h >= 'A' && h <= 'F') {
-                        code |= static_cast<unsigned>(h - 'A' + 10);
-                    } else {
-                        return false;
-                    }
-                }
-                if (code >= 0xD800 && code <= 0xDBFF && pos_ + 6 <= text_.size() &&
-                    text_[pos_] == '\\' && text_[pos_ + 1] == 'u') {
-                    pos_ += 2;
-                    unsigned low = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        const char h = text_[pos_++];
-                        low <<= 4;
-                        if (h >= '0' && h <= '9') {
-                            low |= static_cast<unsigned>(h - '0');
-                        } else if (h >= 'a' && h <= 'f') {
-                            low |= static_cast<unsigned>(h - 'a' + 10);
-                        } else if (h >= 'A' && h <= 'F') {
-                            low |= static_cast<unsigned>(h - 'A' + 10);
-                        } else {
-                            return false;
-                        }
-                    }
-                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                }
-                if (code < 0x80) {
-                    out.push_back(static_cast<char>(code));
-                } else if (code < 0x800) {
-                    out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                } else if (code < 0x10000) {
-                    out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                } else {
-                    out.push_back(static_cast<char>(0xF0 | (code >> 18)));
-                    out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
-                    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                }
-                break;
-            }
-            default:
-                out.push_back(esc); // \" \\ \/ 等
-                break;
-            }
-        }
-        return false;
+    if (val->is_bool()) {
+        return val->boolean ? "true" : "false";
     }
-
-    void scalar(std::string& out) {
-        const std::size_t begin = pos_;
-        while (pos_ < text_.size()) {
-            const char c = text_[pos_];
-            if (c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' ||
-                c == '\n') {
-                break;
-            }
-            ++pos_;
-        }
-        out.assign(text_.substr(begin, pos_ - begin));
+    if (val->is_number()) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), "%.15g", val->number);
+        return buf;
     }
-
-    bool skip_value() {
-        skip_ws();
-        const char c = peek();
-        if (c == '"') {
-            std::string ignored;
-            return string_value(ignored);
-        }
-        if (c == '{' || c == '[') {
-            int depth = 0;
-            while (pos_ < text_.size()) {
-                const char cur = text_[pos_];
-                if (cur == '"') {
-                    std::string ignored;
-                    if (!string_value(ignored)) {
-                        return false;
-                    }
-                    continue;
-                }
-                ++pos_;
-                if (cur == '{' || cur == '[') {
-                    ++depth;
-                } else if (cur == '}' || cur == ']') {
-                    --depth;
-                    if (depth == 0) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-        std::string ignored;
-        scalar(ignored);
-        return !ignored.empty();
-    }
-
-private:
-    std::string_view text_;
-    std::size_t pos_ = 0;
-};
-
-bool parse_object(Reader& reader, std::unordered_map<std::string, std::string>& fields) {
-    reader.skip_ws();
-    if (!reader.consume('{')) {
-        return false;
-    }
-    for (;;) {
-        reader.skip_ws();
-        if (reader.consume('}')) {
-            return true;
-        }
-        std::string key;
-        if (!reader.string_value(key)) {
-            return false;
-        }
-        reader.skip_ws();
-        if (!reader.consume(':')) {
-            return false;
-        }
-        reader.skip_ws();
-        std::string value;
-        if (reader.peek() == '"') {
-            if (!reader.string_value(value)) {
-                return false;
-            }
-        } else if (reader.peek() == '{' || reader.peek() == '[') {
-            if (!reader.skip_value()) {
-                return false;
-            }
-        } else {
-            reader.scalar(value);
-            if (value == "null") {
-                value.clear();
-            }
-        }
-        fields[key] = std::move(value);
-
-        reader.skip_ws();
-        if (reader.consume(',')) {
-            continue;
-        }
-        if (reader.consume('}')) {
-            return true;
-        }
-        return false;
-    }
+    return {};
 }
 
-std::string field(const std::unordered_map<std::string, std::string>& fields,
-                  const char* key) {
-    const auto it = fields.find(key);
-    return it == fields.end() ? std::string{} : it->second;
+int value_to_int(const json::Value* val) {
+    if (val == nullptr) {
+        return 0;
+    }
+    if (val->is_number()) {
+        return static_cast<int>(val->number);
+    }
+    if (val->is_string() && !val->string.empty()) {
+        return std::atoi(val->string.c_str());
+    }
+    return 0;
 }
 
-int int_field(const std::unordered_map<std::string, std::string>& fields, const char* key) {
-    const std::string text = field(fields, key);
-    return text.empty() ? 0 : std::atoi(text.c_str());
-}
-
-double double_field(const std::unordered_map<std::string, std::string>& fields,
-                    const char* key) {
-    const std::string text = field(fields, key);
-    return text.empty() ? 0.0 : std::atof(text.c_str());
+double value_to_double(const json::Value* val) {
+    if (val == nullptr) {
+        return 0.0;
+    }
+    if (val->is_number()) {
+        return val->number;
+    }
+    if (val->is_string() && !val->string.empty()) {
+        return std::atof(val->string.c_str());
+    }
+    return 0.0;
 }
 
 bool write_module_metadata(const std::filesystem::path& dir, const LibraryEntry& entry,
@@ -380,63 +187,50 @@ bool parse_registry_json(std::string_view text, std::vector<LibraryEntry>& out,
         static_cast<unsigned char>(text[2]) == 0xBF) {
         text.remove_prefix(3);
     }
-    Reader reader{text};
-    reader.skip_ws();
-    if (!reader.consume('[')) {
+    json::Value root;
+    if (!json::parse(text, root, error)) {
+        if (error.empty()) {
+            error = "模块库 JSON 解析失败";
+        }
+        return false;
+    }
+    if (!root.is_array()) {
         error = "模块库响应不是数组";
         return false;
     }
-    for (;;) {
-        reader.skip_ws();
-        if (reader.consume(']')) {
-            return true;
-        }
-        if (reader.peek() == '{') {
-            std::unordered_map<std::string, std::string> fields;
-            if (!parse_object(reader, fields)) {
-                error = "模块库 JSON 解析失败";
-                return false;
-            }
-            LibraryEntry entry;
-            entry.id           = field(fields, "ModuleId");
-            entry.name         = field(fields, "ModuleName");
-            entry.author       = field(fields, "AuthorName");
-            entry.version      = field(fields, "Version");
-            entry.description  = field(fields, "ModuleDescription");
-            entry.usage        = field(fields, "UsageInstructions");
-            entry.page         = field(fields, "ModulePageUrl");
-            entry.download_url = field(fields, "DownloadUrl");
-            entry.dll_name     = field(fields, "DllFileName");
-            entry.file_hash    = field(fields, "FileHash");
-            entry.last_updated = field(fields, "LastUpdated");
-            entry.downloads    = int_field(fields, "Downloads");
-            entry.ratings      = int_field(fields, "Ratings");
-            entry.rating       = double_field(fields, "Rating");
-            if (!entry.id.empty() && valid_download_url(entry.download_url)) {
-                out.push_back(std::move(entry));
-            }
-        } else {
-            reader.skip_value();
-        }
-
-        reader.skip_ws();
-        if (reader.consume(',')) {
+    out.reserve(root.array.size());
+    for (const json::Value& item : root.array) {
+        if (!item.is_object()) {
             continue;
         }
-        if (reader.consume(']')) {
-            return true;
+        LibraryEntry entry;
+        entry.id           = value_to_string(item.find("ModuleId"));
+        entry.name         = value_to_string(item.find("ModuleName"));
+        entry.author       = value_to_string(item.find("AuthorName"));
+        entry.version      = value_to_string(item.find("Version"));
+        entry.description  = value_to_string(item.find("ModuleDescription"));
+        entry.usage        = value_to_string(item.find("UsageInstructions"));
+        entry.page         = value_to_string(item.find("ModulePageUrl"));
+        entry.download_url = value_to_string(item.find("DownloadUrl"));
+        entry.dll_name     = value_to_string(item.find("DllFileName"));
+        entry.file_hash    = value_to_string(item.find("FileHash"));
+        entry.last_updated = value_to_string(item.find("LastUpdated"));
+        entry.downloads    = value_to_int(item.find("Downloads"));
+        entry.ratings      = value_to_int(item.find("Ratings"));
+        entry.rating       = value_to_double(item.find("Rating"));
+        if (!entry.id.empty() && valid_download_url(entry.download_url)) {
+            out.push_back(std::move(entry));
         }
-        error = "模块库 JSON 结构不完整";
-        return false;
     }
+    return true;
 }
 
 std::filesystem::path default_library_cache_path() {
-    const char* local = std::getenv("LOCALAPPDATA");
-    if (local == nullptr || local[0] == '\0') {
+    const std::filesystem::path local = fgb::paths::env_path("LOCALAPPDATA");
+    if (local.empty()) {
         return {};
     }
-    return std::filesystem::path{local} / "FaceGazeBridge" / "library.json";
+    return local / "FaceGazeBridge" / "library.json";
 }
 
 ModuleLibrary::ModuleLibrary(ModuleRegistry* registry, std::filesystem::path cache_path)

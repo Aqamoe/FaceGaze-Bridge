@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ public:
     Writer(const Writer&)            = delete;
     Writer& operator=(const Writer&) = delete;
 
+    bool open(const std::filesystem::path& path);
     bool open(const std::string& path);
     void close();
 
@@ -61,6 +63,7 @@ public:
     Reader(const Reader&)            = delete;
     Reader& operator=(const Reader&) = delete;
 
+    bool open(const std::filesystem::path& path);
     bool open(const std::string& path);
     void close();
 
