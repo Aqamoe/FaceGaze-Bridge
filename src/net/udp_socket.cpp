@@ -202,7 +202,8 @@ bool UdpSocket::set_broadcast(bool enabled) noexcept {
                         reinterpret_cast<const char*>(&value), sizeof(value)) == 0;
 }
 
-bool UdpSocket::join_multicast_group(const std::string& group_ip) noexcept {
+bool UdpSocket::join_multicast_group(const std::string& group_ip,
+                                     const std::string& iface_ip) noexcept {
     if (!valid()) {
         return false;
     }
@@ -210,9 +211,27 @@ bool UdpSocket::join_multicast_group(const std::string& group_ip) noexcept {
     if (::inet_pton(AF_INET, group_ip.c_str(), &request.imr_multiaddr) != 1) {
         return false;
     }
-    request.imr_interface.s_addr = htonl(INADDR_ANY);
+    if (iface_ip.empty()) {
+        request.imr_interface.s_addr = htonl(INADDR_ANY);
+    } else if (::inet_pton(AF_INET, iface_ip.c_str(), &request.imr_interface) != 1) {
+        return false;
+    }
     return ::setsockopt(from_handle(handle_), IPPROTO_IP, IP_ADD_MEMBERSHIP,
                         reinterpret_cast<const char*>(&request), sizeof(request)) == 0;
+}
+
+bool UdpSocket::set_multicast_interface(const std::string& iface_ip) noexcept {
+    if (!valid()) {
+        return false;
+    }
+    in_addr iface{};
+    if (iface_ip.empty()) {
+        iface.s_addr = htonl(INADDR_ANY);
+    } else if (::inet_pton(AF_INET, iface_ip.c_str(), &iface) != 1) {
+        return false;
+    }
+    return ::setsockopt(from_handle(handle_), IPPROTO_IP, IP_MULTICAST_IF,
+                        reinterpret_cast<const char*>(&iface), sizeof(iface)) == 0;
 }
 
 bool UdpSocket::set_multicast_ttl(int ttl) noexcept {

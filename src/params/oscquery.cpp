@@ -65,9 +65,12 @@ struct Node {
     std::string full_path;
     std::string type;
     std::string value_string;
-    // 布尔节点的 VALUE 是裸 true/false（或 `[true]`），不是字符串——原生面捕标记就走这条
+    // 布尔节点的 VALUE 是裸 true/false（或 `[true]`），不是字符串——原生面捕标记就走这条；
+    // 少数实现会给 [1]/[0] 或省略 VALUE 靠 TYPE:"T"/"F" 表达。
     bool value_bool     = false;
     bool has_bool_value = false;
+    int value_int       = 0;
+    bool has_int_value  = false;
     int access          = 0;
     bool has_access     = false;
     std::vector<Node> children;
@@ -295,9 +298,10 @@ private:
         return fail("期望布尔值");
     }
 
-    // 只捕获字符串与布尔值（VALUE:["avtr_..."] / VALUE:[true] / VALUE:"..."），其它类型跳过
+    // 捕获字符串、布尔值或整数（VALUE:["avtr_..."] / VALUE:[true] / VALUE:[1] / VALUE:"..."）
     bool parse_value_capture(Node& node) {
         node.has_bool_value = false;
+        node.has_int_value  = false;
         skip_ws();
         if (pos_ < text_.size() && text_[pos_] == '"') {
             return parse_string(node.value_string);
@@ -308,6 +312,17 @@ private:
             }
             node.has_bool_value = true;
             return true;
+        }
+        if (pos_ < text_.size() && (text_[pos_] == '-' || (text_[pos_] >= '0' && text_[pos_] <= '9'))) {
+            const std::size_t saved = pos_;
+            int v                   = 0;
+            if (parse_int(v) && (pos_ >= text_.size() || text_[pos_] != '.')) {
+                node.value_int     = v;
+                node.has_int_value = true;
+                return true;
+            }
+            pos_ = saved;
+            return skip_value(1);
         }
         if (pos_ < text_.size() && text_[pos_] == '[') {
             ++pos_;
@@ -324,6 +339,17 @@ private:
                 }
                 node.has_bool_value = true;
                 captured            = true;
+            } else if (pos_ < text_.size() &&
+                       (text_[pos_] == '-' || (text_[pos_] >= '0' && text_[pos_] <= '9'))) {
+                const std::size_t saved = pos_;
+                int v                   = 0;
+                if (parse_int(v) && (pos_ >= text_.size() || text_[pos_] != '.')) {
+                    node.value_int     = v;
+                    node.has_int_value = true;
+                    captured           = true;
+                } else {
+                    pos_ = saved;
+                }
             }
             skip_ws();
             if (captured && pos_ < text_.size() && text_[pos_] == ',') {
@@ -445,6 +471,33 @@ const Node* find_node(const Node& node, std::string_view path) {
     return nullptr;
 }
 
+const Node* find_node_ci(const Node& node, std::string_view lower_path) {
+    if (lower_ascii(node.full_path) == lower_path) {
+        return &node;
+    }
+    for (const Node& child : node.children) {
+        if (const Node* found = find_node_ci(child, lower_path)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+bool eval_bool_node(const Node& node) {
+    if (node.has_bool_value) {
+        return node.value_bool;
+    }
+    if (node.has_int_value) {
+        return node.value_int != 0;
+    }
+    if (!node.value_string.empty()) {
+        const std::string lower = lower_ascii(node.value_string);
+        return lower == "true" || lower == "1" || lower == "t";
+    }
+    // 部分 OSCQuery 实现对空 VALUE 的 T/F 节点靠 TYPE 表示布尔值
+    return node.type == "T";
+}
+
 void collect_params(const Node& node, std::vector<AvatarParam>& out) {
     for (const Node& child : node.children) {
         const bool writable = !child.has_access || (child.access & 2) != 0;
@@ -474,9 +527,13 @@ std::string OscQueryEndpoint::base_url() const {
     return "http://" + host + ":" + std::to_string(port) + "/";
 }
 
+std::string OscQueryEndpoint::loopback_base_url() const {
+    return "http://127.0.0.1:" + std::to_string(port) + "/";
+}
+
 bool discover_oscquery_endpoint(OscQueryEndpoint& out, std::string& error, int timeout_ms) {
     std::vector<net::MdnsService> services;
-    if (!net::mdns_discover(kService, services, timeout_ms)) {
+    if (!net::mdns_discover(kService, services, timeout_ms, "vrchat")) {
         error = "mDNS 上没有找到 _oscjson._tcp 服务（VRChat 未运行或 OSC 未启用）";
         return false;
     }
@@ -527,11 +584,17 @@ bool parse_oscquery_tree(std::string_view json, AvatarConfig& out, std::string& 
                 if (!child.value_string.empty()) {
                     out.name = child.value_string;
                 }
-            } else if (child.full_path == "/avatar/avatarfullfacetracking") {
+            } else if (lower_ascii(child.full_path) == "/avatar/avatarfullfacetracking") {
                 // 有没有节点 = 这个 VRChat 版本认不认原生面捕；节点值 = 当前头像开没开
                 out.full_face_tracking_known = true;
-                out.full_face_tracking       = child.has_bool_value && child.value_bool;
+                out.full_face_tracking       = eval_bool_node(child);
             }
+        }
+    }
+    if (!out.full_face_tracking_known) {
+        if (const Node* ft = find_node_ci(root, "/avatar/avatarfullfacetracking")) {
+            out.full_face_tracking_known = true;
+            out.full_face_tracking       = eval_bool_node(*ft);
         }
     }
 
@@ -558,6 +621,21 @@ bool parse_oscquery_avatar_change(std::string_view json, std::string& id) {
         return false;
     }
     id = change->value_string;
+    return true;
+}
+
+bool parse_oscquery_full_face_tracking(std::string_view json, bool& enabled) {
+    enabled = false;
+    Node root;
+    Parser parser{json};
+    if (!parser.parse(root)) {
+        return false;
+    }
+    const Node* node = find_node_ci(root, "/avatar/avatarfullfacetracking");
+    if (node == nullptr) {
+        return false;
+    }
+    enabled = eval_bool_node(*node);
     return true;
 }
 
@@ -604,6 +682,24 @@ bool fetch_oscquery_avatar_change(const std::string& base_url, std::string& id,
     }
     if (!parse_oscquery_avatar_change(body, id)) {
         error = "OSCQuery /avatar/change 没有返回头像 ID";
+        return false;
+    }
+    return true;
+}
+
+bool fetch_oscquery_full_face_tracking(const std::string& base_url, bool& enabled,
+                                       std::string& error, int timeout_ms) {
+    if (base_url.empty()) {
+        error = "OSCQuery 端点无效";
+        return false;
+    }
+    std::string body;
+    if (!net::http_get(base_url + "avatar/avatarfullfacetracking", body, error, 64u * 1024u,
+                       timeout_ms)) {
+        return false;
+    }
+    if (!parse_oscquery_full_face_tracking(body, enabled)) {
+        error = "OSCQuery /avatar/avatarfullfacetracking 没有返回有效布尔值";
         return false;
     }
     return true;

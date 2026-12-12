@@ -21,6 +21,7 @@ struct OscQueryEndpoint {
     std::uint16_t port = 0;
 
     std::string base_url() const;
+    std::string loopback_base_url() const;
 };
 
 // 在本地链路找 VRChat 的 OSCQuery 端点。多个 _oscjson._tcp 服务时优先 VRChat。
@@ -34,11 +35,16 @@ bool parse_oscquery_tree(std::string_view json, AvatarConfig& out, std::string& 
 // 只解析 /avatar/change（轮询用，响应只有几百字节）。
 bool parse_oscquery_avatar_change(std::string_view json, std::string& id);
 
+// 只解析 /avatar/avatarfullfacetracking（判断当前头像是否开启原生面捕）。
+bool parse_oscquery_full_face_tracking(std::string_view json, bool& enabled);
+
 // HTTP GET + 解析。base_url 形如 http://127.0.0.1:65393/（自动补尾斜杠）。
 bool fetch_oscquery_avatar(const std::string& base_url, AvatarConfig& out, std::string& error,
                            int timeout_ms = 1500);
 bool fetch_oscquery_avatar_change(const std::string& base_url, std::string& id,
                                   std::string& error, int timeout_ms = 800);
+bool fetch_oscquery_full_face_tracking(const std::string& base_url, bool& enabled,
+                                       std::string& error, int timeout_ms = 800);
 
 // 显式 URL（--oscquery-url）用：补协议头与尾斜杠，方便用户只写 127.0.0.1:65393。
 std::string normalize_oscquery_base_url(std::string_view url);

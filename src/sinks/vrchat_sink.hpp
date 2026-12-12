@@ -132,7 +132,7 @@ struct VrchatSinkConfig {
     // OSCQuery：mDNS 找端点，换头像时轮询 /avatar/change 热重绑
     bool use_oscquery       = true;
     std::string oscquery_url; // 非空则跳过 mDNS，直接用这个基地址（探针/测试）
-    int oscquery_timeout_ms = 500;
+    int oscquery_timeout_ms = 1000;
     int avatar_poll_ms      = 2000; // <= 0 关闭后台轮询
 };
 
@@ -279,6 +279,9 @@ private:
     std::string oscquery_base_url_;
     std::chrono::steady_clock::time_point next_discovery_{};
     std::string last_seen_avatar_id_;
+    bool last_oscquery_full_ft_known_ = false;
+    bool last_oscquery_full_ft_       = false;
+    bool oscquery_full_ft_supported_  = true;
 };
 
 } // namespace fgb

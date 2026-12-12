@@ -34,8 +34,10 @@ public:
     bool set_recv_buffer(int bytes) noexcept;
     bool set_reuse_addr(bool enabled) noexcept;
     bool set_broadcast(bool enabled) noexcept;
-    // mDNS：加入组播组 / 设置 TTL。group_ip 为点分十进制。
-    bool join_multicast_group(const std::string& group_ip) noexcept;
+    // mDNS：加入组播组 / 设置发送网卡与 TTL。group_ip / iface_ip 为点分十进制。
+    bool join_multicast_group(const std::string& group_ip,
+                              const std::string& iface_ip = {}) noexcept;
+    bool set_multicast_interface(const std::string& iface_ip) noexcept;
     bool set_multicast_ttl(int ttl) noexcept;
 
     // 返回收到的字节数；0 表示暂无数据；-1 表示错误。

@@ -84,7 +84,21 @@ bool TcpListener::listen(std::uint16_t port, std::string& error) {
     }
 
     handle_ = to_handle(s);
-    port_   = port;
+    if (port == 0) {
+        sockaddr_in bound{};
+#ifdef _WIN32
+        int len = sizeof(bound);
+#else
+        socklen_t len = sizeof(bound);
+#endif
+        if (::getsockname(s, reinterpret_cast<sockaddr*>(&bound), &len) == 0) {
+            port_ = ntohs(bound.sin_port);
+        } else {
+            port_ = 0;
+        }
+    } else {
+        port_ = port;
+    }
     return true;
 }
 

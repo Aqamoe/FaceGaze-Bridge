@@ -3,12 +3,14 @@
 
 #include "core/model/frame.hpp"
 #include "core/model/shape.hpp"
+#include "net/tcp_listener.hpp"
 #include "net/udp_socket.hpp"
 #include "osc/decoder.hpp"
 
 #include "test_framework.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <span>
@@ -467,4 +469,134 @@ FGB_TEST(vrchat_sink_reports_eye_channels) {
         FGB_CHECK(status.eye_gaze_channel);
         FGB_CHECK(status.eye_angles_from_gaze);
     }
+}
+
+// 同一头像 ID 下，avatarfullfacetracking 从 false 晚一拍翻成 true（加载/Build&Test 重载）时，
+// auto 模式下后台 watcher 必须能察觉并切到 /tracking/face/v1，不能被第一次快照锁死。
+FGB_TEST(vrchat_sink_auto_tracks_full_face_tracking_flip_on_same_avatar) {
+    net::UdpSocket receiver;
+    const std::uint16_t udp_port = open_receiver(receiver);
+    FGB_CHECK(udp_port != 0);
+    if (udp_port == 0) {
+        return;
+    }
+
+    net::TcpListener server;
+    std::string listen_error;
+    FGB_CHECK(server.listen(0, listen_error));
+    if (!server.is_open()) {
+        return;
+    }
+    const std::uint16_t http_port = server.port();
+
+    std::atomic<bool> stop_server{false};
+    std::atomic<bool> native_ready{false};
+
+    std::thread http_thread([&]() {
+        const auto send_json = [](std::intptr_t conn, const std::string& body) {
+            const std::string resp =
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            net::TcpListener::send_all(conn, resp.data(), resp.size());
+        };
+        while (!stop_server.load(std::memory_order_acquire)) {
+            const std::intptr_t conn = server.accept(25);
+            if (conn < 0) {
+                continue;
+            }
+            char req[1024];
+            const int n = net::TcpListener::recv_request(conn, req, sizeof(req));
+            if (n > 0) {
+                const std::string_view req_view{req, static_cast<std::size_t>(n)};
+                const bool is_true = native_ready.load(std::memory_order_acquire);
+                const std::string ft_val = is_true ? "true" : "false";
+                if (req_view.find("GET /avatar/change ") != std::string_view::npos) {
+                    send_json(conn, R"({"FULL_PATH":"/avatar/change","ACCESS":3,"TYPE":"s","VALUE":["avtr_same_id"]})");
+                } else if (req_view.find("GET /avatar/avatarfullfacetracking ") !=
+                           std::string_view::npos) {
+                    send_json(conn,
+                              std::string{R"({"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T","VALUE":[)"} +
+                                  ft_val + "]}");
+                } else {
+                    send_json(
+                        conn,
+                        std::string{R"({"FULL_PATH":"/","ACCESS":0,"CONTENTS":{"avatar":{"FULL_PATH":"/avatar","ACCESS":0,"CONTENTS":{)"
+                                    R"("change":{"FULL_PATH":"/avatar/change","ACCESS":3,"TYPE":"s","VALUE":["avtr_same_id"]},)"
+                                    R"("name":{"FULL_PATH":"/avatar/name","ACCESS":1,"TYPE":"s","VALUE":["TestNative"]},)"
+                                    R"("avatarfullfacetracking":{"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T","VALUE":[)"} +
+                            ft_val +
+                            R"(]},"parameters":{"FULL_PATH":"/avatar/parameters","ACCESS":0,"CONTENTS":{"FT":{"FULL_PATH":"/avatar/parameters/FT","ACCESS":0,"CONTENTS":{"v2":{"FULL_PATH":"/avatar/parameters/FT/v2","ACCESS":0,"CONTENTS":{)"
+                            R"("EyeLeftX":{"FULL_PATH":"/avatar/parameters/FT/v2/EyeLeftX","ACCESS":3,"TYPE":"f","VALUE":[0.0]},)"
+                            R"("EyeLeftY":{"FULL_PATH":"/avatar/parameters/FT/v2/EyeLeftY","ACCESS":3,"TYPE":"f","VALUE":[0.0]},)"
+                            R"("EyeRightX":{"FULL_PATH":"/avatar/parameters/FT/v2/EyeRightX","ACCESS":3,"TYPE":"f","VALUE":[0.0]},)"
+                            R"("EyeRightY":{"FULL_PATH":"/avatar/parameters/FT/v2/EyeRightY","ACCESS":3,"TYPE":"f","VALUE":[0.0]})"
+                            R"(}}}}}}}}}})");
+                }
+            }
+            net::TcpListener::close_conn(conn);
+        }
+    });
+
+    VrchatSinkConfig cfg;
+    cfg.host            = "127.0.0.1";
+    cfg.port            = udp_port;
+    cfg.discover_avatar = true;
+    cfg.use_oscquery    = true;
+    cfg.oscquery_url    = "http://127.0.0.1:" + std::to_string(http_port) + "/";
+    cfg.avatar_poll_ms  = 40;
+    cfg.min_interval_ns = 0;
+
+    VrchatSink sink{cfg};
+    FGB_CHECK(sink.start());
+    FGB_CHECK(sink.status().face_native_known);
+    FGB_CHECK(!sink.status().face_native);
+    FGB_CHECK(sink.status().param_count == 4);
+
+    // 同一头像 ID 下把服务端 avatarfullfacetracking 翻成 true
+    native_ready.store(true, std::memory_order_release);
+
+    FaceFrame frame = FaceFrame::neutral();
+    frame.set_shape(Shape::JawOpen, 1.0f);
+    GazeState gaze;
+    std::uint64_t now_ns = 1'000'000'000ULL;
+    bool flipped         = false;
+    for (int i = 0; i < 60; ++i) {
+        sink.submit(frame, gaze, now_ns);
+        now_ns += 20'000'000ULL;
+        if (sink.status().face_native) {
+            flipped = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    FGB_CHECK(flipped);
+    // 切到原生后再发一帧，确认确实发出 102 字节 /tracking/face/v1 blob
+    sink.submit(frame, gaze, now_ns + 2'000'000'000ULL);
+    sink.stop();
+
+    stop_server.store(true, std::memory_order_release);
+    http_thread.join();
+    server.close();
+
+    bool seen_face_blob = false;
+    std::byte buffer[2048];
+    for (int i = 0; i < 20; ++i) {
+        std::string from_ip;
+        std::uint16_t from_port = 0;
+        const int received      = receiver.recv_from(buffer, from_ip, from_port);
+        if (received <= 0) {
+            break;
+        }
+        osc::for_each_message(
+            std::span<const std::byte>{buffer, static_cast<std::size_t>(received)},
+            [&](const osc::MessageView& msg) {
+                if (msg.address() == kAddrNativeFace) {
+                    std::span<const std::byte> blob;
+                    if (msg.get_blob(0, blob) && blob.size() == kNativeFaceBytes) {
+                        seen_face_blob = true;
+                    }
+                }
+            });
+    }
+    FGB_CHECK(seen_face_blob);
 }

@@ -397,6 +397,21 @@ bool mode_allows(const std::string& params_mode, bool v2) noexcept {
     return v2 ? params_mode != "v1" : params_mode == "v1";
 }
 
+bool is_native_face_param(std::size_t group_index, std::string_view name) noexcept {
+    if (group_index == 0) {
+        return true; // 88 个基础形状全部在 /tracking/face/v1 的 14..101 字节
+    }
+    if (group_index != 1) {
+        return false;
+    }
+    // 0..13 字节对应的眼动视线、开合与瞳孔参数
+    return name == "EyeX" || name == "EyeY" || name == "EyeLeftX" || name == "EyeLeftY" ||
+           name == "EyeRightX" || name == "EyeRightY" || name == "EyeOpenLeft" ||
+           name == "EyeOpenRight" || name == "EyeClosedLeft" || name == "EyeClosedRight" ||
+           name == "PupilDilation" || name == "PupilDiameterLeft" ||
+           name == "PupilDiameterRight" || name == "PupilDiameter";
+}
+
 #ifdef _WIN32
 std::string wide_to_utf8(const wchar_t* text) {
     if (text == nullptr) {
@@ -616,6 +631,8 @@ void IpcServer::build_catalog(std::string& out) {
     // 快照一次：引擎线程可能正在因为换头像重绑 router。
     // 用 bound_flags 而不是地址：只声明了 `<名>1/2/4` 的二进制参数没有主地址，
     // 用地址判空会在界面上把 PupilDilation / JawX 这类参数误标成"未绑定"。
+    const RouterStatus router_status =
+        ctx_.sink != nullptr ? ctx_.sink->status() : RouterStatus{};
     const std::vector<std::uint8_t> bound_flags =
         ctx_.sink != nullptr ? ctx_.sink->bound_flags() : std::vector<std::uint8_t>{};
     std::size_t index = 0;
@@ -633,12 +650,16 @@ void IpcServer::build_catalog(std::string& out) {
 
     index = 0;
     writer.key("sent").arr_begin();
-    for (const params::Group& group : params::groups()) {
-        const bool allowed = mode_allows(ctx_.params_mode, is_v2_group(group));
+    const auto groups = params::groups();
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        const params::Group& group = groups[g];
+        const bool allowed         = mode_allows(ctx_.params_mode, is_v2_group(group));
         for (const params::ParamEntry& entry : group.entries) {
-            (void)entry;
             const bool bound = index < bound_flags.size() && bound_flags[index] != 0;
-            writer.boolean(allowed && bound);
+            const bool sent  = router_status.face_native
+                                   ? is_native_face_param(g, entry.name)
+                                   : (allowed && bound);
+            writer.boolean(sent);
             ++index;
         }
     }
@@ -4950,6 +4971,27 @@ void IpcServer::pump(int timeout_ms) {
     }
 
     if (now - last_status_ >= kStatusPeriod) {
+        if (ctx_.sink != nullptr) {
+            const RouterStatus rs = ctx_.sink->status();
+            const bool changed =
+                !catalog_sync_init_ || rs.avatar_id != catalog_avatar_id_ ||
+                rs.avatar_source != catalog_avatar_source_ ||
+                rs.face_native != catalog_face_native_ || rs.matched != catalog_matched_ ||
+                rs.param_count != catalog_param_cnt_;
+            if (changed) {
+                const bool was_init    = catalog_sync_init_;
+                catalog_sync_init_     = true;
+                catalog_avatar_id_     = rs.avatar_id;
+                catalog_avatar_source_ = rs.avatar_source;
+                catalog_face_native_   = rs.face_native;
+                catalog_matched_       = rs.matched;
+                catalog_param_cnt_     = rs.param_count;
+                if (was_init) {
+                    refresh_catalog();
+                    server_.broadcast(catalog_json_);
+                }
+            }
+        }
         std::string message;
         build_status(message);
         server_.broadcast(message);

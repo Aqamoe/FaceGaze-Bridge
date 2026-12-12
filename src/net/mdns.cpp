@@ -10,6 +10,11 @@
 #include <thread>
 #include <unordered_map>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 namespace fgb::net {
 namespace {
 
@@ -50,6 +55,70 @@ std::string lower_ascii(std::string_view text) {
         }
     }
     return out;
+}
+
+bool starts_with_ci(std::string_view text, std::string_view prefix) {
+    if (prefix.empty()) {
+        return true;
+    }
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        char a = text[i];
+        char b = prefix[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<char>(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<char>(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 枚举本机活动的 IPv4 接口地址（含回环兜底）。
+// 单播/默认路由网卡在装有 VPN / WSL / Hyper-V 虚拟网卡的 Windows 上很容易把组播
+// 发到虚拟接口上，导致收不到 VRChat 的 OSCQuery 广播。
+std::vector<std::string> ipv4_multicast_interfaces() {
+    std::vector<std::string> result;
+#ifdef _WIN32
+    SOCKET probe = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (probe != INVALID_SOCKET) {
+        std::array<INTERFACE_INFO, 32> list{};
+        DWORD bytes = 0;
+        if (::WSAIoctl(probe, SIO_GET_INTERFACE_LIST, nullptr, 0, list.data(),
+                       static_cast<DWORD>(list.size() * sizeof(INTERFACE_INFO)), &bytes, nullptr,
+                       nullptr) == 0) {
+            const std::size_t count =
+                std::min<std::size_t>(bytes / sizeof(INTERFACE_INFO), list.size());
+            for (std::size_t i = 0; i < count; ++i) {
+                const u_long flags = list[i].iiFlags;
+                if ((flags & IFF_UP) == 0 || (flags & IFF_MULTICAST) == 0) {
+                    continue;
+                }
+                if (list[i].iiAddress.Address.sa_family != AF_INET) {
+                    continue;
+                }
+                char ip[INET_ADDRSTRLEN] = {};
+                if (::inet_ntop(AF_INET, &list[i].iiAddress.AddressIn.sin_addr, ip, sizeof(ip)) !=
+                    nullptr) {
+                    if (std::find(result.begin(), result.end(), ip) == result.end()) {
+                        result.emplace_back(ip);
+                    }
+                }
+            }
+        }
+        ::closesocket(probe);
+    }
+#endif
+    if (std::find(result.begin(), result.end(), "127.0.0.1") == result.end()) {
+        result.emplace_back("127.0.0.1");
+    }
+    return result;
 }
 
 // 读 DNS 名字（支持 0xC0 压缩指针）。pos 只在"未跳转"时前进到名字之后的字节。
@@ -250,7 +319,14 @@ std::vector<MdnsService> assemble_mdns_services(const MdnsRecords& records) {
         srvs.emplace(lower_ascii(srv.name), &srv);
     }
     for (const auto& addr : records.addrs) {
-        addrs.emplace(lower_ascii(addr.name), addr.address);
+        const std::string key = lower_ascii(addr.name);
+        auto it               = addrs.find(key);
+        if (it == addrs.end()) {
+            addrs.emplace(key, addr.address);
+        } else if (addr.address == "127.0.0.1") {
+            // 同主机有多个 A 记录（如虚拟网卡 + 回环）时优先回环
+            it->second = addr.address;
+        }
     }
     for (const auto& txt : records.txts) {
         txts.emplace(lower_ascii(txt.name), &txt);
@@ -299,7 +375,7 @@ std::vector<std::uint8_t> build_mdns_ptr_query(std::string_view service_type) {
 }
 
 bool mdns_discover(std::string_view service_type, std::vector<MdnsService>& out,
-                   int timeout_ms) {
+                   int timeout_ms, std::string_view preferred_prefix) {
     out.clear();
     if (service_type.empty() || timeout_ms <= 0) {
         return false;
@@ -313,7 +389,16 @@ bool mdns_discover(std::string_view service_type, std::vector<MdnsService>& out,
             return false;
         }
     }
-    socket.join_multicast_group(kMdnsGroup);
+    const std::vector<std::string> ifaces = ipv4_multicast_interfaces();
+    bool joined_any                       = false;
+    for (const std::string& iface : ifaces) {
+        if (socket.join_multicast_group(kMdnsGroup, iface)) {
+            joined_any = true;
+        }
+    }
+    if (!joined_any) {
+        socket.join_multicast_group(kMdnsGroup);
+    }
     socket.set_multicast_ttl(255);
     socket.set_nonblocking(true);
 
@@ -325,7 +410,20 @@ bool mdns_discover(std::string_view service_type, std::vector<MdnsService>& out,
         return std::span<const std::byte>{reinterpret_cast<const std::byte*>(data.data()),
                                           data.size()};
     };
-    socket.send_to(as_bytes(query), kMdnsGroup, kMdnsPort);
+    const auto send_query_all = [&]() {
+        bool sent = false;
+        for (const std::string& iface : ifaces) {
+            if (socket.set_multicast_interface(iface) &&
+                socket.send_to(as_bytes(query), kMdnsGroup, kMdnsPort)) {
+                sent = true;
+            }
+        }
+        if (!sent) {
+            socket.set_multicast_interface({});
+            socket.send_to(as_bytes(query), kMdnsGroup, kMdnsPort);
+        }
+    };
+    send_query_all();
 
     MdnsRecords records;
     std::array<std::byte, 9000> buffer{};
@@ -337,9 +435,21 @@ bool mdns_discover(std::string_view service_type, std::vector<MdnsService>& out,
     bool resent = false;
 
     // 第一个响应不一定是 VRChat（同机还有 OVRToolkit 等），收满一小段窗口再返回；
-    // 否则会拿着 "只有 OVRToolkit" 的结果去选 VRChat，直接判定失败。
+    // 如果指定了目标前缀（如 "vrchat"），等看到目标再开始倒计时。
     constexpr auto kSettleWindow = std::chrono::milliseconds(150);
     std::chrono::steady_clock::time_point first_hit{};
+
+    const auto has_preferred = [&](const std::vector<MdnsService>& list) {
+        if (list.empty()) {
+            return false;
+        }
+        if (preferred_prefix.empty()) {
+            return true;
+        }
+        return std::any_of(list.begin(), list.end(), [&](const MdnsService& s) {
+            return starts_with_ci(s.instance, preferred_prefix);
+        });
+    };
 
     while (std::chrono::steady_clock::now() < deadline) {
         std::string from_ip;
@@ -349,7 +459,7 @@ bool mdns_discover(std::string_view service_type, std::vector<MdnsService>& out,
             parse_mdns_response(reinterpret_cast<const std::uint8_t*>(buffer.data()),
                                 static_cast<std::size_t>(received), records);
             out = assemble_mdns_services(records);
-            if (!out.empty()) {
+            if (has_preferred(out)) {
                 const auto now = std::chrono::steady_clock::now();
                 if (first_hit.time_since_epoch().count() == 0) {
                     first_hit = now;
@@ -363,7 +473,7 @@ bool mdns_discover(std::string_view service_type, std::vector<MdnsService>& out,
         }
 
         if (!resent && std::chrono::steady_clock::now() >= resend_at) {
-            socket.send_to(as_bytes(query), kMdnsGroup, kMdnsPort);
+            send_query_all();
             resent = true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));

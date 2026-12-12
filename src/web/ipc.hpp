@@ -276,6 +276,12 @@ private:
     net::WsServer server_;
     std::string catalog_json_;
     bool catalog_dirty_ = true;
+    bool catalog_sync_init_ = false;
+    std::string catalog_avatar_id_;
+    std::string catalog_avatar_source_;
+    bool catalog_face_native_      = false;
+    std::size_t catalog_matched_   = 0;
+    std::size_t catalog_param_cnt_ = 0;
 
     ProcessSampler process_sampler_;
     ProcessStats last_process_;

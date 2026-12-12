@@ -61,7 +61,9 @@ std::vector<std::uint8_t> build_mdns_ptr_query(std::string_view service_type);
 
 // 查询本地链路。service_type 形如 "_oscjson._tcp.local"。
 // 至少解析出一个服务时返回 true；即使超时也会返回已收到的结果。
+// preferred_prefix 非空时（如 "vrchat"），在看到匹配前缀的服务之前不提前结束，
+// 避免其它 _oscjson._tcp 服务抢先回复导致漏掉目标实例。
 bool mdns_discover(std::string_view service_type, std::vector<MdnsService>& out,
-                   int timeout_ms = 1000);
+                   int timeout_ms = 1000, std::string_view preferred_prefix = {});
 
 } // namespace fgb::net

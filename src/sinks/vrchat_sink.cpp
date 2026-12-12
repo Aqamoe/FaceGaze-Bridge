@@ -304,23 +304,36 @@ void VrchatSink::resolve_addresses() {
     // 2. OSCQuery：mDNS 找到 VRChat 的动态 HTTP 端口，树里直接带当前头像与参数
     if (config_.use_oscquery) {
         std::string base = params::normalize_oscquery_base_url(config_.oscquery_url);
+        std::string fallback_loopback;
         std::string error;
         if (base.empty()) {
             params::OscQueryEndpoint endpoint;
             if (params::discover_oscquery_endpoint(endpoint, error, config_.oscquery_timeout_ms)) {
-                base = endpoint.base_url();
+                base              = endpoint.base_url();
+                fallback_loopback = endpoint.loopback_base_url();
             } else {
-                next_discovery_ = Clock::now() + std::chrono::seconds(10);
+                next_discovery_ = Clock::now() + std::chrono::seconds(3);
             }
         }
         if (!base.empty()) {
             // 端点留着：头像可能只是还没加载完，watcher 每 2 s 直接重试 HTTP，
             // 不用重新走一遍 mDNS；端点真的失效时 watcher 会清掉它。
-            oscquery_base_url_ = base;
+            oscquery_base_url_          = base;
+            oscquery_full_ft_supported_ = true;
             params::AvatarConfig cfg;
             const int timeout = std::max(config_.oscquery_timeout_ms, 1500);
-            if (params::fetch_oscquery_avatar(base, cfg, error, timeout)) {
-                next_discovery_ = {};
+            bool fetched      = params::fetch_oscquery_avatar(base, cfg, error, timeout);
+            if (!fetched && !fallback_loopback.empty() && fallback_loopback != base) {
+                if (params::fetch_oscquery_avatar(fallback_loopback, cfg, error, timeout)) {
+                    oscquery_base_url_ = fallback_loopback;
+                    fetched            = true;
+                }
+            }
+            if (fetched) {
+                next_discovery_              = {};
+                last_oscquery_full_ft_known_ = cfg.full_face_tracking_known;
+                last_oscquery_full_ft_       = cfg.full_face_tracking;
+                oscquery_full_ft_supported_  = cfg.full_face_tracking_known;
                 std::unique_lock lock(router_mutex_);
                 bind_avatar_locked(cfg, "oscquery");
                 FGB_INFO(kTag, "OSCQuery 已绑定头像「%s」：%zu 个参数 / %zu 条 OSC 目标（%s）",
@@ -438,15 +451,27 @@ void VrchatSink::poll_avatar_once(bool force) {
     if (config_.use_oscquery) {
         if (oscquery_base_url_.empty()) {
             if (!config_.oscquery_url.empty()) {
-                oscquery_base_url_ = params::normalize_oscquery_base_url(config_.oscquery_url);
+                oscquery_base_url_          = params::normalize_oscquery_base_url(config_.oscquery_url);
+                oscquery_full_ft_supported_ = true;
             } else if (force || now >= next_discovery_) {
                 params::OscQueryEndpoint endpoint;
                 std::string error;
                 if (params::discover_oscquery_endpoint(endpoint, error, config_.oscquery_timeout_ms)) {
-                    oscquery_base_url_ = endpoint.base_url();
-                    next_discovery_    = {};
+                    oscquery_base_url_          = endpoint.base_url();
+                    oscquery_full_ft_supported_ = true;
+                    // 若 A 记录给出非回环地址导致探测失败，下一跳还会自动切回 127.0.0.1
+                    std::string probe_id;
+                    const std::string loopback = endpoint.loopback_base_url();
+                    if (loopback != oscquery_base_url_ &&
+                        !params::fetch_oscquery_avatar_change(oscquery_base_url_, probe_id, error,
+                                                              config_.oscquery_timeout_ms) &&
+                        params::fetch_oscquery_avatar_change(loopback, probe_id, error,
+                                                             config_.oscquery_timeout_ms)) {
+                        oscquery_base_url_ = loopback;
+                    }
+                    next_discovery_ = {};
                 } else {
-                    next_discovery_ = now + std::chrono::seconds(10);
+                    next_discovery_ = now + std::chrono::seconds(3);
                 }
             }
         }
@@ -456,11 +481,28 @@ void VrchatSink::poll_avatar_once(bool force) {
             std::string error;
             if (params::fetch_oscquery_avatar_change(oscquery_base_url_, id, error,
                                                      config_.oscquery_timeout_ms)) {
-                // 同一个头像 ID 通常不用动；但如果当前绑的是本地 JSON（OSCQuery 刚恢复），
-                // 仍要拉一次树，把来源升级成 OSCQuery。
+                // 同一个头像 ID 通常不用重拉整棵树；但：
+                // 1) 当前绑的是本地 JSON（OSCQuery 刚恢复）时要升级来源；
+                // 2) 头像切换瞬间 / Build & Test 同 ID 重载时，avatarfullfacetracking 可能晚于
+                //    /avatar/change 才就绪或翻转，所以 auto 模式下需继续盯一眼该布尔节点。
+                bool full_ft_changed = false;
                 if (!force && bound_via_oscquery_.load() && !id.empty() &&
                     id == last_seen_avatar_id_) {
-                    return;
+                    if (config_.face_mode == FaceOutputMode::auto_ && oscquery_full_ft_supported_) {
+                        bool full_ft = false;
+                        std::string ft_error;
+                        if (params::fetch_oscquery_full_face_tracking(
+                                oscquery_base_url_, full_ft, ft_error,
+                                config_.oscquery_timeout_ms)) {
+                            full_ft_changed =
+                                !last_oscquery_full_ft_known_ || full_ft != last_oscquery_full_ft_;
+                        } else if (ft_error.find("HTTP 404") != std::string::npos) {
+                            oscquery_full_ft_supported_ = false;
+                        }
+                    }
+                    if (!full_ft_changed) {
+                        return;
+                    }
                 }
 
                 params::AvatarConfig cfg;
@@ -469,6 +511,9 @@ void VrchatSink::poll_avatar_once(bool force) {
                     if (cfg.id.empty()) {
                         cfg.id = id;
                     }
+                    last_oscquery_full_ft_known_ = cfg.full_face_tracking_known;
+                    last_oscquery_full_ft_       = cfg.full_face_tracking;
+                    oscquery_full_ft_supported_  = cfg.full_face_tracking_known;
                     const std::string previous = last_seen_avatar_id_;
                     last_seen_avatar_id_       = cfg.id;
                     if (!previous.empty() && previous != cfg.id) {
@@ -482,19 +527,23 @@ void VrchatSink::poll_avatar_once(bool force) {
                 // 树拉不到时退回本地配置（Build & Test 头像有时没有本地 JSON）
                 params::AvatarConfig local;
                 if (!id.empty() && params::load_avatar_by_id(params::default_osc_root(), id, local)) {
-                    last_seen_avatar_id_ = id;
+                    last_seen_avatar_id_         = id;
+                    last_oscquery_full_ft_known_ = false;
+                    last_oscquery_full_ft_       = false;
                     publish_avatar(std::move(local), "local");
                     return;
                 }
 
                 if (config_.oscquery_url.empty()) {
                     oscquery_base_url_.clear();
-                    next_discovery_ = now + std::chrono::seconds(2);
+                    oscquery_full_ft_supported_ = true;
+                    next_discovery_             = now + std::chrono::seconds(2);
                 }
             } else if (config_.oscquery_url.empty()) {
                 // VRChat 重启后 OSCQuery 端口会变，清掉端点让下一轮重新 mDNS
                 oscquery_base_url_.clear();
-                next_discovery_ = now + std::chrono::seconds(2);
+                oscquery_full_ft_supported_ = true;
+                next_discovery_             = now + std::chrono::seconds(2);
             }
         }
     }

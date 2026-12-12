@@ -298,3 +298,71 @@ FGB_TEST(mdns_ignores_truncated_packet) {
     net::MdnsRecords records;
     FGB_CHECK(!net::parse_mdns_response(packet, sizeof(packet), records));
 }
+
+FGB_TEST(oscquery_parses_full_face_tracking_variants) {
+    params::AvatarConfig config;
+    std::string error;
+
+    // VALUE 为 [1]
+    constexpr char kIntTrue[] = R"({
+      "FULL_PATH":"/","ACCESS":0,"CONTENTS":{"avatar":{"FULL_PATH":"/avatar","ACCESS":0,"CONTENTS":{
+        "avatarfullfacetracking":{"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T","VALUE":[1]},
+        "parameters":{"FULL_PATH":"/avatar/parameters","ACCESS":0,"CONTENTS":{}}
+      }}}
+    })";
+    FGB_CHECK(params::parse_oscquery_tree(kIntTrue, config, error));
+    FGB_CHECK(config.full_face_tracking_known && config.full_face_tracking);
+
+    // VALUE 为 ["true"]
+    constexpr char kStrTrue[] = R"({
+      "FULL_PATH":"/","ACCESS":0,"CONTENTS":{"avatar":{"FULL_PATH":"/avatar","ACCESS":0,"CONTENTS":{
+        "avatarfullfacetracking":{"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T","VALUE":["true"]},
+        "parameters":{"FULL_PATH":"/avatar/parameters","ACCESS":0,"CONTENTS":{}}
+      }}}
+    })";
+    FGB_CHECK(params::parse_oscquery_tree(kStrTrue, config, error));
+    FGB_CHECK(config.full_face_tracking_known && config.full_face_tracking);
+
+    // 无 VALUE 字段时按 TYPE T/F 判断
+    constexpr char kTypeOnlyTrue[] = R"({
+      "FULL_PATH":"/","ACCESS":0,"CONTENTS":{"avatar":{"FULL_PATH":"/avatar","ACCESS":0,"CONTENTS":{
+        "avatarfullfacetracking":{"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T"},
+        "parameters":{"FULL_PATH":"/avatar/parameters","ACCESS":0,"CONTENTS":{}}
+      }}}
+    })";
+    FGB_CHECK(params::parse_oscquery_tree(kTypeOnlyTrue, config, error));
+    FGB_CHECK(config.full_face_tracking_known && config.full_face_tracking);
+
+    constexpr char kTypeOnlyFalse[] = R"({
+      "FULL_PATH":"/","ACCESS":0,"CONTENTS":{"avatar":{"FULL_PATH":"/avatar","ACCESS":0,"CONTENTS":{
+        "avatarfullfacetracking":{"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"F","VALUE":[]},
+        "parameters":{"FULL_PATH":"/avatar/parameters","ACCESS":0,"CONTENTS":{}}
+      }}}
+    })";
+    FGB_CHECK(params::parse_oscquery_tree(kTypeOnlyFalse, config, error));
+    FGB_CHECK(config.full_face_tracking_known && !config.full_face_tracking);
+
+    bool enabled = false;
+    FGB_CHECK(params::parse_oscquery_full_face_tracking(
+        R"({"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T","VALUE":[true]})",
+        enabled));
+    FGB_CHECK(enabled);
+    FGB_CHECK(params::parse_oscquery_full_face_tracking(
+        R"({"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T","VALUE":[false]})",
+        enabled));
+    FGB_CHECK(!enabled);
+}
+
+FGB_TEST(mdns_prefers_loopback_when_multiple_a_records) {
+    net::MdnsRecords records;
+    records.ptrs.push_back({"_oscjson._tcp.local", "VRChat-Client-1._oscjson._tcp.local"});
+    records.srvs.push_back({"VRChat-Client-1._oscjson._tcp.local", 65393, "vrc.local"});
+    records.addrs.push_back({"vrc.local", "192.168.50.10"});
+    records.addrs.push_back({"vrc.local", "127.0.0.1"});
+
+    const auto services = net::assemble_mdns_services(records);
+    FGB_CHECK(services.size() == 1);
+    if (!services.empty()) {
+        FGB_CHECK(services[0].address == "127.0.0.1");
+    }
+}

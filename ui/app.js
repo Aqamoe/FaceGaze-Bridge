@@ -1588,7 +1588,9 @@ function render_status(status) {
   $("a-source").textContent = status.avatar_source
     ? t(`status.avatar.source.${status.avatar_source}`)
     : "—";
-  $("a-params").textContent = `${status.param_count || 0} / ${status.matched || 0}`;
+  $("a-params").textContent = status.face_native
+    ? t("status.avatar.params.native")
+    : `${status.param_count || 0} / ${status.matched || 0}`;
   $("a-targets").textContent = status.target_count || 0;
   $("a-binary").textContent = status.binary_count || 0;
 
@@ -1620,7 +1622,9 @@ function render_status(status) {
         ? t("output.face.unknown")
         : t("output.face.params"));
   $("o-targets").textContent = status.target_count || 0;
-  $("o-matched").textContent = `${status.matched || 0}${t("output.matched.suffix")}`;
+  $("o-matched").textContent = status.face_native
+    ? t("output.matched.native")
+    : `${status.matched || 0}${t("output.matched.suffix")}`;
   $("o-binary").textContent = status.binary_count || 0;
   const vmc_out = status.vmc_out || {};
   const vmc_state = $("o-vmc");
