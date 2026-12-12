@@ -537,11 +537,15 @@ void main() {
         ["L", "eyeBlinkL", "eyeWideL"],
         ["R", "eyeBlinkR", "eyeWideR"],
       ]) {
-        const openness = this.eye_open && this.eye_open[side];
-        if (openness === undefined) {
+        const raw_open = this.eye_open && this.eye_open[side];
+        if (raw_open === undefined || raw_open === null) {
           continue;
         }
-        const clamped = Math.max(0, Math.min(1, Number(openness)));
+        const openness = Number(raw_open);
+        if (!Number.isFinite(openness)) {
+          continue;
+        }
+        const clamped = Math.max(0, Math.min(1, openness));
         const blink_morph = this.morph_index.get(blink_name);
         if (blink_morph !== undefined) {
           this.target[blink_morph] = Math.max(this.target[blink_morph], 1 - clamped);
@@ -581,6 +585,11 @@ void main() {
       const press_idx = this.morph_index.get("lipPress");
       if (press_idx !== undefined && pucker_max > 0) {
         this.target[press_idx] *= 1 - 0.60 * pucker_max;
+      }
+      const jaw_open_idx = this.morph_index.get("jawOpen");
+      const jaw_raise_idx = this.morph_index.get("jawRaise");
+      if (jaw_open_idx !== undefined && jaw_raise_idx !== undefined && this.target[jaw_open_idx] > 0) {
+        this.target[jaw_raise_idx] *= 1 - this.target[jaw_open_idx];
       }
       this.weights_dirty = true;
     }
@@ -743,8 +752,9 @@ void main() {
         if (Math.abs(delta) > 0.0005) {
           this.shown[i] += delta * k;
           changed = true;
-        } else {
+        } else if (delta !== 0) {
           this.shown[i] = this.target[i];
+          changed = true;
         }
       }
       for (const axis of ["Lx", "Ly", "Rx", "Ry"]) {
@@ -752,8 +762,9 @@ void main() {
         if (Math.abs(delta) > 0.02) {
           this.eye_gaze_shown[axis] += delta * k;
           changed = true;
-        } else {
+        } else if (delta !== 0) {
           this.eye_gaze_shown[axis] = this.eye_gaze_target[axis];
+          changed = true;
         }
       }
       for (const side of ["L", "R"]) {
@@ -761,8 +772,9 @@ void main() {
         if (Math.abs(delta) > 0.002) {
           this.pupil_shown[side] += delta * k;
           changed = true;
-        } else {
+        } else if (delta !== 0) {
           this.pupil_shown[side] = this.pupil_target[side];
+          changed = true;
         }
       }
       if (changed || this.weights_dirty || this.eye_dirty) {

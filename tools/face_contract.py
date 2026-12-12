@@ -66,7 +66,7 @@ MATERIAL_ID = {name: i for i, name in enumerate(MATERIALS)}
 # ---------------------------------------------------------------- morph
 
 MORPH_NAMES = [
-    "jawOpen", "jawLeft", "jawRight", "jawForward", "jawBackward",
+    "jawOpen", "jawLeft", "jawRight", "jawForward", "jawBackward", "jawRaise",
     "smileL", "smileR", "frownL", "frownR",
     "puckerUpper", "puckerLower", "lipPress", "lipFunnelUpper", "lipFunnelLower",
     "lipSuckUpper", "lipSuckLower",
@@ -102,8 +102,8 @@ SHAPE_MAP = {
     "BrowOuterUpRight": {"browOuterUpR": 1.0},
     "BrowOuterUpLeft": {"browOuterUpL": 1.0},
 
-    "NasalDilationRight": {"noseSneerR": 0.55},
-    "NasalDilationLeft": {"noseSneerL": 0.55},
+    "NasalDilationRight": {"noseSneerR": 0.80},
+    "NasalDilationLeft": {"noseSneerL": 0.80},
     "NasalConstrictRight": {"nasalConstrictR": 1.0},
     "NasalConstrictLeft": {"nasalConstrictL": 1.0},
 
@@ -120,7 +120,7 @@ SHAPE_MAP = {
     "JawForward": {"jawForward": 1.0},
     "JawBackward": {"jawBackward": 1.0},
     "JawClench": {"lipPress": 0.35, "jawBackward": 0.15, "cheekPuffL": 0.12, "cheekPuffR": 0.12},
-    "JawMandibleRaise": {"jawOpen": -0.50},
+    "JawMandibleRaise": {"jawOpen": -0.50, "jawRaise": 1.0},
     "MouthClosed": {"lipPress": 0.85, "jawOpen": -0.85},
 
     "LipSuckUpperRight": {"lipSuckUpper": 0.50},
@@ -143,8 +143,8 @@ SHAPE_MAP = {
     "MouthUpperUpLeft": {"upperLipUpL": 0.90},
     "MouthUpperDeepenRight": {"upperLipUpR": 0.50, "smileR": 0.20, "noseSneerR": 0.15},
     "MouthUpperDeepenLeft": {"upperLipUpL": 0.50, "smileL": 0.20, "noseSneerL": 0.15},
-    "NoseSneerRight": {"noseSneerR": 1.0, "upperLipUpR": 0.18},
-    "NoseSneerLeft": {"noseSneerL": 1.0, "upperLipUpL": 0.18},
+    "NoseSneerRight": {"noseSneerR": 1.0, "upperLipUpR": 0.25},
+    "NoseSneerLeft": {"noseSneerL": 1.0, "upperLipUpL": 0.25},
     "MouthLowerDownRight": {"lowerLipDownR": 0.90},
     "MouthLowerDownLeft": {"lowerLipDownL": 0.90},
     "MouthUpperRight": {"mouthUpperShiftR": 1.0},

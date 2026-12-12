@@ -311,7 +311,7 @@ def fit(g, target, weights, blocks, lam=4e-4, max_scale=1.6, min_scale=0.65, lam
 
 
 def build_morphs(g, a, f):
-    """生成并投影 63 个 morph 的稀疏位移场（米，GNM 原始坐标）。"""
+    """生成并投影 64 个 morph 的稀疏位移场（米，GNM 原始坐标）。"""
     x, y, z = f.x, f.y, f.z
     n = len(g.P)
     hinge = np.array([0.0, a.ear_y + 0.008, 0.012])
@@ -364,6 +364,23 @@ def build_morphs(g, a, f):
         fitted[f.ut] = 0.0
         deltas[name] = fitted
 
+    # 2b. 下颌上顶（JawMandibleRaise）：闭口时下颌、下巴与下唇轻度上顶，下牙不穿入上牙
+    d_jr = rot_axis(g.P, -0.036 * jaw_w, hinge, 0) - g.P
+    d_jr[:, 1] += 0.0014 * jaw_w * smoothstep(a.mouth_y - 0.030, a.mouth_y, y)
+    d_jr[:, 2] -= 0.0010 * f.lip_lo
+    w = base_w.copy()
+    w[a.lip_up_mask] = 3.5
+    w[a.lip_lo_mask] = 3.0
+    w[a.chin_mask] = 2.5
+    w[g.G["nose_region"] > 0.5] = 2.0
+    w[~a.skin_ext_mask] = 0.0
+    fit_jr = fit(g, d_jr, w, "lower", lam=1.2e-4, max_scale=1.35)
+    d_lt_jr = rot_axis(g.P, -0.014, hinge, 0) - g.P
+    fit_jr[f.lt] = d_lt_jr[f.lt]
+    fit_jr[f.tng] = 0.5 * d_lt_jr[f.tng]
+    fit_jr[f.ut] = 0.0
+    deltas["jawRaise"] = fit_jr
+
     for name, shift_z, lt_z, tng_z in (
         ("jawForward", 0.0055, 0.0045, 0.0035),
         ("jawBackward", -0.0045, -0.0038, -0.0028),
@@ -380,6 +397,23 @@ def build_morphs(g, a, f):
         fitted[f.tng] = mob_t * d_tng_z + (1.0 - mob_t) * d_lt_z
         fitted[f.ut] = 0.0
         deltas[name] = fitted
+
+    # 2b. 下颌上顶（JawMandibleRaise）：闭口时下颌、下巴与下唇轻度上顶，下牙不穿入上牙
+    d_jr = rot_axis(g.P, -0.036 * jaw_w, hinge, 0) - g.P
+    d_jr[:, 1] += 0.0014 * jaw_w * smoothstep(a.mouth_y - 0.030, a.mouth_y, y)
+    d_jr[:, 2] -= 0.0010 * f.lip_lo
+    w = base_w.copy()
+    w[a.lip_up_mask] = 3.5
+    w[a.lip_lo_mask] = 3.0
+    w[a.chin_mask] = 2.5
+    w[g.G["nose_region"] > 0.5] = 2.0
+    w[~a.skin_ext_mask] = 0.0
+    fit_jr = fit(g, d_jr, w, "lower", lam=1.2e-4, max_scale=1.35)
+    d_lt_jr = rot_axis(g.P, -0.014, hinge, 0) - g.P
+    fit_jr[f.lt] = d_lt_jr[f.lt]
+    fit_jr[f.tng] = 0.5 * d_lt_jr[f.tng]
+    fit_jr[f.ut] = 0.0
+    deltas["jawRaise"] = fit_jr
 
     # 3. 微笑、撇嘴与横向嘴角拉伸
     for name, s in (("smileL", 1.0), ("smileR", -1.0),
@@ -665,8 +699,8 @@ def build_morphs(g, a, f):
             g, np.stack([-s * 0.0012 * whole, -0.0055 * whole, 0.0012 * whole], axis=1),
             ew, block, lam=1.5e-4, max_scale=1.45)
         deltas["browPinch" + side] = fit(
-            g, np.stack([-s * 0.0052 * inner, -0.0022 * inner, 0.0010 * inner], axis=1),
-            ew, block, lam=1.2e-4, max_scale=1.45)
+            g, np.stack([-s * 0.0085 * inner, -0.0028 * inner, 0.0015 * inner], axis=1),
+            ew, block, lam=8.0e-5, lam_diag=1.0e-3, max_scale=1.5)
 
         c = a.eye[side]
         near_eye = (x * s > 0.005) & (a.eye_ring <= 7) & a.skin_ext_mask
@@ -692,15 +726,35 @@ def build_morphs(g, a, f):
         ], axis=1)
         deltas["eyeWide" + side] = fit(g, d_wide, lw_blink, block, lam=1e-4, max_scale=1.5)
 
-        squint = g.smooth(gauss(y - (c[1] - 0.015), 0.015) * (f.cheek[side] + f.infra[side]), 2)
-        sq_w = base_w.copy()
-        sq_w[near_eye | (f.cheek[side] > 0.3) | (f.infra[side] > 0.3)] = 2.0
-        sq_w[a.lip_mask] = 1.5
-        sq_w[(x * s < -0.005) & a.skin_ext_mask] = 1.5
-        sq_w[~a.skin_ext_mask] = 0.0
-        deltas["cheekSquint" + side] = fit(
-            g, np.stack([np.zeros_like(x), 0.0028 * lower_lid + 0.0042 * squint, 0.0018 * squint], axis=1),
-            sq_w, ("lower", block), lam=2e-4, max_scale=1.45)
+        # cheekSquint 分两路投影再合并：眼区基只抬下睑并锁死眉额与上睑（避免压眉），
+        # 下半脸基单独抬高苹果肌与颧区
+        brow_lock = (f.brow[side] > 0.15) | ((f.forehead > 0.15) & (x * s > -0.005))
+        lid_sq_w = np.full(n, 0.25, dtype=np.float64)
+        lid_sq_w[near_eye & (y <= c[1] + 0.002)] = 3.0
+        lid_sq_w[near_eye & (y > c[1] + 0.002)] = 4.0
+        lid_sq_w[brow_lock & a.skin_ext_mask] = 5.0
+        lid_sq_w[(x * s < -0.005) & a.skin_ext_mask] = 2.0
+        lid_sq_w[~a.skin_ext_mask] = 0.0
+        fit_lid = fit(
+            g, np.stack([np.zeros_like(x), 0.0042 * lower_lid, 0.0012 * lower_lid], axis=1),
+            lid_sq_w, block, lam=1.2e-4, max_scale=1.45)
+
+        squint = g.smooth(
+            gauss(y - (c[1] - 0.020), 0.018) * (f.cheek[side] + f.infra[side] + 0.7 * f.zyg[side]) * f.side(s, 0.008),
+            2,
+        )
+        chk_sq_w = np.full(n, 0.15, dtype=np.float64)
+        chk_sq_w[y < a.chin_y - 0.022] = 0.8
+        chk_sq_w[z < 0.02] = 0.8
+        chk_sq_w[(f.cheek[side] > 0.2) | (f.infra[side] > 0.2) | (f.zyg[side] > 0.2)] = 3.0
+        chk_sq_w[a.lip_mask] = 2.0
+        chk_sq_w[g.G["nose_region"] > 0.5] = 2.0
+        chk_sq_w[(x * s < -0.005) & a.skin_ext_mask] = 2.0
+        chk_sq_w[~a.skin_ext_mask] = 0.0
+        fit_chk = fit(
+            g, np.stack([np.zeros_like(x), 0.0068 * squint, 0.0028 * squint], axis=1),
+            chk_sq_w, "lower", lam=8.0e-5, lam_diag=1.5e-3, max_scale=1.45)
+        deltas["cheekSquint" + side] = fit_lid + fit_chk
 
         cheek = g.smooth(f.cheek[side] * smoothstep(0.016, 0.036, np.abs(x)), 2)
         mouth_puff = (
@@ -728,29 +782,29 @@ def build_morphs(g, a, f):
                 0.0042 * cheek + 0.0065 * mouth_puff,
             ], axis=1),
             cw, "lower", lam=8.0e-5, lam_diag=2e-3, max_scale=1.4)
-        cheek_suck = g.smooth(f.cheek[side] * smoothstep(0.018, 0.038, np.abs(x)), 2)
+        cheek_suck = g.smooth(f.cheek[side] * smoothstep(0.016, 0.036, np.abs(x)), 2)
         cw_suck = base_w.copy()
-        cw_suck[(f.cheek[side] > 0.2) & a.skin_ext_mask] = 2.5
-        cw_suck[a.lip_mask] = 2.0
-        cw_suck[(x * s < -0.005) & a.skin_ext_mask] = 1.5
+        cw_suck[(f.cheek[side] > 0.2) & a.skin_ext_mask] = 2.8
+        cw_suck[a.lip_mask] = 2.2
+        cw_suck[(x * s < -0.005) & a.skin_ext_mask] = 1.8
         cw_suck[~a.skin_ext_mask] = 0.0
         deltas["cheekSuck" + side] = fit(
-            g, np.stack([-s * 0.0042 * cheek_suck, -0.0005 * cheek_suck, -0.0016 * cheek_suck], axis=1),
-            cw_suck, "lower", lam=2e-4, max_scale=1.4)
+            g, np.stack([-s * 0.0068 * cheek_suck, -0.0008 * cheek_suck, -0.0025 * cheek_suck], axis=1),
+            cw_suck, "lower", lam=1.2e-4, lam_diag=1.0e-3, max_scale=1.5)
 
-        nostril = g.smooth(gauss(np.abs(x) - 0.012, 0.008) * gauss(y - (a.nose_y + 0.008), 0.008)
-                           * (f.nose > 0.15) * f.side(s, 0.006), 2)
+        nostril = g.smooth(gauss(np.abs(x) - 0.012, 0.009) * gauss(y - (a.nose_y + 0.007), 0.009)
+                           * (f.nose > 0.12) * f.side(s, 0.005), 2)
         nw = base_w.copy()
-        nw[(f.nose > 0.2) & (x * s > -0.002)] = 2.5
-        nw[a.lip_lo_mask] = 2.0
-        nw[(x * s < -0.006) & a.skin_ext_mask] = 1.5
+        nw[(f.nose > 0.2) & (x * s > -0.002)] = 3.0
+        nw[a.lip_up_mask | a.lip_lo_mask] = 2.8
+        nw[(x * s < -0.004) & a.skin_ext_mask] = 2.0
         nw[~a.skin_ext_mask] = 0.0
         deltas["noseSneer" + side] = fit(
-            g, np.stack([s * 0.0016 * nostril, 0.0048 * nostril, 0.0012 * nostril], axis=1),
-            nw, "lower", lam=2e-4, max_scale=1.45)
+            g, np.stack([s * 0.0042 * nostril, 0.0072 * nostril, 0.0018 * nostril], axis=1),
+            nw, "lower", lam=8.0e-5, lam_diag=1.0e-3, max_scale=1.5)
         deltas["nasalConstrict" + side] = fit(
-            g, np.stack([-s * 0.0024 * nostril, -0.0016 * nostril, -0.0006 * nostril], axis=1),
-            nw, "lower", lam=1.5e-4, max_scale=1.45)
+            g, np.stack([-s * 0.0052 * nostril, -0.0032 * nostril, -0.0010 * nostril], axis=1),
+            nw, "lower", lam=8.0e-5, lam_diag=1.0e-3, max_scale=1.5)
 
     # 7. 舌头 12 个形态：仅作用于可活动舌体（f.tng_mob），固定舌下口底粘膜层保持原位不动
     tm = f.tng
@@ -778,7 +832,7 @@ def build_morphs(g, a, f):
         dy_t=0.0022 * sz - 0.0020 * smoothstep(0.82, 1.0, sz),
         dz_t=0.033 * sz,
     )
-    set_tongue("tongueUp", dy_t=0.0115 * sz, dz_t=-0.0015 * sz)
+    set_tongue("tongueUp", dy_t=0.0062 * sz, dz_t=-0.0032 * sz)
     set_tongue("tongueDown", dy_t=-0.0075 * sz, dz_t=-0.0010 * sz)
     set_tongue("tongueLeft", dx_t=0.0130 * sz, dy_t=0.0020 * sz, dz_t=-0.0022 * (sz * sz))
     set_tongue("tongueRight", dx_t=-0.0130 * sz, dy_t=0.0020 * sz, dz_t=-0.0022 * (sz * sz))
@@ -792,7 +846,7 @@ def build_morphs(g, a, f):
     )
     # 舌面下弯 / 舌尖上勾
     set_tongue("tongueBendDown", dy_t=-0.0095 * tip + 0.0022 * sz * (1.0 - tip), dz_t=-0.0025 * tip)
-    set_tongue("tongueCurlUp", dy_t=0.0135 * tip, dz_t=-0.0048 * tip)
+    set_tongue("tongueCurlUp", dy_t=0.0072 * tip, dz_t=-0.0056 * tip)
     # 舌头压窄挤厚（Squish）与摊平放宽（Flat）
     squish_w = smoothstep(0.056, 0.095, tz)
     set_tongue("tongueSquish", dx_t=-0.32 * tx * squish_w, dy_t=0.35 * sy * squish_w)
@@ -868,7 +922,7 @@ def region_weight(g, a, f):
     out["pupilL"] = ((np.clip(G["pupils"], 0, 1) > 0.5) & (x > 0)).astype(np.float64)
     out["pupilR"] = ((np.clip(G["pupils"], 0, 1) > 0.5) & (x < 0)).astype(np.float64)
     out["nose"] = (np.clip(G["nose_region"], 0, 1) > 0.5).astype(np.float64)
-    nostril = (y < a.nose_y + 0.008) & (np.abs(x) > 0.005) & (np.abs(x) < 0.020) & (z > 0.130)
+    nostril = (f.nose > 0.15) & (y > a.nose_y - 0.006) & (y < a.nose_y + 0.010) & (np.abs(x) > 0.005) & (np.abs(x) < 0.022) & (z > 0.128)
     out["nostrilL"] = (nostril & (x > 0)).astype(np.float64)
     out["nostrilR"] = (nostril & (x < 0)).astype(np.float64)
     return out

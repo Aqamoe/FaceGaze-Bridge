@@ -2,7 +2,7 @@
   "version": 3,
   "model": "head_v2.fgbface",
   "generated_by": "tools/bake_gnm_head.py",
-  "note": "Google GNM Head（Apache-2.0）烘焙的中性头 + 63 个 morph；区域名与 morph 名是稳定契约",
+  "note": "Google GNM Head（Apache-2.0）烘焙的中性头 + 64 个 morph；区域名与 morph 名是稳定契约",
   "regions": [
     "jaw",
     "chin",
@@ -83,6 +83,12 @@
       "shapes": {
         "JawBackward": 1.0,
         "JawClench": 0.15
+      }
+    },
+    {
+      "name": "jawRaise",
+      "shapes": {
+        "JawMandibleRaise": 1.0
       }
     },
     {
@@ -179,7 +185,7 @@
       "shapes": {
         "MouthUpperUpLeft": 0.9,
         "MouthUpperDeepenLeft": 0.5,
-        "NoseSneerLeft": 0.18,
+        "NoseSneerLeft": 0.25,
         "MouthCornerSlantLeft": 0.18,
         "MouthRaiserUpper": 0.65
       }
@@ -189,7 +195,7 @@
       "shapes": {
         "MouthUpperUpRight": 0.9,
         "MouthUpperDeepenRight": 0.5,
-        "NoseSneerRight": 0.18,
+        "NoseSneerRight": 0.25,
         "MouthCornerSlantRight": 0.18,
         "MouthRaiserUpper": 0.65
       }
@@ -369,7 +375,7 @@
     {
       "name": "noseSneerL",
       "shapes": {
-        "NasalDilationLeft": 0.55,
+        "NasalDilationLeft": 0.8,
         "MouthUpperDeepenLeft": 0.15,
         "NoseSneerLeft": 1.0
       }
@@ -377,7 +383,7 @@
     {
       "name": "noseSneerR",
       "shapes": {
-        "NasalDilationRight": 0.55,
+        "NasalDilationRight": 0.8,
         "MouthUpperDeepenRight": 0.15,
         "NoseSneerRight": 1.0
       }
