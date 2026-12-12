@@ -5,6 +5,7 @@
 #include "base/log.hpp"
 #include "base/paths.hpp"
 #include "base/clock.hpp"
+#include "base/version.hpp"
 #include "net/update_check.hpp"
 #include "openvr/driver_reg.hpp"
 #include "params/avatar_config.hpp"
@@ -30,10 +31,6 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
-
-#ifndef FGB_VERSION
-#define FGB_VERSION "0.0.0"
-#endif
 
 namespace fgb::web {
 
@@ -478,7 +475,7 @@ IpcServer::IpcServer(IpcContext context) : ctx_(std::move(context)) {
     // 自动更新（ADR-0036）：数据目录取不到就整个功能不启用，界面显示不可用，
     // 而不是让人对着"检查更新"一直转圈。
     if (const std::filesystem::path data_dir = update::default_data_dir(); !data_dir.empty()) {
-        updater_ = std::make_unique<update::Manager>(data_dir, ctx_.exe_dir, FGB_VERSION,
+        updater_ = std::make_unique<update::Manager>(data_dir, ctx_.exe_dir, fgb::version::full(),
                                                      ctx_.update_assume_installed);
         // 启动 10 秒后再查：模块握手与首帧远比"有没有新版本"重要
         auto_update_due_ = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -617,7 +614,7 @@ void IpcServer::build_hello(std::string& out) const {
     writer.key("type").str("hello");
     writer.key("protocol").integer(1);
     writer.key("app").str("FaceGazeBridge");
-    writer.key("version").str(FGB_VERSION);
+    writer.key("version").str(fgb::version::full());
     writer.key("port").integer(static_cast<long long>(server_.port()));
     writer.obj_end();
 }
@@ -1612,7 +1609,7 @@ void IpcServer::build_update(std::string& out) const {
         // 没有用户数据目录（LOCALAPPDATA 缺失）：明确说不可用，别让界面一直转圈
         writer.key("state").str("idle");
         writer.key("ok").boolean(false);
-        writer.key("current").str(FGB_VERSION);
+        writer.key("current").str(fgb::version::full());
         writer.key("available").boolean(false);
         writer.key("eligible").boolean(false);
         writer.key("error").str("更新不可用（没有用户数据目录）");
@@ -1623,7 +1620,7 @@ void IpcServer::build_update(std::string& out) const {
     writer.key("state").str(update::stage_name(snap.stage));
     // ok 保留给老界面（它只看 ok/available）：只有"检查失败"才叫不 ok
     writer.key("ok").boolean(snap.stage != update::Stage::failed);
-    writer.key("current").str(snap.current.empty() ? FGB_VERSION : snap.current);
+    writer.key("current").str(snap.current.empty() ? fgb::version::full() : snap.current);
     writer.key("tag").str(snap.tag);
     writer.key("latest").str(snap.latest);
     writer.key("name").str(snap.name);
@@ -1682,7 +1679,7 @@ void IpcServer::start_diagnostics_export(const std::filesystem::path& output, bo
     // build_bundle 内部再生成的名字差一秒
     request.output  = output.empty() ? diagnostics::default_bundle_path() : output;
     request.exe_dir = ctx_.exe_dir;
-    request.version = FGB_VERSION;
+    request.version = fgb::version::full();
 
     diag_thread_ = std::thread([this, request, reveal] {
         std::string error;

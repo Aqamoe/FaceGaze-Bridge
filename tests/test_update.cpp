@@ -37,7 +37,16 @@ FGB_TEST(update_compare_versions) {
     FGB_CHECK(update::compare_versions("0.1.1", "0.1.0") > 0);
     FGB_CHECK(update::compare_versions("0.2", "0.1.9") > 0);
     FGB_CHECK(update::compare_versions("1.0.0", "0.9.9") > 0);
-    FGB_CHECK(update::compare_versions("0.1.0-rc1", "0.1.0") == 0);
+    FGB_CHECK(update::compare_versions("0.1.0-rc1", "0.1.0") < 0);
+    FGB_CHECK(update::compare_versions("0.1.0", "0.1.0-rc1") > 0);
+    FGB_CHECK(update::compare_versions("1.0.0-alpha", "1.0.0-alpha.1") < 0);
+    FGB_CHECK(update::compare_versions("1.0.0-alpha.1", "1.0.0-alpha.beta") < 0);
+    FGB_CHECK(update::compare_versions("1.0.0-beta.2", "1.0.0-beta.11") < 0);
+    FGB_CHECK(update::compare_versions("1.0.0-beta.11", "1.0.0-rc.1") < 0);
+    FGB_CHECK(update::compare_versions("1.0.0-rc.1", "1.0.0") < 0);
+    FGB_CHECK(update::compare_versions("1.4.4+5.g715b2a2", "1.4.4") == 0);
+    FGB_CHECK(update::compare_versions("1.4.4+5.g715b2a2.dirty", "1.4.4") == 0);
+    FGB_CHECK(update::compare_versions("1.5.0-rc.1+2.gabcdef0", "1.5.0") < 0);
     FGB_CHECK(update::compare_versions("  v0.10.0  ", "0.9.0") > 0);
 }
 

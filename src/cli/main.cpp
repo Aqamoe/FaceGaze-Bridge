@@ -3,6 +3,7 @@
 #include "base/diagnostics.hpp"
 #include "base/log.hpp"
 #include "base/paths.hpp"
+#include "base/version.hpp"
 #include "engine/engine.hpp"
 #include "capture/capture_file.hpp"
 #include "config/osc_map.hpp"
@@ -59,10 +60,6 @@
 #include <windows.h>
 #endif
 
-#ifndef FGB_VERSION
-#define FGB_VERSION "0.0.0"
-#endif
-
 namespace {
 
 std::atomic<bool> g_stop{false};
@@ -92,7 +89,7 @@ BOOL WINAPI console_handler(DWORD type) {
 
 void print_usage() {
     std::fprintf(stderr,
-                 "FaceGaze Bridge " FGB_VERSION "\n"
+                 "FaceGaze Bridge %s\n"
                  "\n"
                  "用法:\n"
                  "  fgb-cli run [选项]     启动桥接\n"
@@ -185,7 +182,8 @@ void print_usage() {
                  "  --avatar-poll-ms <毫秒> 轮询换头像的间隔，0 关闭 (默认 2000)\n"
                  "  --tick-hz <hz>          引擎 tick 频率 (默认 120)\n"
                  "  --duration <秒>         运行指定秒数后退出，0 为不限 (默认 0)\n"
-                 "  --verbose               打开调试日志\n");
+                 "  --verbose               打开调试日志\n",
+                 fgb::version::full());
 }
 
 bool parse_attr_source(std::string_view text, fgb::AttributeSourceList& out,
@@ -2285,7 +2283,7 @@ int cmd_modules(int argc, char** argv) {
 int cmd_diag(int argc, char** argv) {
     fgb::diagnostics::BundleRequest request;
     request.exe_dir = executable_dir();
-    request.version = FGB_VERSION;
+    request.version = fgb::version::full();
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--out" && i + 1 < argc) {
@@ -2320,10 +2318,10 @@ int cmd_update_check(int argc, char** argv) {
         std::fprintf(stderr, "检查更新失败：%s\n", error.c_str());
         return 1;
     }
-    const int compare = fgb::update::compare_versions(release.tag, FGB_VERSION);
+    const int compare = fgb::update::compare_versions(release.tag, fgb::version::semver());
     // 中文/全角标点紧跟 %s 会触发 MSVC C4474（见 AGENT 已知坑），先拼成 string
-    std::string summary = "当前版本：" + std::string{FGB_VERSION} + "\n最新版本：" + release.tag +
-                          (compare > 0 ? "（有新版本）" : "（已是最新）") + "\n";
+    std::string summary = "当前版本：" + std::string{fgb::version::full()} + "\n最新版本：" +
+                          release.tag + (compare > 0 ? "（有新版本）" : "（已是最新）") + "\n";
     if (!release.name.empty()) {
         summary += "发布标题：" + release.name + "\n";
     }
@@ -2381,7 +2379,7 @@ int cmd_steamvr(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     // 所有子命令都装：模块加载崩了、参数表生成崩了，同样要留下转储
-    fgb::crash::install(fgb::crash::default_crash_dir(), FGB_VERSION);
+    fgb::crash::install(fgb::crash::default_crash_dir(), fgb::version::full());
 
     if (argc < 2) {
         print_usage();
@@ -2418,7 +2416,7 @@ int main(int argc, char** argv) {
         return cmd_calibrate(argc, argv);
     }
     if (cmd == "version" || cmd == "--version") {
-        std::printf("FaceGaze Bridge " FGB_VERSION "\n");
+        std::printf("FaceGaze Bridge %s\n", fgb::version::full());
         return 0;
     }
     if (cmd == "--help" || cmd == "-h" || cmd == "help") {

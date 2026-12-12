@@ -4,6 +4,7 @@
 #include "base/json.hpp"
 #include "base/json_value.hpp"
 #include "base/log.hpp"
+#include "base/version.hpp"
 #include "fgb_module_api.h"
 #include "net/http_client.hpp"
 #include "net/update_check.hpp"
@@ -19,10 +20,6 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#endif
-
-#ifndef FGB_VERSION
-#define FGB_VERSION "0.0.0"
 #endif
 
 namespace fgb::vrcft {
@@ -268,7 +265,7 @@ bool write_native_package_manifest(const std::filesystem::path& dir, const Nativ
 HostEnvironment host_environment() {
     HostEnvironment env;
     env.abi          = static_cast<int>(FGB_MODULE_ABI_V2);
-    env.host_version = FGB_VERSION;
+    env.host_version = fgb::version::full();
 #if defined(_M_X64) || defined(__x86_64__)
     env.arch = "x64";
 #elif defined(_M_ARM64)

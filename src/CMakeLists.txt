@@ -1,3 +1,13 @@
+# 每次构建前刷新 Git Tag 版本文件：只有版本号实际变化时才改写磁盘文件，
+# 避免无谓的全量重编，同时保证打完新 tag 直接 build 即可生效。
+add_custom_target(fgb_version_gen ALL
+    COMMAND ${CMAKE_COMMAND}
+        -DFGB_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+        -DFGB_OUTPUT_DIR=${CMAKE_BINARY_DIR}/generated
+        -DFGB_VERSION_OVERRIDE=${FGB_VERSION_OVERRIDE}
+        -P "${CMAKE_SOURCE_DIR}/cmake/GenVersion.cmake"
+    VERBATIM)
+
 add_library(fgb_base STATIC
     base/log.cpp
     base/log_gate.cpp
@@ -9,7 +19,9 @@ add_library(fgb_base STATIC
     base/paths.cpp
     base/process_stats.cpp
     base/crash.cpp
-    base/diagnostics.cpp)
+    base/diagnostics.cpp
+    "${CMAKE_BINARY_DIR}/generated/fgb_version.cpp")
+add_dependencies(fgb_base fgb_version_gen)
 target_include_directories(fgb_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fgb_base PUBLIC fgb_options)
 if(WIN32)
@@ -54,7 +66,6 @@ add_library(fgb_vrcft STATIC
     vrcft/module_library.cpp
     vrcft/native_library.cpp)
 target_link_libraries(fgb_vrcft PUBLIC fgb_core fgb_net fgb_config)
-target_compile_definitions(fgb_vrcft PRIVATE FGB_VERSION="${PROJECT_VERSION}")
 if(WIN32)
     target_link_libraries(fgb_vrcft PRIVATE bcrypt)
 endif()
@@ -152,8 +163,6 @@ add_library(fgb_engine STATIC
 target_link_libraries(fgb_engine PUBLIC fgb_core fgb_osc fgb_net fgb_vrcft fgb_params fgb_capture
                                       fgb_config fgb_process fgb_vmc fgb_vrss fgb_steamvr)
 target_include_directories(fgb_engine PUBLIC "${CMAKE_SOURCE_DIR}/sdk")
-# 原生模块的 FgbInitParams::host_version 用它填（模块据此做日志/适配提示）
-target_compile_definitions(fgb_engine PRIVATE FGB_VERSION="${PROJECT_VERSION}")
 
 # 控制面：WebSocket IPC + 本地静态页面
 add_library(fgb_web STATIC
@@ -164,9 +173,8 @@ target_link_libraries(fgb_web PUBLIC fgb_engine fgb_net fgb_process fgb_steamvr)
 if(WIN32)
     target_link_libraries(fgb_web PRIVATE ole32 comdlg32 shell32)
 endif()
-target_compile_definitions(fgb_web PRIVATE FGB_VERSION="${PROJECT_VERSION}")
 
-# 版本信息 + 图标：两个 exe 共用一份模板，内部名/原始文件名/说明各自填。
+# 版本信息 + 图标：各 exe 共用一份模板，内部名/原始文件名/说明各自填。
 # 图标只给产品入口：fgb-cli 长得和界面入口一样，用户会双击错程序。
 function(fgb_add_windows_resources target internal_name original_filename description)
     if(NOT WIN32)
@@ -184,6 +192,8 @@ function(fgb_add_windows_resources target internal_name original_filename descri
     configure_file("${CMAKE_SOURCE_DIR}/packaging/app.rc.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/res/${target}.rc" @ONLY)
     target_sources(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/res/${target}.rc")
+    target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    add_dependencies(${target} fgb_version_gen)
 endfunction()
 
 # 跨进程原生模块宿主：每个模块一个进程，崩溃不带走引擎（ADR-0032）
@@ -193,11 +203,12 @@ set_target_properties(fgb-host-native PROPERTIES OUTPUT_NAME "fgb-host-native")
 if(WIN32)
     target_compile_definitions(fgb-host-native PRIVATE UNICODE _UNICODE)
 endif()
+fgb_add_windows_resources(fgb-host-native "fgb-host-native" "fgb-host-native.exe"
+    "FaceGaze Bridge Native Module Host" NO_ICON)
 
 if(FGB_BUILD_CLI)
     add_executable(fgb-cli cli/main.cpp)
     target_link_libraries(fgb-cli PRIVATE fgb_engine fgb_web)
-    target_compile_definitions(fgb-cli PRIVATE FGB_VERSION="${PROJECT_VERSION}")
     set_target_properties(fgb-cli PROPERTIES OUTPUT_NAME "fgb-cli")
     fgb_add_windows_resources(fgb-cli "fgb-cli" "fgb-cli.exe"
         "FaceGaze Bridge Engine (command line)" NO_ICON)
@@ -221,7 +232,6 @@ if(WIN32 AND FGB_BUILD_UI)
     if(FGB_WEBVIEW2_TARGET)
         add_executable(fgb-ui WIN32 ui/main.cpp)
         target_link_libraries(fgb-ui PRIVATE ${FGB_WEBVIEW2_TARGET} fgb_options fgb_base ws2_32)
-        target_compile_definitions(fgb-ui PRIVATE FGB_VERSION="${PROJECT_VERSION}")
         # 用户双击的那个文件就叫产品名；命令行/探针里仍可按 fgb-ui 目标名引用
         set_target_properties(fgb-ui PROPERTIES OUTPUT_NAME "FaceGaze Bridge")
         fgb_add_windows_resources(fgb-ui "fgb-ui" "FaceGaze Bridge.exe" "FaceGaze Bridge")

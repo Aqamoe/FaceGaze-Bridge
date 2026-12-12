@@ -3,8 +3,10 @@
 #include "base/json.hpp"
 #include "base/log.hpp"
 #include "base/paths.hpp"
+#include "base/version.hpp"
 #include "config/ini.hpp"
 #include "fgb_module_api.h"
+#include "net/update_check.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -54,38 +56,6 @@ std::string system_message(const std::error_code& ec) {
 #else
     return ec.message();
 #endif
-}
-
-#ifndef FGB_VERSION
-#define FGB_VERSION "0.0.0"
-#endif
-
-// 只比较 x.y.z 的数字段；预发布后缀/Microsoft 式四段版本也能接受（多出来的段按数字比）。
-bool version_greater(std::string_view a, std::string_view b) {
-    std::size_t ia = 0;
-    std::size_t ib = 0;
-    while (ia < a.size() || ib < b.size()) {
-        auto next = [](std::string_view s, std::size_t& i) {
-            while (i < s.size() && (s[i] < '0' || s[i] > '9')) {
-                ++i;
-            }
-            int value = 0;
-            while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
-                value = value * 10 + (s[i] - '0');
-                ++i;
-            }
-            return value;
-        };
-        const int va = next(a, ia);
-        const int vb = next(b, ib);
-        if (va != vb) {
-            return va > vb;
-        }
-        if (ia >= a.size() && ib >= b.size()) {
-            break;
-        }
-    }
-    return false;
 }
 
 bool valid_instance_name(std::string_view name) {
@@ -585,7 +555,7 @@ bool parse_module_metadata(std::string_view text, ModuleInfo& out) {
     }
     if (fgb::json::field_string(text, "MinHostVersion", value)) {
         out.min_host_version = value;
-        out.host_compatible  = !version_greater(value, FGB_VERSION);
+        out.host_compatible  = fgb::update::compare_versions(value, fgb::version::semver()) <= 0;
     }
     // ABI v2 是唯一 ABI（ADR-0034）：清单写明更低/更高的 ABI 版本时提前在列表里
     // 标成不兼容，不必等到 LoadLibrary 才失败。

@@ -27,8 +27,87 @@ std::string_view next_component(std::string_view& text) noexcept {
     return part;
 }
 
+std::string_view strip_build_metadata(std::string_view text) noexcept {
+    const std::size_t plus = text.find('+');
+    return plus == std::string_view::npos ? text : text.substr(0, plus);
+}
+
+void split_prerelease(std::string_view text, std::string_view& core,
+                      std::string_view& prerelease) noexcept {
+    const std::size_t dash = text.find('-');
+    if (dash == std::string_view::npos) {
+        core       = text;
+        prerelease = {};
+        return;
+    }
+    core       = text.substr(0, dash);
+    prerelease = text.substr(dash + 1);
+}
+
+bool is_digits(std::string_view text) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+    for (const char c : text) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+int compare_numeric_strings(std::string_view a, std::string_view b) noexcept {
+    while (!a.empty() && a.front() == '0') {
+        a.remove_prefix(1);
+    }
+    while (!b.empty() && b.front() == '0') {
+        b.remove_prefix(1);
+    }
+    if (a.size() != b.size()) {
+        return a.size() < b.size() ? -1 : 1;
+    }
+    if (a == b) {
+        return 0;
+    }
+    return a < b ? -1 : 1;
+}
+
+int compare_prerelease(std::string_view a, std::string_view b) noexcept {
+    if (a.empty() && b.empty()) {
+        return 0;
+    }
+    if (a.empty()) {
+        return 1;
+    }
+    if (b.empty()) {
+        return -1;
+    }
+    while (!a.empty() || !b.empty()) {
+        if (a.empty()) {
+            return -1;
+        }
+        if (b.empty()) {
+            return 1;
+        }
+        const std::string_view part_a = next_component(a);
+        const std::string_view part_b = next_component(b);
+        const bool num_a              = is_digits(part_a);
+        const bool num_b              = is_digits(part_b);
+        if (num_a && num_b) {
+            const int cmp = compare_numeric_strings(part_a, part_b);
+            if (cmp != 0) {
+                return cmp;
+            }
+        } else if (num_a != num_b) {
+            return num_a ? -1 : 1;
+        } else if (part_a != part_b) {
+            return part_a < part_b ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
 unsigned long numeric_component(std::string_view part) noexcept {
-    // 停在第一个非数字：1-rc1 / 1.2.3+build 都只取前缀
     unsigned long value = 0;
     for (const char c : part) {
         if (c < '0' || c > '9') {
@@ -78,26 +157,29 @@ int compare_versions(std::string_view a, std::string_view b) noexcept {
     if (!b.empty() && (b.front() == 'v' || b.front() == 'V')) {
         b.remove_prefix(1);
     }
+    a = strip_build_metadata(a);
+    b = strip_build_metadata(b);
+
+    std::string_view core_a;
+    std::string_view pre_a;
+    std::string_view core_b;
+    std::string_view pre_b;
+    split_prerelease(a, core_a, pre_a);
+    split_prerelease(b, core_b, pre_b);
 
     for (int i = 0; i < 8; ++i) {
-        const bool a_empty = a.empty();
-        const bool b_empty = b.empty();
+        const bool a_empty = core_a.empty();
+        const bool b_empty = core_b.empty();
         if (a_empty && b_empty) {
-            return 0;
+            break;
         }
-        const unsigned long left  = a_empty ? 0UL : numeric_component(next_component(a));
-        const unsigned long right = b_empty ? 0UL : numeric_component(next_component(b));
+        const unsigned long left  = a_empty ? 0UL : numeric_component(next_component(core_a));
+        const unsigned long right = b_empty ? 0UL : numeric_component(next_component(core_b));
         if (left != right) {
             return left < right ? -1 : 1;
         }
-        if (a_empty) {
-            a = {};
-        }
-        if (b_empty) {
-            b = {};
-        }
     }
-    return 0;
+    return compare_prerelease(pre_a, pre_b);
 }
 
 bool parse_release_json(std::string_view body, ReleaseInfo& out) noexcept {

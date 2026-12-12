@@ -1,12 +1,14 @@
-// 版本信息与图标。由 CMake configure_file 生成（版本号跟着 project() 走）。
+// 版本信息与图标。由 CMake configure_file 生成；版本号从生成的头文件注入，
+// 确保打新 tag 后增量构建无需重新配置也能刷新。
 // 图标行由 CMake 传进来：只有产品入口带图标，命令行引擎留空（见 src/CMakeLists.txt）。
 #include <windows.h>
+#include "fgb_version_rc.h"
 
 @FGB_RC_ICON_LINE@
 
 1 VERSIONINFO
- FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
- PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ FILEVERSION FGB_RC_VERSION_MAJOR,FGB_RC_VERSION_MINOR,FGB_RC_VERSION_PATCH,0
+ PRODUCTVERSION FGB_RC_VERSION_MAJOR,FGB_RC_VERSION_MINOR,FGB_RC_VERSION_PATCH,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -19,11 +21,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Aqamoe"
             VALUE "FileDescription", "@FGB_RC_DESCRIPTION@"
-            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "FileVersion", FGB_RC_VERSION_STR
             VALUE "InternalName", "@FGB_RC_INTERNAL_NAME@"
             VALUE "OriginalFilename", "@FGB_RC_FILENAME@"
             VALUE "ProductName", "FaceGaze Bridge"
-            VALUE "ProductVersion", "@PROJECT_VERSION@"
+            VALUE "ProductVersion", FGB_RC_VERSION_STR
             VALUE "LegalCopyright", "Copyright (C) 2026 Aqamoe. Licensed under Apache-2.0."
             VALUE "Comments", "https://github.com/Aqamoe/FaceGaze-Bridge"
         END

@@ -4,7 +4,7 @@
 // 做"静默下载 + 用户确认后安装"；绿色版/开发版只提示。这里只负责"读"与"挑哪个文件"，
 // 不下载、不执行——下载与校验在 update_manager。
 //
-// 版本比较只处理数字段，预发布后缀不参与排序。
+// 按 SemVer 2.0.0 比较版本（忽略 +build 元数据，预发布版本低于同数字正式版）。
 #pragma once
 
 #include <cstdint>
@@ -34,7 +34,7 @@ struct ReleaseInfo {
     std::vector<ReleaseAsset> assets;
 };
 
-// -1 / 0 / 1；忽略前导 v、空白和 -rc1 等后缀
+// -1 / 0 / 1；忽略前导 v、空白和 +build 元数据，按 SemVer 2.0.0 比较预发布后缀
 int compare_versions(std::string_view a, std::string_view b) noexcept;
 
 // 解析 GitHub release JSON；至少需要 tag_name。url 缺失时返回空串。

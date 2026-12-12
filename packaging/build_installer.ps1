@@ -24,12 +24,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Version) {
-    $text = Get-Content (Join-Path $root "CMakeLists.txt") -Raw
-    if ($text -match 'project\(FaceGazeBridge\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
-        $Version = $Matches[1]
-    } else {
-        throw "无法从 CMakeLists.txt 读取版本"
-    }
+    $Version = & (Join-Path $PSScriptRoot "get_version.ps1")
 }
 if (-not $DistDir) {
     $DistDir = Join-Path $root "dist"

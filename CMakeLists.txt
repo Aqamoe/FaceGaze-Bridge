@@ -1,9 +1,16 @@
 cmake_minimum_required(VERSION 3.24)
 
+# 软件版本号由 Git Tag 驱动（SemVer 2.0.0），仅通过 FGB_VERSION_OVERRIDE 显式覆盖
+set(FGB_VERSION_OVERRIDE "" CACHE STRING "Override software version (SemVer, without leading v)")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenVersion.cmake")
+fgb_resolve_version("${CMAKE_CURRENT_SOURCE_DIR}" FGB_VER "${FGB_VERSION_OVERRIDE}")
+
 project(FaceGazeBridge
-    VERSION 1.4.4
+    VERSION ${FGB_VER_CORE}
     DESCRIPTION "Eye and face tracking bridge for VRChat and other consumers"
     LANGUAGES CXX)
+
+fgb_write_version_files("${CMAKE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/generated" "${FGB_VERSION_OVERRIDE}")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,7 +30,9 @@ option(FGB_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 add_library(fgb_options INTERFACE)
 target_compile_features(fgb_options INTERFACE cxx_std_20)
 # 原生模块 ABI 头（模块作者与宿主共用同一份）
-target_include_directories(fgb_options INTERFACE "${CMAKE_SOURCE_DIR}/sdk")
+target_include_directories(fgb_options INTERFACE
+    "${CMAKE_SOURCE_DIR}/sdk"
+    "${CMAKE_BINARY_DIR}/generated")
 
 if(MSVC)
     target_compile_options(fgb_options INTERFACE /W4 /permissive- /utf-8 /Zc:__cplusplus /EHsc)
@@ -53,7 +62,7 @@ if(FGB_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-message(STATUS "FaceGaze Bridge ${PROJECT_VERSION}")
+message(STATUS "FaceGaze Bridge ${FGB_VER_FULL} (core ${PROJECT_VERSION})")
 message(STATUS "  tests      : ${FGB_BUILD_TESTS}")
 message(STATUS "  cli        : ${FGB_BUILD_CLI}")
 message(STATUS "  werror     : ${FGB_WARNINGS_AS_ERRORS}")

@@ -1,7 +1,7 @@
 ﻿# 一键发布：构建 → 单测 → dist → VRCFT 运行时 → 安装包 → SDK 包 → 校验和
 # （可选 draft release）。
 #
-# 安装包跟软件版本（CMakeLists.txt）走，SDK 包跟 sdk/fgb_sdk_version.h 的
+# 安装包跟 Git Tag（SemVer 2.0.0）走，SDK 包跟 sdk/fgb_sdk_version.h 的
 # SDK 版本走；SDK 没更新时它不随软件发版变化（ADR-0048）。
 #
 # 用法：
@@ -31,13 +31,11 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+$explicitVersion = [bool]$Version
 if (-not $Version) {
-    $text = Get-Content (Join-Path $root "CMakeLists.txt") -Raw
-    if ($text -match 'project\(FaceGazeBridge\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
-        $Version = $Matches[1]
-    } else {
-        throw "无法从 CMakeLists.txt 读取版本"
-    }
+    $Version = & (Join-Path $PSScriptRoot "get_version.ps1")
+} else {
+    $Version = $Version.Trim() -replace '^[vV]', ''
 }
 $tag = "v$Version"
 
@@ -72,7 +70,11 @@ Write-Host "  output : $OutputDir"
 # 发布产物必须可复现：每次都从空的 dist 开始（runtime 会重新生成/解压）。
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 
-& cmake -S . -B $BuildDir -G "Visual Studio 17 2022" -A x64 -DFGB_WARNINGS_AS_ERRORS=ON
+$cmakeArgs = @("-S", ".", "-B", $BuildDir, "-G", "Visual Studio 17 2022", "-A", "x64", "-DFGB_WARNINGS_AS_ERRORS=ON")
+if ($explicitVersion) {
+    $cmakeArgs += "-DFGB_VERSION_OVERRIDE=$Version"
+}
+& cmake @cmakeArgs
 if ($LASTEXITCODE -ne 0) { throw "CMake 配置失败" }
 
 & cmake --build $BuildDir --config Release --parallel

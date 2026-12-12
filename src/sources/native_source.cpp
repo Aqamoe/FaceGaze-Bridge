@@ -2,6 +2,7 @@
 
 #include "base/clock.hpp"
 #include "base/log.hpp"
+#include "base/version.hpp"
 #include "sources/native_gaze_parse.hpp"
 
 #ifdef _WIN32
@@ -21,10 +22,6 @@ constexpr char kTag[]             = "native";
 constexpr SourceId kNativeSource = 3;
 constexpr char kQueryV2[]         = "fgb_module_query_v2";
 
-#ifndef FGB_VERSION
-#define FGB_VERSION "0.0.0"
-#endif
-
 Quat normalized(Quat q) noexcept {
     const float len = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
     if (len <= 1e-8f) {
@@ -37,7 +34,7 @@ Quat normalized(Quat q) noexcept {
 } // namespace
 
 NativeModuleSource::NativeModuleSource(NativeSourceConfig config)
-    : config_(std::move(config)), host_version_utf8_(FGB_VERSION) {
+    : config_(std::move(config)), host_version_utf8_(fgb::version::full()) {
     const auto u8 = config_.dll.parent_path().u8string();
     module_dir_utf8_.assign(reinterpret_cast<const char*>(u8.data()), u8.size());
 }

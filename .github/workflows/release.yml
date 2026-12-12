@@ -38,15 +38,13 @@ jobs:
       - name: Check versions
         shell: pwsh
         run: |
-          $text = Get-Content CMakeLists.txt -Raw
-          if ($text -notmatch 'project\(FaceGazeBridge\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
-            throw "无法从 CMakeLists.txt 读取版本"
+          if ($env:TAG -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$') {
+            throw "tag $env:TAG 不符合 SemVer 2.0.0 格式（期望 vX.Y.Z 或 vX.Y.Z-prerelease）"
           }
           $version = $Matches[1]
-          if ("v$version" -ne $env:TAG) {
-            throw "tag $env:TAG 与 CMakeLists.txt 的版本 $version 不一致"
-          }
+          $isPrerelease = if ($Matches[2]) { "true" } else { "false" }
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "IS_PRERELEASE=$isPrerelease" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           # SDK 包版本独立于软件版本（ADR-0048），只随 sdk/ 的内容变化。
           # 这里不要求它等于 tag，否则软件每次发版都会把 SDK 包名一起改掉。
@@ -79,7 +77,7 @@ jobs:
         run: choco install innosetup --no-progress -y
 
       - name: Configure
-        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 -DFGB_WARNINGS_AS_ERRORS=ON
+        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 -DFGB_WARNINGS_AS_ERRORS=ON "-DFGB_VERSION_OVERRIDE=${{ env.VERSION }}"
 
       - name: Build
         run: cmake --build build/release --config Release --parallel
@@ -246,7 +244,10 @@ jobs:
             & gh release upload $env:TAG @assets --clobber
             & gh release edit $env:TAG --notes-file release-notes.md
           } else {
-            & gh release create $env:TAG @assets --draft `
-              --title "FaceGaze Bridge $env:VERSION" --notes-file release-notes.md
+            $createArgs = @($env:TAG) + $assets + @("--draft", "--title", "FaceGaze Bridge $env:VERSION", "--notes-file", "release-notes.md")
+            if ($env:IS_PRERELEASE -eq "true") {
+              $createArgs += "--prerelease"
+            }
+            & gh release create @createArgs
           }
           if ($LASTEXITCODE -ne 0) { throw "创建/更新 Release 失败" }
