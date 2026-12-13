@@ -485,6 +485,20 @@ function wire() {
     $("u-status").textContent = t("settings.update.checking");
     send({ type: "check_updates" });
   });
+  // Beta 更新通道：页面不自己改真值，发给引擎落盘后由 update 广播回填
+  $("u-beta").addEventListener("change", () => {
+    const beta = $("u-beta");
+    if (beta.disabled) {
+      return;
+    }
+    const enabled = beta.checked;
+    state.update_beta_pending = enabled;
+    if (!send({ type: "set_update_beta", enabled })) {
+      state.update_beta_pending = null;
+      show_toast(t("link.failed"), "error");
+      render_update();
+    }
+  });
   $("ub-primary").addEventListener("click", () => update_primary_action());
   $("ub-later").addEventListener("click", () => {
     // 只是"这次别烦我"：下载/安装状态照旧，引擎那边不受影响
@@ -715,6 +729,11 @@ function render_update() {
   // ---- 设置页 ----
   $("u-current").textContent = (info && info.current) || "—";
   $("u-latest").textContent = (info && info.latest) || "—";
+  const beta = $("u-beta");
+  if (beta) {
+    beta.checked = !!(info && info.include_beta);
+    beta.disabled = !info || stage === "checking" || stage === "downloading" || stage === "installing";
+  }
   $("u-busy").hidden = stage !== "checking";
   $("u-check").disabled = stage === "checking" || stage === "downloading";
   $("u-progress").hidden = stage !== "downloading";

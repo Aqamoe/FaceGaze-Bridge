@@ -35,6 +35,8 @@ CLI = os.path.join(ROOT, "build", "windows-vs2022", "bin", "Debug", "fgb-cli.exe
 PANEL_PORT = 8791
 FAKE_VERSION = "9.9.9"
 SETUP_NAME = f"FaceGazeBridge-Setup-{FAKE_VERSION}.exe"
+FAKE_BETA_VERSION = "9.10.0-beta.1"
+BETA_SETUP_NAME = f"FaceGazeBridge-Setup-{FAKE_BETA_VERSION}.exe"
 
 
 def free_port():
@@ -48,42 +50,85 @@ class ReleaseHandler(http.server.BaseHTTPRequestHandler):
 
     setup_bytes = b""
     setup_hash = ""
+    beta_setup_bytes = b""
+    beta_setup_hash = ""
     requests = []
 
     def log_message(self, *_args):
         pass
 
+    def _stable_release_obj(self):
+        return {
+            "tag_name": f"v{FAKE_VERSION}",
+            "name": "Probe Release",
+            "draft": False,
+            "prerelease": False,
+            "html_url": "https://github.com/Aqamoe/FaceGaze-Bridge/releases/tag/"
+                        f"v{FAKE_VERSION}",
+            "body": "probe",
+            "assets": [
+                {
+                    "name": SETUP_NAME,
+                    "size": len(ReleaseHandler.setup_bytes),
+                    # 不给 digest：强制走 SHA256SUMS.txt 这条回退路径
+                    "browser_download_url": f"http://127.0.0.1:{self.server.server_port}"
+                                            f"/{SETUP_NAME}",
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "size": 0,
+                    "browser_download_url": f"http://127.0.0.1:{self.server.server_port}"
+                                            "/SHA256SUMS.txt",
+                },
+            ],
+        }
+
+    def _beta_release_obj(self):
+        return {
+            "tag_name": f"v{FAKE_BETA_VERSION}",
+            "name": "Probe Beta Release",
+            "draft": False,
+            "prerelease": True,
+            "html_url": "https://github.com/Aqamoe/FaceGaze-Bridge/releases/tag/"
+                        f"v{FAKE_BETA_VERSION}",
+            "body": "probe beta",
+            "assets": [
+                {
+                    "name": BETA_SETUP_NAME,
+                    "size": len(ReleaseHandler.beta_setup_bytes),
+                    "browser_download_url": f"http://127.0.0.1:{self.server.server_port}"
+                                            f"/{BETA_SETUP_NAME}",
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "size": 0,
+                    "browser_download_url": f"http://127.0.0.1:{self.server.server_port}"
+                                            "/SHA256SUMS.txt",
+                },
+            ],
+        }
+
     def do_GET(self):
         ReleaseHandler.requests.append(self.path)
-        if self.path.startswith("/release"):
-            payload = json.dumps({
-                "tag_name": f"v{FAKE_VERSION}",
-                "name": "Probe Release",
-                "html_url": "https://github.com/Aqamoe/FaceGaze-Bridge/releases/tag/"
-                            f"v{FAKE_VERSION}",
-                "body": "probe",
-                "assets": [
-                    {
-                        "name": SETUP_NAME,
-                        "size": len(ReleaseHandler.setup_bytes),
-                        # 不给 digest：强制走 SHA256SUMS.txt 这条回退路径
-                        "browser_download_url": f"http://127.0.0.1:{self.server.server_port}"
-                                                f"/{SETUP_NAME}",
-                    },
-                    {
-                        "name": "SHA256SUMS.txt",
-                        "size": 0,
-                        "browser_download_url": f"http://127.0.0.1:{self.server.server_port}"
-                                                "/SHA256SUMS.txt",
-                    },
-                ],
-            }).encode()
+        if self.path.startswith("/releases"):
+            payload = json.dumps([
+                self._beta_release_obj(),
+                self._stable_release_obj(),
+            ]).encode()
+            self._send(payload, "application/json")
+        elif self.path.startswith("/release"):
+            payload = json.dumps(self._stable_release_obj()).encode()
             self._send(payload, "application/json")
         elif self.path.startswith(f"/{SETUP_NAME}"):
             self._send(ReleaseHandler.setup_bytes, "application/octet-stream")
+        elif self.path.startswith(f"/{BETA_SETUP_NAME}"):
+            self._send(ReleaseHandler.beta_setup_bytes, "application/octet-stream")
         elif self.path.startswith("/SHA256SUMS.txt"):
-            line = f"{ReleaseHandler.setup_hash}  {SETUP_NAME}\n"
-            self._send(line.encode(), "text/plain")
+            lines = (
+                f"{ReleaseHandler.setup_hash}  {SETUP_NAME}\n"
+                f"{ReleaseHandler.beta_setup_hash}  {BETA_SETUP_NAME}\n"
+            )
+            self._send(lines.encode(), "text/plain")
         else:
             self.send_error(404)
 
@@ -220,7 +265,8 @@ class CdpClient:
                 with LOCAL_OPENER.open(f"http://127.0.0.1:{port}/json", timeout=3) as response:
                     targets = json.loads(response.read())
                 for item in targets:
-                    if item.get("type") == "page" and item.get("webSocketDebuggerUrl"):
+                    if (item.get("type") == "page" and item.get("webSocketDebuggerUrl")
+                            and "127.0.0.1" in (item.get("url") or "")):
                         target = item
                         break
                 if target:
@@ -333,15 +379,31 @@ class CdpClient:
             pass
 
 
-def ui_check(release_url, check):
-    """界面部分：提示条真的会出现在页面上，而不是只有 IPC 数据对。
+def find_edge():
+    for candidate in (
+        os.environ.get("FGB_EDGE"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ):
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return None
 
-    自己拉一套"临时引擎 + 临时外壳"：更新状态是全局的，复用前面那台引擎的话
-    "初始应该是 idle"这条断言就不成立了。
+
+def ui_check(release_url, releases_url, check, use_browser=False):
+    """界面部分：提示条与 Beta 开关真的会在页面上生效，而不是只有 IPC 数据对。
+
+    自己拉一套"临时引擎 + 临时外壳（或 headless Edge）"：更新状态是全局的，
+    复用前面那台引擎的话"初始应该是 idle"这条断言就不成立了。
     """
     shell = os.path.join(ROOT, "build", "windows-vs2022", "bin", "Debug",
                          "FaceGaze Bridge.exe")
-    if not os.path.exists(shell):
+    edge = find_edge() if use_browser else None
+    if use_browser:
+        if edge is None:
+            print("  SKIP 找不到 msedge.exe")
+            return
+    elif not os.path.exists(shell):
         print("  SKIP 找不到 FaceGaze Bridge.exe（FGB_BUILD_UI 关着？）")
         return
 
@@ -371,10 +433,18 @@ def ui_check(release_url, check):
     check("界面场景的引擎带 assume-installed",
           snapshot.get("eligible") is True, f"port={port} {snapshot}")
 
-    app = subprocess.Popen(
-        [shell, "--port", str(port), "--debug-port", str(cdp_port),
-         "--user-data", os.path.join(workdir, "webview2")],
-        env=env)
+    if use_browser:
+        app = subprocess.Popen(
+            [edge, "--headless=new", f"--remote-debugging-port={cdp_port}",
+             f"--user-data-dir={os.path.join(workdir, 'edge')}",
+             "--no-first-run", "--disable-gpu",
+             f"http://127.0.0.1:{port}/index.html"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        app = subprocess.Popen(
+            [shell, "--port", str(port), "--debug-port", str(cdp_port),
+             "--user-data", os.path.join(workdir, "webview2")],
+            env=env)
     try:
         client = CdpClient(cdp_port)
         try:
@@ -386,6 +456,40 @@ def ui_check(release_url, check):
             check("页面收到 update 快照",
                   client.eval("typeof state !== 'undefined' && !!state.update") is True)
             check("没有新版本时提示条隐藏",
+                  client.eval("document.getElementById('update-bar').hidden") is True)
+            check("Beta 开关默认关闭",
+                  client.eval("document.getElementById('u-beta').checked") is False)
+
+            client.eval("document.getElementById('u-beta').click()")
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if client.eval("state.update && state.update.include_beta") is True:
+                    break
+                time.sleep(0.2)
+            check("点击 Beta 开关后同步为开启",
+                  client.eval("state.update && state.update.include_beta") is True and
+                  client.eval("document.getElementById('u-beta').checked") is True)
+
+            client.eval(f"send({{type:'check_updates', url:'{releases_url}'}})")
+            deadline = time.time() + 25
+            stage = ""
+            while time.time() < deadline:
+                stage = client.eval("state.update && state.update.state") or ""
+                if stage in ("ready", "failed"):
+                    break
+                time.sleep(0.3)
+            check("开启 Beta 后页面拿到 Beta 版本",
+                  stage == "ready" and client.eval("state.update && state.update.latest") == f"v{FAKE_BETA_VERSION}",
+                  f"{stage} / {client.eval('state.update && state.update.latest')}")
+
+            client.eval("document.getElementById('u-beta').click()")
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if client.eval("state.update && state.update.include_beta") is False:
+                    break
+                time.sleep(0.2)
+            check("关闭 Beta 开关后同步为关闭且收起 Beta 提示条",
+                  client.eval("document.getElementById('u-beta').checked") is False and
                   client.eval("document.getElementById('update-bar').hidden") is True)
 
             client.eval(f"send({{type:'check_updates', url:'{release_url}'}})")
@@ -412,7 +516,11 @@ def ui_check(release_url, check):
         finally:
             client.close()
     finally:
-        app.terminate()
+        if use_browser:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(app.pid)],
+                           capture_output=True)
+        else:
+            app.terminate()
         try:
             app.wait(timeout=8)
         except subprocess.TimeoutExpired:
@@ -428,6 +536,7 @@ def ui_check(release_url, check):
 def main():
     keep = "--keep" in sys.argv
     with_ui = "--ui" in sys.argv
+    with_browser = "--browser" in sys.argv
     if not os.path.exists(CLI):
         print(f"找不到 {CLI}，先构建 Debug")
         return 1
@@ -435,12 +544,16 @@ def main():
     # 假安装包：一段随机字节。故意不是有效 exe —— 安装那一步必须失败，
     # 这样探针就永远不会真的启动安装器。
     setup_bytes = os.urandom(200 * 1024)
+    beta_setup_bytes = os.urandom(210 * 1024)
     ReleaseHandler.setup_bytes = setup_bytes
     ReleaseHandler.setup_hash = hashlib.sha256(setup_bytes).hexdigest()
+    ReleaseHandler.beta_setup_bytes = beta_setup_bytes
+    ReleaseHandler.beta_setup_hash = hashlib.sha256(beta_setup_bytes).hexdigest()
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ReleaseHandler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     release_url = f"http://127.0.0.1:{httpd.server_port}/release"
+    releases_url = f"http://127.0.0.1:{httpd.server_port}/releases"
 
     workdir = tempfile.mkdtemp(prefix="fgb-probe-update-")
     env = dict(os.environ)
@@ -479,16 +592,18 @@ def main():
         try:
             initial = http_json("/api/update")
             check("启动时 state=idle", initial.get("state") == "idle", initial)
+            check("默认关闭 Beta 更新检查", initial.get("include_beta") is False, initial)
             # 探针带了 --update-assume-installed：开发目录本身不是安装器装的，
             # 不放开它就走不到"下载/校验"这段（普通运行时这里应为 False）
             check("探针开关生效（eligible）", initial.get("eligible") is True, initial)
 
-            print("· 手动检查（本地假 release）")
-            client.send({"type": "check_updates", "url": release_url})
+            print("· 关闭 Beta 时检查 releases 列表（必须忽略更靠前的 Beta）")
+            client.send({"type": "check_updates", "url": releases_url})
             client.recv_until(lambda m: m.get("type") == "ack" and m.get("command") == "check_updates")
             ready = wait_for(lambda s: s.get("state") in ("ready", "failed"), timeout=25)
             check("下载并校验完成", ready.get("state") == "ready", ready)
-            check("版本号来自 release", ready.get("latest") == f"v{FAKE_VERSION}", ready)
+            check("关闭 Beta 时选中正式版", ready.get("latest") == f"v{FAKE_VERSION}", ready)
+            check("正式版 prerelease=false", ready.get("prerelease") is False, ready)
             check("staged 有版本与大小", bool(ready.get("staged", {}).get("version")), ready)
             staged_size = ready.get("staged", {}).get("size")
             check("staged 大小与资产一致", staged_size == len(setup_bytes), staged_size)
@@ -498,6 +613,46 @@ def main():
             if os.path.exists(downloaded):
                 with open(downloaded, "rb") as handle:
                     check("落盘内容与发布一致", handle.read() == setup_bytes)
+
+            print("· 开启 Beta 开关并检查 releases 列表")
+            client.send({"type": "set_update_beta", "enabled": True})
+            beta_ack = client.recv_until(
+                lambda m: m.get("type") == "ack" and m.get("command") == "set_update_beta")
+            check("开启 Beta 回执成功", beta_ack.get("ok") is True, beta_ack)
+            after_enable = wait_for(lambda s: s.get("include_beta") is True, timeout=5)
+            check("快照反映 include_beta=true", after_enable.get("include_beta") is True, after_enable)
+
+            client.send({"type": "check_updates", "url": releases_url})
+            client.recv_until(lambda m: m.get("type") == "ack" and m.get("command") == "check_updates")
+            beta_ready = wait_for(
+                lambda s: s.get("state") == "ready" and s.get("latest") == f"v{FAKE_BETA_VERSION}"
+                or s.get("state") == "failed",
+                timeout=25)
+            check("开启 Beta 后下载并校验 Beta 包", beta_ready.get("state") == "ready", beta_ready)
+            check("开启 Beta 后选中 Beta 版本",
+                  beta_ready.get("latest") == f"v{FAKE_BETA_VERSION}", beta_ready)
+            check("Beta 版 prerelease=true", beta_ready.get("prerelease") is True, beta_ready)
+            beta_downloaded = os.path.join(workdir, "FaceGazeBridge", "updates", BETA_SETUP_NAME)
+            check("Beta 安装包落在 updates/", os.path.exists(beta_downloaded), beta_downloaded)
+
+            print("· 关闭 Beta 开关（必须清理已暂存的 Beta 包并回到 idle）")
+            client.send({"type": "set_update_beta", "enabled": False})
+            beta_off_ack = client.recv_until(
+                lambda m: m.get("type") == "ack" and m.get("command") == "set_update_beta")
+            check("关闭 Beta 回执成功", beta_off_ack.get("ok") is True, beta_off_ack)
+            after_disable = wait_for(
+                lambda s: s.get("include_beta") is False and s.get("state") == "idle", timeout=5)
+            check("关闭 Beta 后状态回到 idle", after_disable.get("state") == "idle", after_disable)
+            check("关闭 Beta 后删掉 Beta 暂存包", not os.path.exists(beta_downloaded), beta_downloaded)
+
+            print("· 恢复正式版检查，继续验证忽略与安装报错")
+            client.send({"type": "check_updates", "url": release_url})
+            client.recv_until(lambda m: m.get("type") == "ack" and m.get("command") == "check_updates")
+            stable_again = wait_for(
+                lambda s: s.get("state") == "ready" and s.get("latest") == f"v{FAKE_VERSION}"
+                or s.get("state") == "failed",
+                timeout=25)
+            check("正式版再次就绪", stable_again.get("state") == "ready", stable_again)
 
             print("· 忽略这个版本")
             client.send({"type": "skip_update_version"})
@@ -518,9 +673,9 @@ def main():
             time.sleep(0.5)
             check("引擎仍在运行（没有真的安装）", engine.poll() is None)
 
-            if with_ui:
-                print("· 界面（WebView2 / CDP）")
-                ui_check(release_url, check)
+            if with_ui or with_browser:
+                print("· 界面（headless Edge / CDP）" if with_browser else "· 界面（WebView2 / CDP）")
+                ui_check(release_url, releases_url, check, use_browser=with_browser)
         finally:
             client.close()
     finally:

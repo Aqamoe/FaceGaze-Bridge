@@ -147,6 +147,8 @@ bool load_preferences(const std::filesystem::path& path, Preferences& out) {
             out.skipped_version = entry.value;
         } else if (entry.key == "auto_check") {
             out.auto_check = config::parse_bool(entry.value, true);
+        } else if (entry.key == "include_beta") {
+            out.include_beta = config::parse_bool(entry.value, false);
         } else if (entry.key == "staged_version") {
             out.staged_version = entry.value;
         } else if (entry.key == "staged_path") {
@@ -175,6 +177,7 @@ bool save_preferences(const std::filesystem::path& path, const Preferences& pref
     writer.kv("checked_version", prefs.checked_version);
     writer.kv("skipped_version", prefs.skipped_version);
     writer.kv_bool("auto_check", prefs.auto_check);
+    writer.kv_bool("include_beta", prefs.include_beta);
     writer.kv("staged_version", prefs.staged_version);
     writer.kv("staged_path", prefs.staged_path);
     writer.kv("staged_sha256", prefs.staged_sha256);
@@ -258,6 +261,7 @@ Manager::Manager(std::filesystem::path data_dir, std::filesystem::path exe_dir,
         Preferences stored;
         if (load_preferences(prefs_path_, stored)) {
             prefs_ = stored;
+            snap_.include_beta = prefs_.include_beta;
             // 节流窗口属于上一个版本，装完新版要立刻能查（用户预期就是"启动自检"）
             prefs_.next_check_at = next_check_after_upgrade(prefs_, current_version_);
 
@@ -271,8 +275,13 @@ Manager::Manager(std::filesystem::path data_dir, std::filesystem::path exe_dir,
 
             // 安装器不会动 update.ini：已经装上的那一版如果还留着 staged 记录，
             // 界面会一直显示"已下载，可以安装"（1.0.5 实测踩到）。
-            if (!prefs_.staged_version.empty() &&
-                compare_versions(prefs_.staged_version, current_version_) <= 0) {
+            // 关闭 Beta 通道时，残留的预发布暂存包也一并作废，避免继续诱导安装测试版。
+            const bool drop_beta_staged =
+                !prefs_.include_beta && !prefs_.staged_version.empty() &&
+                is_prerelease_version(prefs_.staged_version);
+            if ((!prefs_.staged_version.empty() &&
+                 compare_versions(prefs_.staged_version, current_version_) <= 0) ||
+                drop_beta_staged) {
                 clear_staged(true);
             } else if (!prefs_.staged_path.empty() && prefs_.staged_size > 0) {
                 // 上次已经下完、且比当前版本新：只要文件还在、大小对得上，
@@ -288,6 +297,7 @@ Manager::Manager(std::filesystem::path data_dir, std::filesystem::path exe_dir,
                     snap_.staged.size    = static_cast<std::uint64_t>(prefs_.staged_size);
                     snap_.stage          = Stage::ready;
                     snap_.available      = true;
+                    snap_.prerelease     = is_prerelease_version(prefs_.staged_version);
                     snap_.tag            = "v" + prefs_.staged_version;
                     snap_.latest         = snap_.tag;
                 }
@@ -390,6 +400,69 @@ void Manager::start_check(std::string url, bool manual) {
     thread_ = std::thread([this, url = std::move(url), manual] { worker(std::move(url), manual); });
 }
 
+bool Manager::set_include_beta(bool enabled, std::string& error) {
+    error.clear();
+    if (running_.load(std::memory_order_acquire)) {
+        error = "更新检查或下载正在进行，请稍后再切换";
+        return false;
+    }
+    std::string remove_path;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (snap_.stage == Stage::installing) {
+            error = "正在安装更新，无法修改设置";
+            return false;
+        }
+        const bool toggling = prefs_.include_beta != enabled;
+        Preferences updated = prefs_;
+        updated.include_beta = enabled;
+        if (toggling) {
+            // 切换更新通道后旧通道的 24 小时节流窗口作废，确保下次自动检查能立刻生效
+            updated.next_check_at = 0;
+        }
+        const bool drop_beta_staged =
+            !enabled && !updated.staged_version.empty() &&
+            is_prerelease_version(updated.staged_version);
+        if (drop_beta_staged) {
+            remove_path = snap_.staged.path.empty() ? updated.staged_path : snap_.staged.path;
+            updated.staged_version.clear();
+            updated.staged_path.clear();
+            updated.staged_sha256.clear();
+            updated.staged_size = 0;
+        }
+        if (!prefs_path_.empty() && !save_preferences(prefs_path_, updated)) {
+            error = "保存更新设置失败";
+            return false;
+        }
+        prefs_             = std::move(updated);
+        snap_.include_beta = enabled;
+        if (drop_beta_staged) {
+            snap_.staged = Staged{};
+        }
+        // 关闭 Beta 通道时清掉正在展示的 Beta 更新提示，避免顶部提示条继续挂着测试版
+        if (!enabled && (snap_.prerelease || is_prerelease_version(snap_.tag) || drop_beta_staged)) {
+            snap_.stage      = Stage::idle;
+            snap_.available  = false;
+            snap_.prerelease = false;
+            snap_.skipped    = false;
+            snap_.tag.clear();
+            snap_.latest.clear();
+            snap_.name.clear();
+            snap_.page_url.clear();
+            snap_.error.clear();
+            snap_.received = 0;
+            snap_.total    = 0;
+        }
+        changed_ = true;
+    }
+    if (!remove_path.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path{utf8_to_wide(remove_path)}, ec);
+    }
+    FGB_INFO(kTag, "自动更新 Beta 通道：%s", enabled ? "已开启" : "已关闭");
+    return true;
+}
+
 void Manager::skip_current_version() {
     std::string version;
     {
@@ -489,14 +562,24 @@ bool Manager::download_verified(const ReleaseAsset& asset, const std::filesystem
 }
 
 void Manager::worker(std::string url, bool manual) {
-    Snapshot next = snapshot();
+    bool include_beta = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        include_beta = prefs_.include_beta;
+    }
+    if (url.empty()) {
+        url = default_update_url(include_beta);
+    }
+
+    Snapshot next     = snapshot();
+    next.include_beta = include_beta;
     next.error.clear();
     next.stage = Stage::checking;
     publish(next);
 
     ReleaseInfo info;
     std::string error;
-    const bool ok = check_latest(url, info, error);
+    const bool ok = check_latest(url, info, error, include_beta);
     const std::int64_t now = now_seconds();
 
     // 抖动按数据目录散开：同一台机器每次都落在同一个偏移，不会"每次升级都撞同一分钟"
@@ -526,16 +609,18 @@ void Manager::worker(std::string url, bool manual) {
         save_preferences(prefs_path_, prefs_);
     }
 
-    next             = snapshot();
-    next.current     = current_version_;
-    next.tag         = info.tag;
-    next.latest      = info.tag;
-    next.name        = info.name;
-    next.page_url    = info.url;
-    next.available   = newer;
+    next              = snapshot();
+    next.current      = current_version_;
+    next.tag          = info.tag;
+    next.latest       = info.tag;
+    next.name         = info.name;
+    next.page_url     = info.url;
+    next.available    = newer;
+    next.include_beta = include_beta;
+    next.prerelease   = info.prerelease;
     next.error.clear();
-    next.received    = 0;
-    next.total       = 0;
+    next.received     = 0;
+    next.total        = 0;
 
     if (!newer) {
         next.stage  = Stage::idle;

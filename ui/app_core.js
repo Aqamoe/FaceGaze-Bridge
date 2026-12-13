@@ -237,6 +237,26 @@ function set_lang(code) {
   render_pause_button();
 }
 
+// 镜像与左右拆分属于校准页界面偏好，存 localStorage；state 在本文件初始化，
+// 这两个读取函数必须先于 state 定义（不能放在后加载的 app_calibration.js 里）。
+function load_cal_mirror() {
+  try {
+    const raw = localStorage.getItem("fgb.cal.mirror");
+    return raw === null ? true : raw === "1";
+  } catch (error) {
+    return true;
+  }
+}
+
+function load_split_pairs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("fgb.cal.splitPairs") || "[]");
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch (error) {
+    return new Set();
+  }
+}
+
 const state = {
   connected: false,
   // 暂停状态只认服务端 status 里的 paused：页面自己记一份会在重连、多窗口时打架
@@ -313,6 +333,7 @@ const state = {
   update_info: null,
   update: null,              // 最近一次 update 快照（引擎是唯一事实来源）
   update_manual: false,      // 这次检查是用户点的：失败要说话，自动检查失败就安静
+  update_beta_pending: null, // 正在保存的 Beta 通道开关值，ack 回来时用于三语提示
   update_dismissed: false,   // 点了「稍后」：本次会话不再显示提示条
   update_tag_seen: "",       // 换到新版本后要重新提醒一次
   status: null,
@@ -645,6 +666,11 @@ function handle(message) {
           $("u-busy").hidden = true;
           $("u-check").disabled = false;
         }
+        if (message.command === "set_update_beta") {
+          // 服务端拒了（例如正在检查/下载）就把勾选退回真值
+          state.update_beta_pending = null;
+          render_update();
+        }
         state.profile_pending = null;
         state.cal_profile_pending = null;
         if (message.command === "apply_calibration_profile") {
@@ -717,6 +743,13 @@ function handle(message) {
         state.cal_selected = "";
         show_toast(t("calibration.archive.deleted", { name: pending ? pending.name : "" }));
         render_cal_archive();
+      } else if (message.command === "set_update_beta") {
+        const enabled = state.update_beta_pending;
+        state.update_beta_pending = null;
+        if (enabled !== null) {
+          show_toast(t(enabled ? "settings.update.beta_enabled_toast"
+                               : "settings.update.beta_disabled_toast"));
+        }
       } else if (message.ok && message.message) {
         show_toast(message.message);
         if (message.command === "import_modules") {

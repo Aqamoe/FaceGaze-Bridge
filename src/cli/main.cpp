@@ -103,7 +103,7 @@ void print_usage() {
                  "  fgb-cli modules        列出磁盘上的 VRCFT 模块与当前选择\n"
                  "         use <id|none>   指定启动时加载哪个模块（写 fgb.ini，重启生效）\n"
                  "  fgb-cli diag bundle [--out <zip>]  导出诊断包（日志/配置/崩溃转储）\n"
-                 "  fgb-cli update-check [--url <地址>] 检查 GitHub Releases 是否有新版本\n"
+                 "  fgb-cli update-check [--url <地址>] [--beta] 检查 GitHub Releases 是否有新版本\n"
                  "  fgb-cli steamvr remove 移除 SteamVR 启动项注册（卸载前用）\n"
                  "  fgb-cli version        显示版本\n"
                  "\n"
@@ -2305,24 +2305,31 @@ int cmd_diag(int argc, char** argv) {
 }
 
 int cmd_update_check(int argc, char** argv) {
-    std::string url = fgb::update::kDefaultUpdateUrl;
+    std::string url;
+    bool include_beta = false;
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--url" && i + 1 < argc) {
             url = argv[++i];
+        } else if (arg == "--beta") {
+            include_beta = true;
         }
+    }
+    if (url.empty()) {
+        url = fgb::update::default_update_url(include_beta);
     }
 
     fgb::update::ReleaseInfo release;
     std::string error;
-    if (!fgb::update::check_latest(url, release, error)) {
+    if (!fgb::update::check_latest(url, release, error, include_beta)) {
         std::fprintf(stderr, "检查更新失败：%s\n", error.c_str());
         return 1;
     }
     const int compare = fgb::update::compare_versions(release.tag, fgb::version::semver());
     // 中文/全角标点紧跟 %s 会触发 MSVC C4474（见 AGENT 已知坑），先拼成 string
     std::string summary = "当前版本：" + std::string{fgb::version::full()} + "\n最新版本：" +
-                          release.tag + (compare > 0 ? "（有新版本）" : "（已是最新）") + "\n";
+                          release.tag + (release.prerelease ? " [Beta]" : "") +
+                          (compare > 0 ? "（有新版本）" : "（已是最新）") + "\n";
     if (!release.name.empty()) {
         summary += "发布标题：" + release.name + "\n";
     }

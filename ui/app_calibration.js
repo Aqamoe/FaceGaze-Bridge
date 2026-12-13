@@ -35,16 +35,7 @@ function rows_selected(names) {
 
 // 镜像默认开：模型自己的右侧要出现在屏幕右侧（像照镜子），
 // 否则"调右脸"的人会看到左边在动，卡片的左右标签和模型对不上。
-// 和左右合并一样属于界面偏好，存 localStorage，不进校准档案。
-function load_cal_mirror() {
-  try {
-    const raw = localStorage.getItem("fgb.cal.mirror");
-    return raw === null ? true : raw === "1";
-  } catch (error) {
-    return true;
-  }
-}
-
+// 和左右合并一样属于界面偏好，存 localStorage，不进校准档案（load_cal_mirror 在 app_core.js）。
 function save_cal_mirror() {
   try {
     localStorage.setItem("fgb.cal.mirror", state.face_mirror ? "1" : "0");
@@ -448,17 +439,7 @@ function cal_apply_filter() {
   $("cal-empty").hidden = visible !== 0;
 }
 
-// 哪些"左右对"被拆开了。存 localStorage 而不是校准档案：这属于界面偏好，
-// 换台机器/换份档案不该让卡片的组织方式跟着变。
-function load_split_pairs() {
-  try {
-    const raw = JSON.parse(localStorage.getItem("fgb.cal.splitPairs") || "[]");
-    return new Set(Array.isArray(raw) ? raw : []);
-  } catch (error) {
-    return new Set();
-  }
-}
-
+// 哪些"左右对"被拆开了。存 localStorage 而不是校准档案（load_split_pairs 在 app_core.js）。
 function save_split_pairs() {
   try {
     localStorage.setItem("fgb.cal.splitPairs", JSON.stringify([...state.split_pairs]));

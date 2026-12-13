@@ -49,9 +49,11 @@ struct Snapshot {
     std::string name;
     std::string page_url;
     std::string error;
-    bool available = false;
-    bool eligible  = false; // 当前目录是安装器装的，可以自动安装
-    bool skipped   = false; // 用户忽略过这一版
+    bool available    = false;
+    bool eligible     = false; // 当前目录是安装器装的，可以自动安装
+    bool skipped      = false; // 用户忽略过这一版
+    bool include_beta = false; // 是否检查并自动更新到 Beta 预发布版（默认关闭）
+    bool prerelease   = false; // 当前检查到的 latest 是否为预发布版
     std::uint64_t received = 0;
     std::uint64_t total    = 0;
     Staged staged;
@@ -67,7 +69,8 @@ struct Preferences {
     // 不清的话"装完当天再也不会自动检查"（1.0.5 实测踩到）。
     std::string checked_version;
     std::string skipped_version;
-    bool auto_check = true;
+    bool auto_check   = true;
+    bool include_beta = false; // 默认关闭：不自动把普通用户升到 Beta 测试版
     std::string staged_version;
     std::string staged_path; // UTF-8
     std::string staged_sha256;
@@ -105,7 +108,12 @@ public:
 
     // manual=true 绕过节流，也不受 skipped_version 抑制。
     // 非 manual 时若还没到 next_check_at 就直接返回（不改变状态）。
+    // url 为空时由管理器按 include_beta 选择正式版或含预发布版的 GitHub 接口。
     void start_check(std::string url, bool manual);
+
+    // 切换是否包含 Beta 预发布版并落盘到 update.ini；会清空节流窗口。
+    // 关闭时若当前暂存或提示的是预发布版，一并清理，免得界面继续提示安装测试版。
+    bool set_include_beta(bool enabled, std::string& error);
 
     // 校验 staged 文件并启动安装器；成功返回 true，之后进程应立即退出（退出码 4）。
     bool start_install(std::string& error);

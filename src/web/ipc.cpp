@@ -1735,10 +1735,27 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         } else if (updater_->busy()) {
             error = "更新检查或下载正在进行";
         } else {
-            // 手动检查一律绕过节流；skipped_version 也不拦（用户可能想反悔）
-            updater_->start_check(url.empty() ? update::kDefaultUpdateUrl : url, true);
+            // 手动检查一律绕过节流；skipped_version 也不拦（用户可能想反悔）。
+            // url 留空时由 update::Manager 按 include_beta 决定查正式版还是含预发布版。
+            updater_->start_check(url, true);
             ok          = true;
             ack_message = "正在检查更新…";
+        }
+    } else if (has_type && type == "set_update_beta") {
+        bool enabled = false;
+        if (updater_ == nullptr) {
+            error = "更新不可用（没有用户数据目录）";
+        } else if (!json::field_bool(text, "enabled", enabled)) {
+            error = "missing enabled";
+        } else {
+            std::string set_error;
+            if (!updater_->set_include_beta(enabled, set_error)) {
+                error = set_error;
+            } else {
+                ok          = true;
+                ack_message = enabled ? "已开启：更新检查将包含 Beta 版本"
+                                      : "已关闭：更新检查仅限正式版本";
+            }
         }
     } else if (has_type && type == "install_update") {
         std::string install_error;
@@ -2135,8 +2152,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         return;
     }
 
-    // 忽略某个版本后立刻推一次：多开页面时各自状态要一致
-    if (ok && type == "skip_update_version") {
+    // 忽略版本或切换 Beta 通道后立刻推一次：多开页面时各自状态要一致
+    if (ok && (type == "skip_update_version" || type == "set_update_beta")) {
         broadcast_update();
     }
 

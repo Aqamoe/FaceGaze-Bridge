@@ -1045,6 +1045,8 @@
             <h2 data-i18n="settings.update.title">版本更新</h2>
             <div class="kv"><span data-i18n="settings.update.current">当前版本</span><b class="mono" id="u-current">—</b></div>
             <div class="kv"><span data-i18n="settings.update.latest">最新版本</span><b class="mono" id="u-latest">—</b></div>
+            <label class="switch" style="margin-top:8px"><input type="checkbox" id="u-beta"> <span data-i18n="settings.update.include_beta">检查 Beta 版本更新</span></label>
+            <p class="hint" data-i18n="settings.update.beta_hint">默认关闭。开启后，自动检查更新与手动检查都会包含最新的 Beta 预发布版本。</p>
             <div class="progress" id="u-progress" hidden style="margin-top:10px"><i id="u-progress-fill"></i></div>
             <div class="toolbar" style="margin-top:10px">
               <button class="btn" id="u-check" data-i18n="settings.update.check">检查更新</button>

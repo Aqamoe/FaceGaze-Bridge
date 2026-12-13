@@ -146,7 +146,60 @@ bool ends_with_ci(std::string_view text, std::string_view suffix) noexcept {
     return true;
 }
 
+bool parse_release_object(const json::Value& item, ReleaseInfo& out, bool& is_draft) noexcept {
+    out      = ReleaseInfo{};
+    is_draft = false;
+    if (!item.is_object()) {
+        return false;
+    }
+    out.tag = item.string_at("tag_name");
+    if (out.tag.empty()) {
+        return false;
+    }
+    is_draft       = item.bool_at("draft", false);
+    out.name       = item.string_at("name");
+    out.url        = item.string_at("html_url");
+    out.notes      = item.string_at("body");
+    // 同时认 GitHub 的 prerelease 标记与 SemVer 预发布后缀：
+    // 这样哪怕发布时漏勾 prerelease，也不会把 vX.Y.Z-beta.1 误推送给正式版用户。
+    out.prerelease = item.bool_at("prerelease", false) || is_prerelease_version(out.tag);
+
+    if (const json::Value* assets = item.find("assets");
+        assets != nullptr && assets->is_array()) {
+        out.assets.reserve(assets->array.size());
+        for (const json::Value& entry : assets->array) {
+            if (!entry.is_object()) {
+                continue;
+            }
+            ReleaseAsset asset;
+            asset.name        = entry.string_at("name");
+            asset.url         = entry.string_at("browser_download_url");
+            asset.digest      = entry.string_at("digest");
+            const double size = entry.number_at("size", 0.0);
+            asset.size        = size > 0.0 ? static_cast<std::uint64_t>(size) : 0U;
+            // 名称或地址缺一个就没法下，直接跳过而不是留半条记录
+            if (asset.name.empty() || asset.url.empty()) {
+                continue;
+            }
+            out.assets.push_back(std::move(asset));
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+bool is_prerelease_version(std::string_view version) noexcept {
+    version = trim(version);
+    if (!version.empty() && (version.front() == 'v' || version.front() == 'V')) {
+        version.remove_prefix(1);
+    }
+    version = strip_build_metadata(version);
+    std::string_view core;
+    std::string_view prerelease;
+    split_prerelease(version, core, prerelease);
+    return !prerelease.empty();
+}
 
 int compare_versions(std::string_view a, std::string_view b) noexcept {
     a = trim(a);
@@ -182,49 +235,61 @@ int compare_versions(std::string_view a, std::string_view b) noexcept {
     return compare_prerelease(pre_a, pre_b);
 }
 
-bool parse_release_json(std::string_view body, ReleaseInfo& out) noexcept {
+bool parse_release_json(std::string_view body, ReleaseInfo& out,
+                        bool include_prerelease) noexcept {
     out = ReleaseInfo{};
     if (body.empty()) {
         return false;
     }
-    // 以前用"一层标量"读，assets[] 读不到；现在唯一需要深结构的地方是资产列表，
+    // 以前用"一层标量"读，assets[] 读不到；现在唯一需要深结构的地方是资产列表与 releases 列表，
     // 用 base/json_value 那棵树，避免再写一套专用解析器。
     json::Value root;
     std::string error;
-    if (!json::parse(body, root, error) || !root.is_object()) {
+    if (!json::parse(body, root, error)) {
         return false;
     }
-    out.tag = root.string_at("tag_name");
-    if (out.tag.empty()) {
-        return false;
-    }
-    out.name  = root.string_at("name");
-    out.url   = root.string_at("html_url");
-    out.notes = root.string_at("body");
-
-    if (const json::Value* assets = root.find("assets"); assets != nullptr && assets->is_array()) {
-        out.assets.reserve(assets->array.size());
-        for (const json::Value& item : assets->array) {
-            if (!item.is_object()) {
-                continue;
-            }
-            ReleaseAsset asset;
-            asset.name   = item.string_at("name");
-            asset.url    = item.string_at("browser_download_url");
-            asset.digest = item.string_at("digest");
-            const double size = item.number_at("size", 0.0);
-            asset.size = size > 0.0 ? static_cast<std::uint64_t>(size) : 0U;
-            // 名称或地址缺一个就没法下，直接跳过而不是留半条记录
-            if (asset.name.empty() || asset.url.empty()) {
-                continue;
-            }
-            out.assets.push_back(std::move(asset));
+    if (root.is_object()) {
+        ReleaseInfo candidate;
+        bool is_draft = false;
+        if (!parse_release_object(root, candidate, is_draft) || is_draft) {
+            return false;
         }
+        if (!include_prerelease && candidate.prerelease) {
+            return false;
+        }
+        out = std::move(candidate);
+        return true;
     }
-    return true;
+    if (root.is_array()) {
+        bool found = false;
+        ReleaseInfo best;
+        // GitHub /releases 按发布时间倒序，不一定等于版本号最高（例如发完 1.5.0-beta.1 后
+        // 给旧线补了 1.4.5）；按 SemVer 挑最高版本才能保证既不回退也不漏正式版。
+        for (const json::Value& item : root.array) {
+            ReleaseInfo candidate;
+            bool is_draft = false;
+            if (!parse_release_object(item, candidate, is_draft) || is_draft) {
+                continue;
+            }
+            if (!include_prerelease && candidate.prerelease) {
+                continue;
+            }
+            if (!found || compare_versions(candidate.tag, best.tag) > 0) {
+                best  = std::move(candidate);
+                found = true;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+        out = std::move(best);
+        return true;
+    }
+    return false;
 }
 
-bool check_latest(std::string_view api_url, ReleaseInfo& out, std::string& error) {
+bool check_latest(std::string_view api_url, ReleaseInfo& out, std::string& error,
+                  bool include_prerelease) {
     out = ReleaseInfo{};
     error.clear();
     if (api_url.empty()) {
@@ -239,7 +304,7 @@ bool check_latest(std::string_view api_url, ReleaseInfo& out, std::string& error
                        local ? 1500 : 0)) {
         return false;
     }
-    if (!parse_release_json(body, out)) {
+    if (!parse_release_json(body, out, include_prerelease)) {
         error = "发布信息解析失败";
         return false;
     }

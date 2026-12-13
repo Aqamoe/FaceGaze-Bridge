@@ -430,7 +430,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | →UI | `steamvr`（状态/原因/路径/registered/autolaunch/busy） | 连接时快照；每次检测/开关/移除完成后 |
 | →UI | `outputs_profiles`（预设名列表/active/dir） | 连接时 / 任何预设或保存值变更后 |
 | →UI | `diagnostics`（导出结果/路径/错误） | 后台打包完成后 |
-| →UI | `update`（state=idle/checking/available/downloading/ready/installing/failed、current/latest/tag/name/url/available/eligible/skipped/progress/staged/error） | 状态变化时；连接时补发一次 |
+| →UI | `update`（state=idle/checking/available/downloading/ready/installing/failed、current/latest/tag/name/url/available/eligible/skipped/include_beta/prerelease/progress/staged/error） | 状态变化时；连接时补发一次 |
 | →UI | `notice`（level=info/error + message）：模块删除/安装/更新的最终结果 | 安装落盘结束、删除完成时（异步动作的唯一权威反馈） |
 | →UI | `log`（级别/tag/正文；连接时补发最近 120 行） | 有日志时 |
 | UI→ | `set_filter` / `set_outputs` / `set_module` / `set_module_enabled` / `scan_modules` / `reload_avatar` / `set_log_level` / `quit` | 按操作 |
@@ -443,7 +443,7 @@ docs/          方案、ADR、路线图、用户手册；SDK 集成文档在 sdk
 | UI→ | `refresh_steamvr` / `set_steamvr_autolaunch` / `remove_steamvr_manifest` | SteamVR（后台线程执行，完成后推 `steamvr`） |
 | UI→ | `save_output_profile` / `apply_output_profile` / `delete_output_profile` | 命名输出预设（应用会写 outputs.ini，界面随后重启引擎） |
 | UI→ | `export_diagnostics`（可选 `out` 路径、`reveal` 布尔） | 后台导出诊断包，完成后推 `diagnostics`；`reveal=true` 时导出成功会在资源管理器里选中 zip |
-| UI→ | `check_updates`（可选 `url`，探针用）/ `install_update` / `skip_update_version` / `open_update_page` | 手动检查绕过节流；安装会启动安装器并让引擎以退出码 4 结束 |
+| UI→ | `check_updates`（可选 `url`，探针用）/ `set_update_beta`（`enabled` 布尔，默认关）/ `install_update` / `skip_update_version` / `open_update_page` | 手动检查绕过节流；Beta 开关落盘到 `update.ini`；安装会启动安装器并让引擎以退出码 4 结束 |
 | →UI | `ack`（命令、ok、error） | 每条命令 |
 
 HTTP（同一端口，只绑回环）：`/healthz`、`/api/status`、`/api/params`、

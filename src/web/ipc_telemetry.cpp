@@ -896,6 +896,8 @@ void IpcServer::build_update(std::string& out) const {
         writer.key("current").str(fgb::version::full());
         writer.key("available").boolean(false);
         writer.key("eligible").boolean(false);
+        writer.key("include_beta").boolean(false);
+        writer.key("prerelease").boolean(false);
         writer.key("error").str("更新不可用（没有用户数据目录）");
         writer.obj_end();
         return;
@@ -912,6 +914,8 @@ void IpcServer::build_update(std::string& out) const {
     writer.key("available").boolean(snap.available);
     writer.key("eligible").boolean(snap.eligible);
     writer.key("skipped").boolean(snap.skipped);
+    writer.key("include_beta").boolean(snap.include_beta);
+    writer.key("prerelease").boolean(snap.prerelease);
     writer.key("progress").obj_begin();
     writer.key("received").integer(static_cast<long long>(snap.received));
     writer.key("total").integer(static_cast<long long>(snap.total));
@@ -941,8 +945,8 @@ void IpcServer::tick_auto_update() {
     if (!auto_update_kicked_ && ctx_.auto_update &&
         std::chrono::steady_clock::now() >= auto_update_due_) {
         auto_update_kicked_ = true;
-        // manual=false：管理器自己按 update.ini 的 next_check_at 判断该不该查
-        updater_->start_check(update::kDefaultUpdateUrl, false);
+        // manual=false：管理器自己按 update.ini 的 next_check_at 与 include_beta 决定是否查、查哪个接口
+        updater_->start_check({}, false);
     }
     update::Snapshot snapshot;
     if (updater_->take(snapshot)) {
