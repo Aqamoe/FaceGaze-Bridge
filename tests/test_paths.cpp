@@ -2,12 +2,14 @@
 #include "base/paths.hpp"
 #include "capture/capture_file.hpp"
 #include "config/ini.hpp"
+#include "params/avatar_config.hpp"
 #include "params/calibration.hpp"
 #include "params/gaze_profile.hpp"
 
 #include "test_framework.hpp"
 
 #include <array>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -159,4 +161,56 @@ FGB_TEST(ini_strips_utf8_bom_and_sanitizes_newlines) {
     FGB_CHECK(is_valid_utf8(ec_to_utf8(ec)));
 
     std::filesystem::remove_all(dir, ec);
+}
+
+// 回归（v1.4.5）：default_osc_root 改成返回 UTF-8 后，内部却仍用 fs::path{std::string} 构造路径。
+// Windows 下该构造函数按 ACP 解释窄字符串，"小灵通"的 UTF-8 字节不是合法 GBK，MSVC 直接抛
+// std::system_error；未开 VRChat 时走到本地头像回退分支就会让引擎崩溃。
+FGB_TEST(avatar_discovery_paths_accept_utf8) {
+    const std::string leaf = "\xE5\xB0\x8F\xE7\x81\xB5\xE9\x80\x9A"; // 小灵通
+    const std::string avatar_id = "avtr_2f16e367-0215-431c-b3a0-c25cbd766243";
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / from_utf8("fgb-avatar-" + leaf);
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+
+    const std::filesystem::path osc =
+        root / L"AppData" / L"LocalLow" / L"VRChat" / L"VRChat" / L"OSC";
+    const std::filesystem::path avatars = osc / L"usr_test" / L"Avatars";
+    std::filesystem::create_directories(avatars, ec);
+
+    const std::string avatar_json = to_utf8(avatars / (avatar_id + ".json"));
+    {
+        std::ofstream out(from_utf8(avatar_json), std::ios::binary);
+        out << R"({"id":")" << avatar_id << R"(","name":"测试头像","parameters":[
+          {"name":"FT/v2/EyeLidLeft","input":{"address":"/avatar/parameters/FT/v2/EyeLidLeft","type":"Float"}}]})";
+    }
+
+    fgb::params::AvatarConfig cfg;
+    FGB_CHECK(fgb::params::load_avatar_file(avatar_json, cfg));
+    FGB_CHECK(cfg.name == "测试头像");
+    FGB_CHECK(cfg.params.size() == 1);
+
+    const auto scanned = fgb::params::scan_avatars(to_utf8(osc), 8);
+    FGB_CHECK(scanned.size() == 1);
+    FGB_CHECK(scanned[0].name == "测试头像");
+
+    fgb::params::AvatarConfig by_id;
+    FGB_CHECK(fgb::params::load_avatar_by_id(to_utf8(osc), avatar_id, by_id));
+    FGB_CHECK(by_id.name == "测试头像");
+
+#ifdef _WIN32
+    {
+        std::ofstream log(osc.parent_path() / L"output_log_test.txt", std::ios::binary);
+        log << "Saving Avatar Data:" << avatar_id << "\n";
+    }
+    wchar_t* old_env = ::_wgetenv(L"USERPROFILE");
+    const std::wstring saved = old_env != nullptr ? old_env : L"";
+    FGB_CHECK(::_wputenv_s(L"USERPROFILE", root.wstring().c_str()) == 0);
+    FGB_CHECK(fgb::params::default_osc_root() == to_utf8(root) + "/AppData/LocalLow/VRChat/VRChat/OSC");
+    FGB_CHECK(fgb::params::current_avatar_id() == avatar_id);
+    FGB_CHECK(::_wputenv_s(L"USERPROFILE", saved.c_str()) == 0);
+#endif
+
+    std::filesystem::remove_all(root, ec);
 }

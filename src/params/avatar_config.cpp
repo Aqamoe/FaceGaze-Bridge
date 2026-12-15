@@ -153,7 +153,9 @@ bool parse_avatar_json(std::string_view text, AvatarConfig& out) {
 bool load_avatar_file(const std::string& path, AvatarConfig& out) {
     out = AvatarConfig{};
     out.path = path;
-    return parse_avatar_json(read_text_file(fs::path{path}), out);
+    // 路径字符串按 UTF-8 传进来（default_osc_root / 界面 / 命令行）；直接用 fs::path{std::string}
+    // 在 Windows 会按本机 ACP 解释，UTF-8 字节不是合法 GBK 时 MSVC 直接抛 system_error。
+    return parse_avatar_json(read_text_file(fgb::paths::from_utf8(path)), out);
 }
 
 std::vector<AvatarConfig> scan_avatars(const std::string& osc_root, std::size_t limit) {
@@ -163,8 +165,8 @@ std::vector<AvatarConfig> scan_avatars(const std::string& osc_root, std::size_t 
     }
 
     std::error_code ec;
-    const fs::path root{osc_root};
-    if (!fs::is_directory(root, ec)) {
+    const fs::path root{fgb::paths::from_utf8(osc_root)};
+    if (root.empty() || !fs::is_directory(root, ec)) {
         return result;
     }
 
@@ -198,7 +200,7 @@ std::vector<AvatarConfig> scan_avatars(const std::string& osc_root, std::size_t 
             break;
         }
         AvatarConfig cfg;
-        cfg.path = entry.path.string();
+        cfg.path = fgb::paths::to_utf8(entry.path);
         if (parse_avatar_json(read_text_file(entry.path), cfg)) {
             result.push_back(std::move(cfg));
         }
@@ -237,7 +239,11 @@ bool parse_avatar_id_from_log(std::string_view text, std::string& id) {
 
 std::string current_avatar_id() {
     std::error_code ec;
-    const fs::path log_dir = fs::path{default_osc_root()}.parent_path();
+    const fs::path osc_root = fgb::paths::from_utf8(default_osc_root());
+    if (osc_root.empty()) {
+        return {};
+    }
+    const fs::path log_dir = osc_root.parent_path();
     if (!fs::is_directory(log_dir, ec)) {
         return {};
     }
@@ -248,7 +254,7 @@ std::string current_avatar_id() {
         if (!entry.is_regular_file(ec)) {
             continue;
         }
-        const std::string name = entry.path().filename().string();
+        const std::string name = fgb::paths::to_utf8(entry.path().filename());
         if (name.rfind("output_log_", 0) != 0 || entry.path().extension() != ".txt") {
             continue;
         }
@@ -268,7 +274,11 @@ std::string current_avatar_id() {
         return {};
     }
     in.seekg(0, std::ios::end);
-    const auto size = static_cast<std::size_t>(in.tellg());
+    const auto end_pos = in.tellg();
+    if (end_pos <= 0) {
+        return {};
+    }
+    const auto size = static_cast<std::size_t>(end_pos);
     constexpr std::size_t kTail = 256 * 1024;
     const std::size_t begin     = size > kTail ? size - kTail : 0;
     std::string tail(size - begin, '\0');
@@ -284,13 +294,17 @@ bool load_avatar_by_id(const std::string& osc_root, const std::string& id, Avata
         return false;
     }
     std::error_code ec;
-    for (const auto& user_dir : fs::directory_iterator(fs::path{osc_root}, ec)) {
+    const fs::path root = fgb::paths::from_utf8(osc_root);
+    if (root.empty()) {
+        return false;
+    }
+    for (const auto& user_dir : fs::directory_iterator(root, ec)) {
         if (!user_dir.is_directory(ec)) {
             continue;
         }
-        const fs::path candidate = user_dir.path() / "Avatars" / (id + ".json");
+        const fs::path candidate = user_dir.path() / "Avatars" / fgb::paths::from_utf8(id + ".json");
         if (fs::is_regular_file(candidate, ec)) {
-            return load_avatar_file(candidate.string(), out);
+            return load_avatar_file(fgb::paths::to_utf8(candidate), out);
         }
     }
     return false;
