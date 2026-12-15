@@ -59,7 +59,9 @@ jobs:
           # sdk/ 改了却没 bump SDK 版本，等于让用户拿到"同版本不同内容"的包。
           $prev = & git describe --tags --abbrev=0 "$env:TAG^" 2>$null
           if ($LASTEXITCODE -eq 0 -and $prev) {
-            $oldHeader = & git show "${prev}:sdk/fgb_sdk_version.h" 2>$null
+            # git show 的多行输出在 PowerShell 里是数组，-match 对数组不会刷新 $Matches，
+            # 会误用前面读当前版本时留下的值，必须拼成单个字符串再匹配。
+            $oldHeader = (& git show "${prev}:sdk/fgb_sdk_version.h" 2>$null) -join "`n"
             if ($LASTEXITCODE -eq 0 -and $oldHeader -match 'FGB_SDK_VERSION\s+"([0-9]+\.[0-9]+\.[0-9]+)"') {
               $prevSdkVersion = $Matches[1]
               $changed = @(& git diff --name-only "$prev" "$env:TAG" -- sdk/ |
