@@ -127,7 +127,9 @@ jobs:
           }
           if (-not (Test-Path $target)) {
             & .\packaging\pack_sdk.ps1 -SdkVersion $env:SDK_VERSION -DistDir dist -OutputDir dist-installer
-            if ($LASTEXITCODE -ne 0) { throw "打包 SDK 失败" }
+            # 脚本调用不会刷新原生命令的 $LASTEXITCODE，此前 gh release download
+            # 失败留下的非零值会让成功的打包被误判；按产物是否存在判断。
+            if (-not (Test-Path $target)) { throw "打包 SDK 失败：找不到 $target" }
           }
           # 同理：下载旧资产的失败退出码不能留给 GitHub 的 pwsh 包装。
           exit 0
