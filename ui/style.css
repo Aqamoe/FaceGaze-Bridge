@@ -2204,16 +2204,22 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 /* VRSS 设置：默认 116px 标签列会把"一键流程自动启动 VRChat"挤成两行，
-   这里给更宽的标签列与行间距，避免上下贴在一起。 */
+   这里给更宽的标签列与行间距，避免上下贴在一起。
+   分隔线画在每个设置项顶部（而不是 .out-row 底部），这样紧跟在某行后面的
+   .hint 说明文字会归属在对应设置项内部，不会被分隔线切到下一项头上。 */
 .v-settings .out-row {
   grid-template-columns: 190px minmax(0, 1fr);
   padding: 10px 0;
-  border-bottom: 1px solid var(--line);
+  border-top: 1px solid var(--line);
 }
+.v-settings h2 + .out-row { border-top: 0; }
 .v-settings .out-row > span { line-height: 1.5; }
-.v-settings .out-row:last-of-type { border-bottom: 0; }
+.v-settings .out-row:has(+ .hint:not([hidden])) { padding-bottom: 4px; }
+.v-settings .out-row + .hint { margin: 0; }
+.v-settings .hint + .hint { margin: 6px 0 0; }
+.v-settings .hint + .out-row { margin-top: 10px; }
 .v-settings input[type="number"] { max-width: 220px; }
-.v-settings .out-actions { margin-top: 12px; }
+.v-settings .out-actions { margin-top: 14px; }
 .v-range {
   display: flex;
   align-items: center;
