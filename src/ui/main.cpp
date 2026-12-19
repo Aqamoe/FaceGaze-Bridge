@@ -1914,9 +1914,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     window_class.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
     window_class.hbrBackground = CreateSolidBrush(RGB(0x07, 0x0d, 0x1c));
     window_class.lpszClassName = kWindowClass;
-    window_class.hIcon         = LoadIconW(module, MAKEINTRESOURCEW(kIconResource));
-    window_class.hIconSm       = reinterpret_cast<HICON>(LoadImageW(
-        module, MAKEINTRESOURCEW(kIconResource), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
+    const int icon_lg = ::GetSystemMetrics(SM_CXICON);
+    const int icon_sm = ::GetSystemMetrics(SM_CXSMICON);
+    window_class.hIcon = static_cast<HICON>(::LoadImageW(
+        module, MAKEINTRESOURCEW(kIconResource), IMAGE_ICON,
+        icon_lg > 0 ? icon_lg : 32, icon_lg > 0 ? icon_lg : 32, LR_DEFAULTCOLOR));
+    if (window_class.hIcon == nullptr) {
+        window_class.hIcon = ::LoadIconW(module, MAKEINTRESOURCEW(kIconResource));
+    }
+    window_class.hIconSm = static_cast<HICON>(::LoadImageW(
+        module, MAKEINTRESOURCEW(kIconResource), IMAGE_ICON,
+        icon_sm > 0 ? icon_sm : 16, icon_sm > 0 ? icon_sm : 16, LR_DEFAULTCOLOR));
     if (RegisterClassExW(&window_class) == 0) {
         CoUninitialize();
         if (wsa_ok) {

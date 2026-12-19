@@ -109,8 +109,10 @@ body {
 .brand-logo {
   width: 40px;
   height: 40px;
-  border-radius: 11px;
-  box-shadow: 0 8px 22px rgb(47 123 255 / .28);
+  filter: drop-shadow(0 6px 14px rgb(47 123 255 / .28));
+}
+:root[data-theme="light"] .brand-logo {
+  filter: drop-shadow(0 4px 10px rgb(15 23 42 / .18));
 }
 
 .brand-text { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }

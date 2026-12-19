@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- 小尺寸强化版（16/20/24px）：省略易发糊的投影与细环，加粗描边并提亮下紫弧 -->
+    <linearGradient id="bg-s" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0e2a6e"/>
+      <stop offset="100%" stop-color="#06153c"/>
+    </linearGradient>
+    <linearGradient id="rim-s" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#c4b5fd" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="arc-top-s" x1="0%" y1="60%" x2="100%" y2="30%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#5294ff"/>
+    </linearGradient>
+    <linearGradient id="arc-bot-s" x1="0%" y1="40%" x2="100%" y2="60%">
+      <stop offset="0%" stop-color="#8273ff"/>
+      <stop offset="100%" stop-color="#b69aff"/>
+    </linearGradient>
+    <linearGradient id="iris-s" x1="20%" y1="10%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#175fe0"/>
+    </linearGradient>
+    <clipPath id="eye-clip-s">
+      <path d="M 124 260 Q 256 132 388 260 Q 256 388 124 260 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- 满幅圆角底板 + 强化内描边（保证 16px 在深色任务栏上清晰可辨） -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg-s)"/>
+  <rect x="7" y="7" width="498" height="498" rx="105" fill="none" stroke="url(#rim-s)" stroke-width="14"/>
+
+  <!-- 加粗对角 S 弧与节点 -->
+  <path d="M 86 226 C 122 198, 152 132, 248 130 C 318 128, 362 166, 386 208"
+        fill="none" stroke="url(#arc-top-s)" stroke-width="38" stroke-linecap="round"/>
+  <circle cx="84" cy="226" r="33" fill="#38bdf8"/>
+
+  <path d="M 126 302 C 150 344, 194 390, 264 388 C 360 386, 390 320, 426 290"
+        fill="none" stroke="url(#arc-bot-s)" stroke-width="38" stroke-linecap="round"/>
+  <circle cx="428" cy="290" r="33" fill="#b69aff"/>
+
+  <!-- 高对比度简化眼球 -->
+  <path d="M 124 260 Q 256 132 388 260 Q 256 388 124 260 Z" fill="#ffffff"/>
+  <g clip-path="url(#eye-clip-s)">
+    <circle cx="256" cy="260" r="56" fill="url(#iris-s)"/>
+    <circle cx="256" cy="260" r="26" fill="#071a4a"/>
+    <circle cx="280" cy="236" r="14" fill="#ffffff"/>
+  </g>
+</svg>
