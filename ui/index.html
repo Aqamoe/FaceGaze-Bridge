@@ -28,7 +28,7 @@
         <span data-i18n="nav.modules">模块</span>
       </button>
       <button class="nav-item" data-page="library">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 11v5M9.5 13.5 12 11l2.5 2.5"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0-3.5-3.5M12 14l3.5-3.5"/><path d="M4 15v2.5A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V15"/></svg>
         <span data-i18n="nav.library">模块库</span>
       </button>
       <button class="nav-item" data-page="params">
@@ -44,7 +44,7 @@
         <span data-i18n="nav.output">输出</span>
       </button>
       <button class="nav-item" data-page="vrss">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"/><path d="M12 7v5l3 2"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
         <span data-i18n="nav.vrss">VRSS</span>
       </button>
       <button class="nav-item" data-page="logs">
@@ -72,6 +72,7 @@
         <p class="subtitle" id="page-subtitle">实时指标来自引擎主循环，10 Hz 推送</p>
       </div>
       <div class="topbar-right">
+        <button type="button" class="pill warn paused-pill" id="pill-paused" hidden data-i18n="topbar.paused">已暂停 · 点击恢复</button>
         <!-- 左边只说"几路输入"：把模块名全写出来会占掉半行，还没法看出哪一路没数据 -->
         <span class="pill" id="pill-source">—</span>
         <!-- 每一路通道各一颗：有数据亮、没数据暗，悬停看是哪一路在喂 -->
@@ -103,6 +104,26 @@
     <div class="content">
       <!-- 状态 -->
       <section class="page active" data-page="status">
+        <article class="card onboarding-card" id="onboarding-card" hidden>
+          <h2 data-i18n="onboarding.title">快速开始</h2>
+          <div class="onboarding-steps">
+            <div class="onboarding-step">
+              <b data-i18n="onboarding.step1.title">1. 安装追踪模块</b>
+              <span data-i18n="onboarding.step1.desc">前往模块库安装或导入你的眼追/面捕模块。</span>
+              <button type="button" class="btn primary small" id="ob-library" data-i18n="onboarding.step1.btn">打开模块库</button>
+            </div>
+            <div class="onboarding-step">
+              <b data-i18n="onboarding.step2.title">2. 检查并校准</b>
+              <span data-i18n="onboarding.step2.desc">确认视线方向与表情范围，必要时做 13 点标定。</span>
+              <button type="button" class="btn small" id="ob-calib" data-i18n="onboarding.step2.btn">前往校准</button>
+            </div>
+            <div class="onboarding-step">
+              <b data-i18n="onboarding.step3.title">3. 配置输出目标</b>
+              <span data-i18n="onboarding.step3.desc">默认直连 VRChat OSC，也可按需开启 VMC / WS / OpenVR。</span>
+              <button type="button" class="btn small" id="ob-output" data-i18n="onboarding.step3.btn">查看输出</button>
+            </div>
+          </div>
+        </article>
         <div class="cards">
           <!-- 帧率按输入源分开列：多模块时总和会把"某一路停摆"平均掉 -->
           <article class="card">
@@ -130,7 +151,7 @@
           <article class="card">
             <h2 data-i18n="status.avatar.title">当前头像</h2>
             <div class="kv"><span data-i18n="status.avatar.name">名称</span><b id="a-name">—</b></div>
-            <div class="kv"><span data-i18n="status.avatar.id">ID</span><b id="a-id" class="mono">—</b></div>
+            <div class="kv"><span data-i18n="status.avatar.id">ID</span><span class="copy-inline"><b id="a-id" class="mono">—</b><button type="button" class="copy-btn" id="a-id-copy" data-i18n="common.copy" hidden>复制</button></span></div>
             <div class="kv"><span data-i18n="status.avatar.bound">绑定方式</span><b id="a-bound">—</b></div>
             <div class="kv"><span data-i18n="status.avatar.source">参数来源</span><b id="a-source">—</b></div>
             <div class="kv"><span data-i18n="status.avatar.params">命中参数</span><b id="a-params">—</b></div>
@@ -312,6 +333,12 @@
           <button class="btn ghost" id="cal-export"
                   data-i18n="calibration.export"
                   data-i18n-title="calibration.export_title">导出…</button>
+        </div>
+
+        <div class="tabs cal-subtabs" id="cal-subtabs" role="tablist">
+          <button type="button" class="tab active" data-cal-tab="all" data-i18n="calibration.tab.all">全部</button>
+          <button type="button" class="tab" data-cal-tab="eyes" data-i18n="calibration.tab.eyes">眼动与标定</button>
+          <button type="button" class="tab" data-cal-tab="shapes" data-i18n="calibration.tab.shapes">表情形状</button>
         </div>
 
         <div class="cal-layout">
@@ -557,9 +584,9 @@
             <h2 data-i18n="output.chain.title">链路</h2>
             <ol class="chain">
               <li><b data-i18n="output.chain.input">输入</b><span id="c-source">—</span></li>
-              <li><b data-i18n="output.chain.process">处理</b><span data-i18n="output.chain.process.desc">校准 → One Euro 滤波</span></li>
-              <li><b data-i18n="output.chain.derive">派生</b><span data-i18n="output.chain.derive.desc">88 形状 → v2 / v1 参数</span></li>
-              <li><b data-i18n="output.chain.out">输出</b><span>OSC /avatar/parameters/*</span></li>
+              <li><b data-i18n="output.chain.process">处理</b><span id="c-process" data-i18n="output.chain.process.desc">校准 → One Euro 滤波</span></li>
+              <li><b data-i18n="output.chain.derive">派生</b><span id="c-derive" data-i18n="output.chain.derive.desc">88 形状 → v2 / v1 参数</span></li>
+              <li><b data-i18n="output.chain.out">输出</b><span id="c-out">OSC /avatar/parameters/*</span></li>
             </ol>
             <p class="hint" data-i18n="output.chain.note">关闭窗口只是收进托盘，追踪继续；托盘「退出」才停引擎。</p>
           </article>
@@ -822,8 +849,8 @@
         <div class="out-savebar">
           <p class="hint" data-i18n="output.settings.rate_hint">帧率 0 = 每个引擎 tick；UDP/WS 的改动需要重启引擎。</p>
           <div class="out-actions">
-            <button class="btn primary" id="o-save" data-i18n="output.save">保存</button>
-            <button class="btn" id="o-save-restart" data-i18n="output.save_restart">保存并重启引擎</button>
+            <button class="btn" id="o-save" data-i18n="output.save">保存</button>
+            <button class="btn primary" id="o-save-restart" data-i18n="output.save_restart">保存并重启引擎</button>
           </div>
         </div>
       </section>
@@ -914,13 +941,19 @@
             <span data-i18n="vrss.settings.area">抗锯齿范围（%）</span>
             <div class="v-range">
               <input type="range" id="v-area" min="1" max="50" step="1">
-              <input type="number" id="v-area-number" min="1" max="50" step="1" value="10">
+              <span class="num-stepper">
+                <button type="button" id="v-area-dec" data-i18n-aria-label="common.decrease" aria-label="减少">−</button>
+                <input type="number" id="v-area-number" min="1" max="50" step="1" value="10">
+                <button type="button" id="v-area-inc" data-i18n-aria-label="common.increase" aria-label="增加">+</button>
+              </span>
               <b id="v-area-value">10%</b>
             </div>
           </div>
           <p class="hint" data-i18n="vrss.settings.area_hint">
             正常范围 10–15%。写入 NVIDIA 的 VRChat profile，重启 VRChat 后生效。
           </p>
+          <details class="vrss-advanced">
+            <summary data-i18n="vrss.settings.advanced">高级微调与实验选项</summary>
           <div class="out-row v-range-row">
             <span data-i18n="vrss.settings.x_gain">X 增益</span>
             <div class="v-range">
@@ -977,6 +1010,7 @@
           <p class="hint" data-i18n="vrss.settings.allow_source_hint">
             只在注视源给不出视口坐标时使用：取两眼中点当位置。必须先有 MSAA，再在头显里确认上下左右四个方向都跟随；偏了就调 X/Y 增益与左右眼偏移。
           </p>
+          </details>
           <div class="out-actions">
             <button class="btn primary" id="v-save" data-i18n="vrss.settings.save">保存</button>
             <button class="btn" id="v-save-restart" data-i18n="vrss.settings.save_restart">保存并重启引擎</button>
@@ -992,7 +1026,7 @@
 
       <!-- 日志 -->
       <section class="page" data-page="logs">
-        <div class="toolbar">
+        <div class="toolbar log-toolbar">
           <label class="switch"><input type="checkbox" id="log-follow" checked> <span data-i18n="logs.follow">自动滚动</span></label>
           <select id="log-level">
             <option value="trace" data-i18n="logs.level.trace">全部（含 trace）</option>
@@ -1000,7 +1034,13 @@
             <option value="warn" data-i18n="logs.level.warn">warn 及以上</option>
             <option value="error" data-i18n="logs.level.error">只看 error</option>
           </select>
-          <button class="btn ghost" id="log-clear" data-i18n="logs.clear">清空</button>
+          <select id="log-tag" data-i18n-aria-label="logs.tag.all">
+            <option value="" data-i18n="logs.tag.all">全部模块</option>
+          </select>
+          <input type="search" id="log-search" data-i18n-placeholder="logs.search" placeholder="搜索日志…">
+          <button type="button" class="btn ghost small" id="log-copy" data-i18n="logs.copy">复制当前日志</button>
+          <button type="button" class="btn ghost small" id="log-open-file" data-i18n="logs.open_file">打开日志文件</button>
+          <button class="btn ghost small" id="log-clear" data-i18n="logs.clear">清空</button>
         </div>
         <div class="logs" id="logs"></div>
       </section>
@@ -1026,9 +1066,9 @@
 
           <article class="card">
             <h2 data-i18n="settings.engine.title">引擎</h2>
-            <div class="kv"><span data-i18n="settings.engine.control">控制面</span><b class="mono" id="s-link">—</b></div>
+            <div class="kv"><span data-i18n="settings.engine.control">控制面</span><span class="copy-inline"><b class="mono" id="s-link">—</b><button type="button" class="copy-btn" id="s-link-copy" data-i18n="common.copy">复制</button></span></div>
             <div class="kv"><span data-i18n="settings.engine.clients">界面连接数</span><b id="s-clients">—</b></div>
-            <div class="kv"><span data-i18n="settings.engine.log_file">引擎日志</span><b class="mono">%LOCALAPPDATA%\FaceGazeBridge\engine.log</b></div>
+            <div class="kv"><span data-i18n="settings.engine.log_file">引擎日志</span><span class="copy-inline"><b class="mono" id="s-log-path">%LOCALAPPDATA%\FaceGazeBridge\engine.log</b><button type="button" class="copy-btn" id="s-log-copy" data-i18n="common.copy">复制</button></span></div>
             <div class="kv"><span data-i18n="settings.engine.log_level">日志级别</span><b>
               <select id="s-level">
                 <option value="debug">debug</option>
@@ -1076,8 +1116,10 @@
             <div class="kv"><span data-i18n="settings.steamvr.state">状态</span><b>
               <span class="pill" id="sv-state">—</span>
             </b></div>
-            <label class="switch"><input type="checkbox" id="sv-autolaunch"> <span data-i18n="settings.steamvr.autolaunch">随 SteamVR 启动 FaceGaze Bridge</span></label>
-            <label class="switch"><input type="checkbox" id="sv-exit"> <span data-i18n="settings.steamvr.exit_with_steamvr">SteamVR 退出后自动退出 FaceGaze Bridge</span></label>
+            <div class="steamvr-switches">
+              <label class="switch"><input type="checkbox" id="sv-autolaunch"> <span data-i18n="settings.steamvr.autolaunch">随 SteamVR 启动 FaceGaze Bridge</span></label>
+              <label class="switch"><input type="checkbox" id="sv-exit"> <span data-i18n="settings.steamvr.exit_with_steamvr">SteamVR 退出后自动退出 FaceGaze Bridge</span></label>
+            </div>
             <p class="hint" data-i18n="settings.steamvr.exit_hint">
               打开「随 SteamVR 启动」时会顺带打开这一项：SteamVR 关掉后 FGB 自己退出，不用再去托盘里点退出。
               可以单独关掉；下次再把上面那一项从关打到开时，它会重新同步打开。
@@ -1100,9 +1142,16 @@
           </article>
 
           <article class="card">
-            <h2 data-i18n="settings.lang.title">界面语言</h2>
+            <h2 data-i18n="settings.lang.title">界面语言与外观</h2>
             <div class="kv"><span data-i18n="settings.lang.label">语言</span><b>
               <select id="lang"></select>
+            </b></div>
+            <div class="kv"><span data-i18n="settings.theme.label">外观主题</span><b>
+              <select id="theme-select">
+                <option value="system" data-i18n="settings.theme.system">跟随系统</option>
+                <option value="dark" data-i18n="settings.theme.dark">深色</option>
+                <option value="light" data-i18n="settings.theme.light">浅色</option>
+              </select>
             </b></div>
             <p class="hint" data-i18n="settings.lang.hint">只影响界面文案，引擎日志保持中文。选择会记在本机。</p>
           </article>

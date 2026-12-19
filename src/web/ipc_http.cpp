@@ -38,8 +38,8 @@ bool IpcServer::handle_http(const net::ws::HttpHead& head, std::string& body,
         return serve_module_icon(id, body, content_type);
     }
 
-    if (head.path == "/api/quit" || head.path == "/api/restart") {
-        // 托盘外壳据此实现「停止引擎 / 重启引擎」：仅允许 POST 且拦截跨站来源（防 CSRF / <img> 触发）。
+    if (head.path == "/api/quit" || head.path == "/api/restart" || head.path == "/api/pause") {
+        // 托盘外壳据此实现「停止 / 重启 / 暂停恢复」：仅允许 POST 且拦截跨站来源（防 CSRF / <img> 触发）。
         if (head.method != "POST") {
             return false;
         }
@@ -68,6 +68,16 @@ bool IpcServer::handle_http(const net::ws::HttpHead& head, std::string& body,
             if (!ieq(head.origin, o1) && !ieq(head.origin, o2) && !ieq(head.origin, o3)) {
                 return false;
             }
+        }
+        if (head.path == "/api/pause") {
+            if (ctx_.engine == nullptr) {
+                return false;
+            }
+            const bool next = !ctx_.engine->paused();
+            ctx_.engine->set_paused(next);
+            FGB_INFO(kTag, "%s", next ? "收到控制面请求：暂停追踪" : "收到控制面请求：恢复追踪");
+            body = next ? R"({"ok":true,"paused":true})" : R"({"ok":true,"paused":false})";
+            return true;
         }
         if (ctx_.quit == nullptr) {
             return false;

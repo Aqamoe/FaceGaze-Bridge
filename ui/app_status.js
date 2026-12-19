@@ -856,8 +856,26 @@ function render_status(status) {
 
   render_topbar(status);
 
+  const paused_pill = $("pill-paused");
+  if (paused_pill) {
+    paused_pill.hidden = !status.paused;
+  }
+  const ob_card = $("onboarding-card");
+  if (ob_card) {
+    const installed_count = ((state.modules && state.modules.items) || []).length;
+    const running_sources = (status.sources || []).length;
+    ob_card.hidden = installed_count > 0 || running_sources > 0;
+  }
+
   $("a-name").textContent = status.avatar_name || t("status.avatar.missing");
-  $("a-id").textContent = (status.avatar_id || "—").slice(0, 24);
+  const full_avatar_id = status.avatar_id || "";
+  $("a-id").textContent = full_avatar_id ? full_avatar_id.slice(0, 24) : "—";
+  $("a-id").dataset.full = full_avatar_id;
+  $("a-id").title = full_avatar_id;
+  const id_copy = $("a-id-copy");
+  if (id_copy) {
+    id_copy.hidden = !full_avatar_id;
+  }
   $("a-bound").textContent = status.bound_to_avatar
     ? t("status.avatar.bound.avatar")
     : t("status.avatar.bound.prefix");
@@ -963,6 +981,31 @@ function render_status(status) {
   $("o-openvr-reg").hidden = !!ovr_out.driver_registered;
   $("o-openvr-unreg").hidden = !ovr_out.driver_registered;
   $("c-source").textContent = display_source_list(status.source);
+  const c_proc = $("c-process");
+  if (c_proc) {
+    const filter_on = !(status.filter && status.filter.enabled === false);
+    c_proc.textContent = filter_on
+      ? t("output.chain.process.on")
+      : t("output.chain.process.off");
+  }
+  const c_derive = $("c-derive");
+  if (c_derive) {
+    c_derive.textContent = status.face_native
+      ? t("output.chain.derive.native")
+      : t("output.chain.derive.params", { mode: status.params_mode || "v2" });
+  }
+  const c_out = $("c-out");
+  if (c_out) {
+    const outs = status.outputs || {};
+    const names = [];
+    if (outs.vrchat_enabled !== false) names.push("VRChat OSC");
+    if (outs.vmc_enabled) names.push("VMC");
+    if (outs.shm_enabled) names.push("SHM");
+    if (outs.ws_enabled) names.push("WS");
+    if (outs.udp_enabled) names.push("UDP");
+    if (outs.openvr_enabled) names.push("OpenVR");
+    c_out.textContent = names.length ? names.join(" · ") : "—";
+  }
   $("s-clients").textContent = status.clients || 0;
   if (state.gaze && state.view === "status") {
     render_gaze(state.gaze);

@@ -122,18 +122,46 @@ function set_steamvr_exit_with_steamvr(enabled) {
 const LEVEL_ORDER = { trace: 0, debug: 1, info: 2, warn: 3, error: 4 };
 
 function push_log(entry) {
-  state.logs.push({ ...entry, time: new Date() });
+  const item = { ...entry, time: new Date() };
+  state.logs.push(item);
   if (state.logs.length > 600) {
     state.logs.shift();
   }
-  if (state.view === "logs" && pass_level(entry.level)) {
-    append_log_line(entry, new Date());
+  const tag = item.tag || "-";
+  const tag_sel = $("log-tag");
+  if (tag_sel && ![...tag_sel.options].some((o) => o.value === tag)) {
+    const opt = document.createElement("option");
+    opt.value = tag;
+    opt.textContent = tag;
+    tag_sel.append(opt);
+  }
+  if (state.view === "logs" && pass_log_filter(item)) {
+    append_log_line(item, item.time);
   }
 }
 
 function pass_level(level) {
   const min = $("log-level").value;
   return (LEVEL_ORDER[level] ?? 2) >= (LEVEL_ORDER[min] ?? 2);
+}
+
+function pass_log_filter(entry) {
+  if (!pass_level(entry.level)) {
+    return false;
+  }
+  const tag_sel = $("log-tag");
+  if (tag_sel && tag_sel.value && (entry.tag || "-") !== tag_sel.value) {
+    return false;
+  }
+  const search = $("log-search");
+  const q = search ? search.value.trim().toLowerCase() : "";
+  if (q) {
+    const hay = `${entry.tag || ""} ${entry.level || ""} ${entry.message || ""}`.toLowerCase();
+    if (!hay.includes(q)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function append_log_line(entry, time) {
@@ -169,7 +197,7 @@ function rerender_logs() {
   const box = $("logs");
   box.textContent = "";
   for (const entry of state.logs) {
-    if (pass_level(entry.level)) {
+    if (pass_log_filter(entry)) {
       append_log_line(entry, entry.time);
     }
   }
@@ -665,6 +693,111 @@ function wire() {
   lang_select.addEventListener("change", () => {
     set_lang(lang_select.value);
   });
+  const theme_select = $("theme-select");
+  if (theme_select) {
+    let pref = "system";
+    try {
+      pref = localStorage.getItem("fgb.theme") || "system";
+    } catch (error) {}
+    theme_select.value = pref;
+    theme_select.addEventListener("change", () => set_theme(theme_select.value));
+  }
+
+  // Batch 3A: 顶栏暂停徽章、新手引导、一键复制、VRSS 步进器、校准子页签、日志筛选
+  const paused_pill = $("pill-paused");
+  if (paused_pill) {
+    paused_pill.addEventListener("click", () => {
+      send({ type: "set_paused", paused: false });
+    });
+  }
+  const ob_lib = $("ob-library");
+  if (ob_lib) ob_lib.addEventListener("click", () => switch_page("library"));
+  const ob_cal = $("ob-calib");
+  if (ob_cal) ob_cal.addEventListener("click", () => switch_page("calibration"));
+  const ob_out = $("ob-output");
+  if (ob_out) ob_out.addEventListener("click", () => switch_page("output"));
+
+  const id_copy = $("a-id-copy");
+  if (id_copy) id_copy.addEventListener("click", () => copy_text($("a-id").dataset.full || $("a-id").textContent));
+  const link_copy = $("s-link-copy");
+  if (link_copy) link_copy.addEventListener("click", () => copy_text($("s-link").textContent));
+  const log_path_copy = $("s-log-copy");
+  if (log_path_copy) log_path_copy.addEventListener("click", () => copy_text($("s-log-path").textContent));
+
+  const area_dec = $("v-area-dec");
+  const area_inc = $("v-area-inc");
+  if (area_dec) {
+    area_dec.addEventListener("click", () => {
+      const next = Math.max(1, Math.round(Number($("v-area-number").value || 10)) - 1);
+      $("v-area-number").value = next;
+      sync_vrss_area($("v-area-number"));
+    });
+  }
+  if (area_inc) {
+    area_inc.addEventListener("click", () => {
+      const next = Math.min(50, Math.round(Number($("v-area-number").value || 10)) + 1);
+      $("v-area-number").value = next;
+      sync_vrss_area($("v-area-number"));
+    });
+  }
+
+  const cal_subtabs = $("cal-subtabs");
+  if (cal_subtabs) {
+    const apply_cal_tab = (tab) => {
+      cal_subtabs.querySelectorAll(".tab").forEach((b) => {
+        b.classList.toggle("active", b.dataset.calTab === tab);
+      });
+      const show_eyes = tab === "all" || tab === "eyes";
+      const show_shapes = tab === "all" || tab === "shapes";
+      document.querySelectorAll(".cal-eye-card, .cal-dot-card, .cal-eyelid-card, .cal-flow").forEach((n) => {
+        n.hidden = !show_eyes;
+      });
+      document.querySelectorAll(".cal-linkage-card, #cal-list").forEach((n) => {
+        n.hidden = !show_shapes;
+      });
+      const empty = $("cal-empty");
+      if (empty && !show_shapes) empty.hidden = true;
+    };
+    cal_subtabs.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => apply_cal_tab(btn.dataset.calTab || "all"));
+    });
+  }
+
+  const log_tag = $("log-tag");
+  if (log_tag) log_tag.addEventListener("change", rerender_logs);
+  const log_search = $("log-search");
+  if (log_search) log_search.addEventListener("input", rerender_logs);
+  const log_copy = $("log-copy");
+  if (log_copy) {
+    log_copy.addEventListener("click", () => {
+      const lines = state.logs.filter(pass_log_filter).map((entry) =>
+        `${entry.time.toLocaleTimeString(locale_tag(), { hour12: false })} ${(entry.level || "info").toUpperCase()} ${entry.tag || "-"} ${entry.message || ""}`
+      );
+      if (lines.length) {
+        copy_text(lines.join("\n"));
+      }
+    });
+  }
+  const log_open_file = $("log-open-file");
+  if (log_open_file) {
+    log_open_file.hidden = !shell;
+    log_open_file.addEventListener("click", () => shell_post("open_log"));
+  }
+  const logs_box = $("logs");
+  if (logs_box) {
+    logs_box.addEventListener("scroll", () => {
+      const at_bottom = logs_box.scrollHeight - logs_box.scrollTop - logs_box.clientHeight < 24;
+      $("log-follow").checked = at_bottom;
+    }, { passive: true });
+  }
+  const content_box = document.querySelector(".content");
+  if (content_box) {
+    content_box.addEventListener("scroll", () => {
+      if (typeof close_curve_popover === "function") {
+        close_curve_popover();
+      }
+    }, { passive: true });
+  }
 
   $("modal-ok").addEventListener("click", () => close_modal(true));
   $("modal-cancel").addEventListener("click", () => close_modal(false));
@@ -674,21 +807,66 @@ function wire() {
     }
   });
   document.addEventListener("keydown", (event) => {
-    if ($("modal").hidden || event.isComposing) {
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      close_modal(false);
-    } else if (event.key === "Enter") {
-      // 焦点在取消或其他按钮上时交回浏览器默认触发，避免把取消误按成确认
-      const active = document.activeElement;
-      if (active === $("modal-cancel") ||
-          (active && active.tagName === "BUTTON" && active !== $("modal-ok"))) {
+    if (!$("modal").hidden) {
+      if (event.isComposing) {
         return;
       }
-      event.preventDefault();
-      close_modal(true);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close_modal(false);
+      } else if (event.key === "Tab") {
+        const focusables = [...$("modal").querySelectorAll("button, input, select, textarea")]
+          .filter((n) => !n.hidden && !n.disabled && n.offsetParent !== null);
+        if (focusables.length) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      } else if (event.key === "Enter") {
+        // 焦点在取消或其他按钮上时交回浏览器默认触发，避免把取消误按成确认
+        const active = document.activeElement;
+        if (active === $("modal-cancel") ||
+            (active && active.tagName === "BUTTON" && active !== $("modal-ok"))) {
+          return;
+        }
+        event.preventDefault();
+        close_modal(true);
+      }
+      return;
+    }
+
+    // 桌面快捷键：Ctrl+F 聚焦当前页搜索框、Ctrl+S 保存当前页、Ctrl+P 暂停/恢复
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const k = (event.key || "").toLowerCase();
+      if (k === "f") {
+        const map = { calibration: "cal-search", params: "param-search", library: "lib-search", logs: "log-search" };
+        const target = map[state.view] ? $(map[state.view]) : null;
+        if (target) {
+          event.preventDefault();
+          target.focus();
+          target.select?.();
+        }
+      } else if (k === "s") {
+        const map = { calibration: "cal-save", output: "o-save", vrss: "v-save" };
+        const btn = map[state.view] ? $(map[state.view]) : null;
+        if (btn && !btn.disabled) {
+          event.preventDefault();
+          btn.click();
+        }
+      } else if (k === "p") {
+        const tag = (document.activeElement && document.activeElement.tagName) || "";
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+          event.preventDefault();
+          const paused = !!(state.status && state.status.paused);
+          send({ type: "set_paused", paused: !paused });
+        }
+      }
     }
   });
 

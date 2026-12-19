@@ -693,6 +693,25 @@ function build_cal_row(names, indices, shapes) {
   ui.curve_btn = curve_btn;
   tail.append(curve_btn);
 
+  const reset_btn = el("button", "btn tiny ghost cal-row-reset", "↺");
+  reset_btn.type = "button";
+  reset_btn.title = t("calibration.row.reset");
+  reset_btn.setAttribute("aria-label", t("calibration.row.reset"));
+  reset_btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    ui.lo = 0;
+    ui.hi = 1;
+    ui.curve = "linear";
+    ui.curve_param = 0.5;
+    if (ui.check) {
+      ui.check.checked = false;
+    }
+    paint_curve_icon(ui);
+    render_dual_range(ui);
+    push_cal_shape(ui);
+  });
+  tail.append(reset_btn);
+
   head.append(tail);
 
   row.append(head);
@@ -783,7 +802,10 @@ function build_dual_range(ui) {
       nudge_dual_range(ui, which, delta);
     });
   }
-  track.append(rail, span, ui.thumb_lo, ui.thumb_hi);
+  const raw_tick = el("div", "cal-raw-tick");
+  raw_tick.hidden = true;
+  ui.raw_tick = raw_tick;
+  track.append(rail, span, raw_tick, ui.thumb_lo, ui.thumb_hi);
   track.addEventListener("pointerdown", (event) => begin_drag(ui, event));
   track.addEventListener("pointermove", (event) => move_drag(ui, event));
   track.addEventListener("pointerup", (event) => end_drag(ui, event));
@@ -1449,6 +1471,10 @@ function render_preview(message) {
     const out_avg = idx.reduce((a, i) => a + (Number(out[i]) || 0), 0) / idx.length;
     row.raw.textContent = `${t("calibration.raw")} ${raw_avg.toFixed(3)}`;
     row.out.textContent = `${t("calibration.out")} ${out_avg.toFixed(3)}`;
+    if (row.raw_tick) {
+      row.raw_tick.hidden = false;
+      row.raw_tick.style.left = `${cal_clamp(raw_avg) * 100}%`;
+    }
   }
   const eye = message.eye || {};
   // 和形状卡片同样的写法：左边是校准前、右边是校准后，一眼看出增益/中心的作用
@@ -1502,6 +1528,11 @@ function ensure_curve_pop() {
   root.innerHTML = `
     <div class="cc-head"><b class="cc-title"></b><span class="cc-sub"></span></div>
     <div class="cc-grid"></div>
+    <div class="cc-step-row" hidden>
+      <span class="cc-step-label"></span>
+      <input type="range" class="cc-step-range" min="0.05" max="0.95" step="0.01" value="0.5">
+      <b class="cc-step-val">0.50</b>
+    </div>
     <div class="cc-custom" hidden>
       <svg class="cc-canvas" viewBox="0 0 ${CC_SIZE} ${CC_SIZE}" role="img"></svg>
       <div class="cc-tools">
@@ -1519,6 +1550,10 @@ function ensure_curve_pop() {
     title: root.querySelector(".cc-title"),
     sub: root.querySelector(".cc-sub"),
     grid: root.querySelector(".cc-grid"),
+    step_row: root.querySelector(".cc-step-row"),
+    step_label: root.querySelector(".cc-step-label"),
+    step_range: root.querySelector(".cc-step-range"),
+    step_val: root.querySelector(".cc-step-val"),
     custom: root.querySelector(".cc-custom"),
     canvas: root.querySelector(".cc-canvas"),
     live: root.querySelector(".cc-live"),
@@ -1612,6 +1647,24 @@ function ensure_curve_pop() {
     }
   });
 
+  pop.step_label.textContent = t("calibration.curve.step_threshold");
+  pop.step_range.addEventListener("input", () => {
+    if (!pop.row) {
+      return;
+    }
+    const v = Number(pop.step_range.value);
+    pop.row.curve_param = Number.isFinite(v) ? v : 0.5;
+    pop.step_val.textContent = pop.row.curve_param.toFixed(2);
+    paint_curve_icon(pop.row);
+    queue_cal_shape(pop.row);
+  });
+  pop.step_range.addEventListener("change", () => {
+    if (!pop.row) {
+      return;
+    }
+    push_cal_shape(pop.row);
+  });
+
   bind_custom_canvas(pop);
   state.curve_pop = pop;
   return pop;
@@ -1675,6 +1728,12 @@ function refresh_curve_popover(row) {
     card.classList.toggle("active", active);
   }
   pop.custom.hidden = slot < 0;
+  pop.step_row.hidden = ui.curve !== "step";
+  if (ui.curve === "step") {
+    const param = Number.isFinite(Number(ui.curve_param)) ? Number(ui.curve_param) : 0.5;
+    pop.step_range.value = param.toFixed(2);
+    pop.step_val.textContent = param.toFixed(2);
+  }
   pop.sub.textContent = slot >= 0
     ? t("calibration.curve.custom_hint")
     : t("calibration.curve.preset_hint");
@@ -1741,6 +1800,7 @@ function refresh_curve_popover_l10n() {
   const rm_btn = pop.root.querySelector("[data-act=remove]");
   if (add_btn) add_btn.textContent = t("calibration.curve.add_point");
   if (rm_btn) rm_btn.textContent = t("calibration.curve.remove_point");
+  if (pop.step_label) pop.step_label.textContent = t("calibration.curve.step_threshold");
   if (!pop.root.hidden && pop.row) {
     const ui = pop.row;
     pop.title.textContent = ui.paired

@@ -1,6 +1,6 @@
 # 15 · 全栈代码审计、问题清单与分批优化方案（v2）
 
-- 状态：**进行中（Batch 1、Batch 2 已完成，正在推进 Batch 3A）**
+- 状态：**进行中（Batch 1、Batch 2、Batch 3A 已完成，正在推进 Batch 3B）**
 - 审计基线：HEAD `723e0a8`（已同步云端 `origin/main` `8b4c311` / tag `v1.4.6`，工作区干净）
 - 关联文档：[10-security-review.md](10-security-review.md)、[11-regression-2026-10-30.md](11-regression-2026-10-30.md)、[14-audit-and-optimization-plan.md](14-audit-and-optimization-plan.md)
 
@@ -99,4 +99,4 @@
 |---|---|---|
 | **Batch 1** | **已完成** | Debug + Release 零告警（`/WX`），`fgb-tests.exe` 双配置全绿（`423 个用例，0 个失败用例，0 处断言失败`；Release 五路扇出 14.7 µs），`node --check ui/*.js`、`probe_update.py`、`probe_calibration_profiles.py` 全部通过 |
 | **Batch 2** | **已完成** | Batch 2A：Debug + Release 零告警（`/WX`），`fgb-tests.exe` 双配置全绿（`436 个用例，0 个失败用例，0 处断言失败`；Release 五路扇出 13.0 µs），`packaging/{release.ps1,facegazebridge.iss}` UTF-8 BOM 保留。Batch 2B：`node --check ui/*.js`、`shapes.json`（88 形状，`NeckFlex*` `mirror: false`）、`i18n.js`（零重复/三语齐平/日语无中文「身份」）、`probe_update.py`、`probe_calibration_profiles.py`、`probe_calibration_ui.py`（59 行/118 滑块）全部通过 |
-| **Batch 3** | 待开始 | Batch 2 验收提交后推进 |
+| **Batch 3** | 进行中（**3A 已完成** / 3B 推进中） | Batch 3A：CSS 布局/对比度/Light-System 主题/z-index、导航与新手引导/全局暂停/动态管线/校准子页签与实时 `raw` 刻度/VRSS 折叠与步进器/日志筛选复制/Focus Trap 与快捷键、Win32 DPI/位置记忆/静默 `--tray`/托盘暂停与开日志、`/api/pause`、诊断包补全。Debug + Release 零告警（`/WX`），`fgb-tests.exe` 双配置全绿（`436/436`；Release 五路扇出 14.6 µs），`node --check ui/*.js`、`i18n.js`（762 键零重复/三语齐平）、`probe_calibration_ui.py`、`probe_update.py`、`probe_calibration_profiles.py` 全部通过 |

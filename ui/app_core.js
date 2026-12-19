@@ -35,6 +35,71 @@ function shell_post(command) {
   }
 }
 
+// 主题：system / dark / light，持久化在 localStorage("fgb.theme")
+const theme_media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+function apply_theme(pref) {
+  const mode = pref === "light" || pref === "dark" ? pref : "system";
+  const resolved = mode === "system"
+    ? (theme_media && theme_media.matches ? "light" : "dark")
+    : mode;
+  document.documentElement.dataset.theme = resolved;
+  const select = $("theme-select");
+  if (select && select.value !== mode) {
+    select.value = mode;
+  }
+}
+function set_theme(pref) {
+  const mode = pref === "light" || pref === "dark" ? pref : "system";
+  try {
+    localStorage.setItem("fgb.theme", mode);
+  } catch (error) {}
+  apply_theme(mode);
+}
+if (theme_media && typeof theme_media.addEventListener === "function") {
+  theme_media.addEventListener("change", () => {
+    let pref = "system";
+    try {
+      pref = localStorage.getItem("fgb.theme") || "system";
+    } catch (error) {}
+    if (pref === "system") {
+      apply_theme("system");
+    }
+  });
+}
+try {
+  apply_theme(localStorage.getItem("fgb.theme") || "system");
+} catch (error) {
+  apply_theme("system");
+}
+
+async function copy_text(text) {
+  if (!text || text === "—") {
+    return false;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      show_toast(t("common.copied"));
+      return true;
+    }
+  } catch (error) {}
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (ok) {
+      show_toast(t("common.copied"));
+      return true;
+    }
+  } catch (error) {}
+  return false;
+}
+
 let toast_timer = null;
 function show_toast(text, kind) {
   const node = $("toast");
@@ -49,10 +114,13 @@ function show_toast(text, kind) {
 
 let modal_resolve = null;
 let modal_prompt = false; // 当前这层弹窗是不是"要一段文字"，决定 close_modal 的返回值
+let modal_prev_focus = null;
 function ask_confirm({ title, message, confirmText, danger = true }) {
   return new Promise((resolve) => {
     if (modal_resolve) {
       modal_resolve(modal_prompt ? null : false); // 连续触发时按上一个弹窗类型取消，避免 Promise 悬空
+    } else {
+      modal_prev_focus = document.activeElement;
     }
     modal_resolve = resolve;
     modal_prompt = false;
@@ -74,6 +142,8 @@ function ask_prompt({ title, message, placeholder = "", value = "" }) {
   return new Promise((resolve) => {
     if (modal_resolve) {
       modal_resolve(modal_prompt ? null : false);
+    } else {
+      modal_prev_focus = document.activeElement;
     }
     modal_resolve = resolve;
     modal_prompt = true;
@@ -105,6 +175,13 @@ function close_modal(result) {
   $("modal").hidden = true;
   const resolve = modal_resolve;
   modal_resolve = null;
+  const prev = modal_prev_focus;
+  modal_prev_focus = null;
+  if (prev && typeof prev.focus === "function" && prev.isConnected) {
+    try {
+      prev.focus();
+    } catch (error) {}
+  }
   resolve(wants_text ? (result === true ? ($("modal-input").value || "").trim() : null) : result);
 }
 

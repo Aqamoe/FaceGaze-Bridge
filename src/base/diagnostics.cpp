@@ -252,22 +252,32 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
     copy_if_exists(local / "calibration-default.ini", staging / "calibration-default.ini");
     copy_if_exists(local / "outputs.ini", staging / "outputs.ini");
     copy_if_exists(local / "modules.ini", staging / "modules.ini");
+    copy_if_exists(local / "settings.ini", staging / "settings.ini");
+    copy_if_exists(local / "update.ini", staging / "update.ini");
+    copy_if_exists(local / "gaze.ini", staging / "gaze.ini");
+    copy_if_exists(local / "osc_map.ini", staging / "osc_map.ini");
     copy_if_exists(local / "library.json", staging / "library.json");
     copy_if_exists(roam_appdata() / "FaceGazeBridge" / "fgb.ini", staging / "fgb.ini");
     copy_if_exists(request.exe_dir / "app.vrmanifest", staging / "app.vrmanifest");
 
-    // 预设目录：只收 ini，不收任何二进制
-    if (std::filesystem::is_directory(local / "outputs-profiles", ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(local / "outputs-profiles", ec)) {
-            if (ec) {
+    // 预设与校准存档目录：只收 ini，不收任何二进制
+    auto collect_ini_dir = [&](const std::filesystem::path& src, const char* dst_name) {
+        std::error_code dec;
+        if (!std::filesystem::is_directory(src, dec) || dec) {
+            return;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(src, dec)) {
+            if (dec) {
                 break;
             }
             std::error_code fec;
             if (entry.is_regular_file(fec) && !fec && entry.path().extension() == ".ini") {
-                copy_if_exists(entry.path(), staging / "outputs-profiles" / entry.path().filename());
+                copy_if_exists(entry.path(), staging / dst_name / entry.path().filename());
             }
         }
-    }
+    };
+    collect_ini_dir(local / "outputs-profiles", "outputs-profiles");
+    collect_ini_dir(local / "calibration-profiles", "calibration-profiles");
 
     // 崩溃转储：最多 5 份，避免诊断包过大
     if (std::filesystem::is_directory(local / "crashes", ec)) {

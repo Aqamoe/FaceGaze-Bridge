@@ -92,6 +92,8 @@ constexpr UINT kMenuShow     = 501;
 constexpr UINT kMenuEngine   = 502;
 constexpr UINT kMenuRestart  = 503;
 constexpr UINT kMenuExit     = 504;
+constexpr UINT kMenuPause    = 505;
+constexpr UINT kMenuOpenLog  = 506;
 // 单实例：第二个进程不该再开一个窗口/托盘图标，只把第一个带到前台
 constexpr wchar_t kInstanceMutex[] = L"Local\\FaceGazeBridge.Shell";
 constexpr wchar_t kRestoreMessage[] = L"FaceGazeBridge.RestoreWindow";
@@ -337,12 +339,18 @@ void trace_startup(const wchar_t* phase) {
 
 struct TrayText {
     const wchar_t* show;
+    const wchar_t* pause_resume;
+    const wchar_t* open_log;
     const wchar_t* stop;
     const wchar_t* start;
     const wchar_t* restart;
     const wchar_t* quit;
     const wchar_t* running;
     const wchar_t* stopped;
+    const wchar_t* loading;
+    const wchar_t* starting;
+    const wchar_t* wv2_failed;
+    const wchar_t* no_port;
     const wchar_t* first_hide;
     const wchar_t* engine_failed;
     const wchar_t* vmc_fallback;
@@ -352,22 +360,31 @@ struct TrayText {
 // 托盘文案跟系统 UI 语言走：它是原生外壳，拿不到页面的 localStorage 选择
 const TrayText& tray_text() {
     static const TrayText zh{
-        L"显示窗口", L"停止引擎", L"启动引擎", L"重启引擎", L"退出",
+        L"显示窗口", L"暂停 / 继续追踪", L"打开日志", L"停止引擎", L"启动引擎", L"重启引擎", L"退出",
         L"引擎运行中", L"引擎已停止",
+        L"正在加载界面", L"正在启动",
+        L"WebView2 加载器调用失败（0x%08lX）。",
+        L"8787–8796 端口都被占用了，无法启动控制面。\n请关闭占用这些端口的程序，或用 --port 指定别的起始端口。",
         L"FaceGaze Bridge 仍在托盘运行，追踪继续；右键托盘图标可以退出。",
         L"引擎启动失败，右键托盘图标查看日志或重试。",
         L"没有可用的 VRCFT 模块，已改用 VMC 输入重试。",
         L"引擎连续崩溃，已停止自动重启；右键托盘图标可查看日志并手动重试。"};
     static const TrayText en{
-        L"Show window", L"Stop engine", L"Start engine", L"Restart engine", L"Exit",
+        L"Show window", L"Pause / Resume tracking", L"Open log", L"Stop engine", L"Start engine", L"Restart engine", L"Exit",
         L"Engine running", L"Engine stopped",
+        L"Loading interface", L"Starting",
+        L"Failed to load WebView2 runtime (0x%08lX).",
+        L"Ports 8787–8796 are all in use.\nPlease close the conflicting process or pass --port to choose another starting port.",
         L"FaceGaze Bridge keeps running in the tray; tracking continues. Right-click to exit.",
         L"Engine failed to start. Right-click the tray icon to check the log or retry.",
         L"No VRCFT module available; retrying with VMC input.",
         L"The engine keeps crashing, so auto-restart is paused. Right-click the tray icon to check the log and retry."};
     static const TrayText ja{
-        L"ウィンドウを表示", L"エンジンを停止", L"エンジンを起動", L"エンジンを再起動", L"終了",
+        L"ウィンドウを表示", L"トラッキング一時停止 / 再開", L"ログを開く", L"エンジンを停止", L"エンジンを起動", L"エンジンを再起動", L"終了",
         L"エンジン稼働中", L"エンジン停止",
+        L"画面を読み込み中", L"起動中",
+        L"WebView2 ランタイムの読み込みに失敗しました（0x%08lX）。",
+        L"ポート 8787–8796 がすべて使用中です。\n使用中のアプリを閉じるか、--port で別ポートを指定してください。",
         L"FaceGaze Bridge はトレイで動作を続けます。右クリックで終了できます。",
         L"エンジンの起動に失敗しました。トレイを右クリックしてログを確認するか再試行してください。",
         L"利用できる VRCFT モジュールがないため、VMC 入力で再試行します。",
@@ -381,6 +398,73 @@ const TrayText& tray_text() {
     default:
         return en;
     }
+}
+
+std::wstring window_state_path() {
+    const std::wstring root = local_app_data();
+    return root.empty() ? std::wstring{} : (root + L"\\FaceGazeBridge\\window.ini");
+}
+
+void save_window_geometry(HWND hwnd) {
+    if (hwnd == nullptr) {
+        return;
+    }
+    const std::wstring path = window_state_path();
+    if (path.empty()) {
+        return;
+    }
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (!::GetWindowPlacement(hwnd, &wp)) {
+        return;
+    }
+    const RECT& r = wp.rcNormalPosition;
+    const int w = static_cast<int>(r.right - r.left);
+    const int h = static_cast<int>(r.bottom - r.top);
+    if (w < 200 || h < 150) {
+        return;
+    }
+    ::WritePrivateProfileStringW(L"window", L"x", std::to_wstring(r.left).c_str(), path.c_str());
+    ::WritePrivateProfileStringW(L"window", L"y", std::to_wstring(r.top).c_str(), path.c_str());
+    ::WritePrivateProfileStringW(L"window", L"w", std::to_wstring(w).c_str(), path.c_str());
+    ::WritePrivateProfileStringW(L"window", L"h", std::to_wstring(h).c_str(), path.c_str());
+    ::WritePrivateProfileStringW(L"window", L"maximized",
+                                 wp.showCmd == SW_SHOWMAXIMIZED ? L"1" : L"0", path.c_str());
+}
+
+bool load_window_geometry(int& x, int& y, int& w, int& h, bool& maximized) {
+    const std::wstring path = window_state_path();
+    if (path.empty()) {
+        return false;
+    }
+    const int saved_w = ::GetPrivateProfileIntW(L"window", L"w", 0, path.c_str());
+    const int saved_h = ::GetPrivateProfileIntW(L"window", L"h", 0, path.c_str());
+    if (saved_w < 320 || saved_h < 240) {
+        return false;
+    }
+    const int saved_x = ::GetPrivateProfileIntW(L"window", L"x", CW_USEDEFAULT, path.c_str());
+    const int saved_y = ::GetPrivateProfileIntW(L"window", L"y", CW_USEDEFAULT, path.c_str());
+    if (saved_x == CW_USEDEFAULT || saved_y == CW_USEDEFAULT) {
+        return false;
+    }
+    RECT rc{saved_x, saved_y, saved_x + saved_w, saved_y + saved_h};
+    HMONITOR mon = ::MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!::GetMonitorInfoW(mon, &mi)) {
+        return false;
+    }
+    const RECT& work = mi.rcWork;
+    const int max_w = static_cast<int>(work.right - work.left);
+    const int max_h = static_cast<int>(work.bottom - work.top);
+    w = std::min(saved_w, max_w > 0 ? max_w : saved_w);
+    h = std::min(saved_h, max_h > 0 ? max_h : saved_h);
+    x = std::clamp(saved_x, static_cast<int>(work.left),
+                   std::max(static_cast<int>(work.left), static_cast<int>(work.right) - w));
+    y = std::clamp(saved_y, static_cast<int>(work.top),
+                   std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - h));
+    maximized = ::GetPrivateProfileIntW(L"window", L"maximized", 0, path.c_str()) != 0;
+    return true;
 }
 
 void add_tray_icon() {
@@ -510,6 +594,7 @@ void hide_main_window() {
     if (g_host.hwnd == nullptr) {
         return;
     }
+    save_window_geometry(g_host.hwnd);
     ::ShowWindow(g_host.hwnd, SW_HIDE);
     // 藏起来的同时把浏览器进程收掉：否则任务管理器里看到的是"关掉的程序还在吃内存和
     // GPU"，而托盘常驻的理由只有"追踪不能停"，不包括"界面继续空转"
@@ -544,6 +629,17 @@ void handle_tray_command(UINT command) {
     switch (command) {
     case kMenuShow:
         show_main_window();
+        break;
+    case kMenuPause:
+        if (g_host.engine_alive) {
+            g_probe_worker.post_control(g_host.port, "/api/pause");
+        }
+        break;
+    case kMenuOpenLog:
+        if (!g_host.engine_log.empty()) {
+            ::ShellExecuteW(nullptr, L"open", g_host.engine_log.c_str(), nullptr, nullptr,
+                            SW_SHOWNORMAL);
+        }
         break;
     case kMenuEngine:
         if (g_host.engine_alive) {
@@ -588,6 +684,10 @@ void show_tray_menu() {
     }
     ::AppendMenuW(menu, MF_STRING, kMenuShow, text.show);
     ::SetMenuDefaultItem(menu, kMenuShow, FALSE);
+    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu, MF_STRING | (g_host.engine_alive ? 0 : MF_GRAYED), kMenuPause,
+                  text.pause_resume);
+    ::AppendMenuW(menu, MF_STRING, kMenuOpenLog, text.open_log);
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     const UINT engine_flags = MF_STRING;
     ::AppendMenuW(menu, engine_flags, kMenuEngine,
@@ -1514,6 +1614,29 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         }
         return 0;
 
+    case WM_MOVE:
+    case WM_MOVING:
+        if (g_host.controller) {
+            g_host.controller->NotifyParentWindowPositionChanged();
+        }
+        return 0;
+
+    case WM_DPICHANGED: {
+        const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+        if (suggested != nullptr) {
+            ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                           suggested->right - suggested->left,
+                           suggested->bottom - suggested->top,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (g_host.controller) {
+            RECT bounds{};
+            GetClientRect(hwnd, &bounds);
+            g_host.controller->put_Bounds(bounds);
+        }
+        return 0;
+    }
+
     case WM_TIMER:
         if (wparam == kRetryTimer && !g_host.navigated_ok) {
             navigate_once();
@@ -1579,6 +1702,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 0;
 
     case WM_CLOSE:
+        save_window_geometry(hwnd);
         // 关窗 ≠ 退出（ADR-0022）：收进托盘，追踪继续；托盘「退出」才停引擎。
         // 没有托盘图标时不能藏窗口——那会留下一个用户点不到的进程。
         if (!g_host.quitting && g_host.tray_icon) {
@@ -1689,6 +1813,13 @@ bool restore_existing_instance(const Options& options) {
         return false; // 第一个实例：继续正常启动，互斥体活着直到进程退出
     }
 
+    // --tray（SteamVR 自启动）遇到已有实例时静默退出，不广播唤醒窗口抢游戏焦点
+    if (options.tray) {
+        trace_startup(L"已有实例在运行，--tray 启动静默退出");
+        ::CloseHandle(g_host.instance_mutex);
+        g_host.instance_mutex = nullptr;
+        return true;
+    }
     // 用广播而不是 FindWindow：注册消息会送到所有顶层窗口，自家窗口认出后显示自己。
     // 这样不用先知道对方的 HWND（托盘形态下窗口可能是隐藏的，按类名找并不总是可靠）。
     if (g_host.restore_message != 0) {
@@ -1760,7 +1891,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         if (FAILED(environment_hr)) {
             trace_startup(L"WebView2 加载器调用失败");
             wchar_t message[256];
-            std::swprintf(message, 256, L"WebView2 加载器调用失败（0x%08lX）。",
+            std::swprintf(message, 256, tray_text().wv2_failed,
                           static_cast<unsigned long>(environment_hr));
             MessageBoxW(nullptr, message, kWindowTitle, MB_ICONERROR | MB_OK);
             CoUninitialize();
@@ -1812,10 +1943,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     const int work_height = static_cast<int>(work.bottom - work.top);
     const int wanted_w    = ::MulDiv(kDefaultWidthDip, static_cast<int>(dpi), 96);
     const int wanted_h    = ::MulDiv(kDefaultHeightDip, static_cast<int>(dpi), 96);
-    const int width       = std::min(wanted_w, work_width > 0 ? work_width - 80 : wanted_w);
-    const int height      = std::min(wanted_h, work_height > 0 ? work_height - 80 : wanted_h);
-    const int x           = work.left + (work_width - width) / 2;
-    const int y           = work.top + (work_height - height) / 2;
+    int width  = std::min(wanted_w, work_width > 0 ? work_width - 80 : wanted_w);
+    int height = std::min(wanted_h, work_height > 0 ? work_height - 80 : wanted_h);
+    int x      = work.left + (work_width - width) / 2;
+    int y      = work.top + (work_height - height) / 2;
+    bool start_maximized = false;
+    (void)load_window_geometry(x, y, width, height, start_maximized);
 
     g_host.hwnd = CreateWindowExW(0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW, x, y, width,
                                   height, nullptr, nullptr, module, nullptr);
@@ -1829,13 +1962,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
     apply_dark_title_bar(g_host.hwnd);
     if (!g_host.tray_mode) {
-        ShowWindow(g_host.hwnd, show_command == 0 ? SW_SHOWNORMAL : show_command);
+        const int cmd = start_maximized ? SW_SHOWMAXIMIZED
+                                        : (show_command == 0 ? SW_SHOWNORMAL : show_command);
+        ShowWindow(g_host.hwnd, cmd);
         UpdateWindow(g_host.hwnd);
-        g_host.status = L"正在加载界面";
+        g_host.status = tray_text().loading;
         SetTimer(g_host.hwnd, kLoadingTimer, kLoadingTickMs, nullptr);
         trace_startup(L"窗口已显示");
     } else {
-        g_host.status = L"正在启动";
+        g_host.status = tray_text().starting;
         trace_startup(L"托盘模式：窗口保持隐藏");
     }
     // 托盘图标两种模式都要有：发版形态下关闭窗口 = 收进托盘（ADR-0022）
@@ -1848,8 +1983,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     if (options.url.empty()) {
         const PortChoice choice = choose_engine_port(options.port);
         if (!choice.ok) {
-            report_error(L"8787–8796 端口都被占用了，无法启动控制面。\n"
-                         L"请关闭占用这些端口的程序，或用 --port 指定别的起始端口。");
+            report_error(tray_text().no_port);
             fatal = true;
         } else {
             g_host.port = choice.port;
