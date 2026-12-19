@@ -210,7 +210,7 @@ void GazeStabilizer::apply(GazeState& gaze, const FaceFrame& frame,
                 continue;
             }
         } else {
-            if (!closed) {
+            if (opened) {
                 track.blocked = false; // 真正睁开过：超时封锁解除
             }
             if (closed && !track.blocked) {

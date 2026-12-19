@@ -222,13 +222,14 @@ float rule_value(const MergeRuleDef& r, const EvalContext& c) noexcept {
 constexpr float kEyeScaleDeg = 30.0f; // 与 v2 一致：30° 视为满量程
 
 // 角度从 EvalContext::eye_look_deg 取：注视标定生效时是 GazeState 的规范角度，
-// 否则是眼睛通道的原始值（ADR-0042 P1.6）。满量程固定 30°，与 v2 的默认值一致，
-// 所以同一个用户在两套参数下看到的幅度相同。
+// 否则是眼睛通道的原始值（ADR-0042 P1.6）。满量程取自配置，未配置时回退 30°。
 float gaze_x(const EvalContext& c, bool right_eye) noexcept {
-    return clamp_sym(c.eye_look_deg(right_eye).y / kEyeScaleDeg);
+    const float scale = c.eye_full_scale_deg > 1e-3f ? c.eye_full_scale_deg : kEyeScaleDeg;
+    return clamp_sym(c.eye_look_deg(right_eye).y / scale);
 }
 float gaze_y(const EvalContext& c, bool right_eye) noexcept {
-    return clamp_sym(c.eye_look_deg(right_eye).x / kEyeScaleDeg);
+    const float scale = c.eye_full_scale_deg > 1e-3f ? c.eye_full_scale_deg : kEyeScaleDeg;
+    return clamp_sym(c.eye_look_deg(right_eye).x / scale);
 }
 
 float lid_expanded(const EvalContext& c, const EyeState& e, Shape wide) noexcept {
@@ -261,8 +262,8 @@ constexpr ParamEntry kLegacyEye[] = {
     P("RightEyeSqueeze", S(EyeSquintRight)),
     P("EyesSqueeze", (S(EyeSquintLeft) + S(EyeSquintRight)) * 0.5f),
 
-    // ---- 瞳孔 ----
-    P("EyesDilation", (c.frame.eyes.left.pupilDiameterMm + c.frame.eyes.right.pupilDiameterMm) * 0.5f),
+    // ---- 瞳孔（EyesDilation 是归一化扩张度；毫米值走 EyesPupilDiameter）----
+    P("EyesDilation", (c.frame.eyes.left.pupilDilation + c.frame.eyes.right.pupilDilation) * 0.5f),
     P("EyesPupilDiameter",
       (c.frame.eyes.left.pupilDiameterMm + c.frame.eyes.right.pupilDiameterMm) * 0.5f),
 

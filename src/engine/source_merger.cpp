@@ -89,6 +89,10 @@ void SourceMerger::rebuild_plan() {
             if (lower(entry.attribute) != kAttrNames[a]) {
                 continue;
             }
+            // 空来源列表视作未显式配置，仍保留回退到 fallback_index 的语义
+            if (entry.sources.empty()) {
+                break;
+            }
             attr_configured_[a] = true;
             for (const std::string& wanted_name : entry.sources) {
                 const std::string wanted = lower(wanted_name);
@@ -489,8 +493,9 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
             if (!gaze_candidates.empty()) {
                 if (policy_.fuse_attributes && gaze_candidates.count > 1) {
                     Vec3 dir{0.0f, 0.0f, 0.0f};
-                    float weights  = 0.0f;
-                    float conf_sum = 0.0f;
+                    float weights    = 0.0f;
+                    float conf_sum   = 0.0f;
+                    int count        = 0;
                     std::uint64_t ts = 0;
                     for (std::size_t k = 0; k < gaze_candidates.count; ++k) {
                         const int index     = gaze_candidates.items[k];
@@ -502,13 +507,14 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
                         dir = dir + src.gazeDirLocal * weight;
                         weights += weight;
                         conf_sum += src.gazeConf;
+                        ++count;
                         ts = std::max(ts, src.gazeTsNs != 0 ? src.gazeTsNs : slot_ts(index));
                         mark(index);
                     }
-                    if (weights > 0.0f) {
+                    if (weights > 0.0f && count > 0) {
                         out.gazeDirLocal    = normalize(dir);
                         out.gazePitchYawDeg = dir_to_pitch_yaw_deg(out.gazeDirLocal);
-                        out.gazeConf        = clamp01(conf_sum / weights);
+                        out.gazeConf        = clamp01(conf_sum / static_cast<float>(count));
                         out.gazeTsNs        = ts;
                         out.gazeSource      = kInvalidSource;
                         out.gazeValid       = true;
@@ -527,7 +533,7 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
                     }
                 }
             }
-            out.valid = out.opennessValid || out.pupilValid;
+            out.valid = out.opennessValid || out.pupilValid || out.gazeValid;
         };
         merge_side(false, eye_left);
         merge_side(true, eye_right);

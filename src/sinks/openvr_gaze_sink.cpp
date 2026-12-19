@@ -130,6 +130,7 @@ bool OpenVrGazeSink::open_shm() noexcept {
 
 void OpenVrGazeSink::close_shm() noexcept {
 #ifdef _WIN32
+    std::lock_guard<std::mutex> lock(mutex_);
     if (shm_ != nullptr) {
         ::UnmapViewOfFile(shm_);
         shm_ = nullptr;
@@ -152,6 +153,9 @@ void OpenVrGazeSink::write_disabled_shm() noexcept {
 }
 
 bool OpenVrGazeSink::start() {
+    if (started_) {
+        return true;
+    }
     if (config_.rate_hz < 1 || config_.rate_hz > 120) {
         FGB_ERROR(kTag, "OpenVR 帧率必须在 1..120 Hz，当前 %d", config_.rate_hz);
         return false;
@@ -162,11 +166,11 @@ bool OpenVrGazeSink::start() {
     }
     interval_ns_ = 1'000'000'000ull / static_cast<std::uint64_t>(config_.rate_hz);
     throttle_.reset();
-    started_ = true;
     enabled_flag_.store(config_.enabled, std::memory_order_release);
     submitting_flag_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        started_        = true;
         status_         = OpenVrSinkStatus{};
         status_.enabled = config_.enabled;
         status_.reason  = config_.enabled ? OpenVrNoData::SteamVrNotRunning
@@ -188,7 +192,10 @@ void OpenVrGazeSink::stop() noexcept {
     if (monitor_thread_.joinable()) {
         monitor_thread_.join();
     }
-    started_ = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        started_ = false;
+    }
     submitting_flag_.store(false, std::memory_order_release);
     steamvr_quit_seen_.store(false, std::memory_order_release);
     write_disabled_shm();
@@ -216,7 +223,6 @@ void OpenVrGazeSink::set_config(const OpenVrSinkConfig& config) noexcept {
     if (!config.enabled) {
         disabled_shm_dirty_.store(true, std::memory_order_release);
         submitting_flag_.store(false, std::memory_order_release);
-        write_disabled_shm();
     } else {
         disabled_shm_dirty_.store(true, std::memory_order_release);
     }
@@ -240,7 +246,23 @@ SinkStats OpenVrGazeSink::stats() const noexcept {
 
 OpenVrSinkStatus OpenVrGazeSink::status() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    return status_;
+    OpenVrSinkStatus out = status_;
+    // 禁用态 submit() 走零锁快返，这里仍补读实时探测状态，让界面能看到驱动是否就绪
+    if (!out.enabled) {
+        out.steamvr_running   = steamvr_running_.load(std::memory_order_acquire);
+        out.driver_registered = driver_registered_.load(std::memory_order_acquire);
+        if (started_ && shm_ != nullptr && openvr_gaze::shm_header_valid(*shm_)) {
+            const std::uint64_t hb = shm_->heartbeat_qpc.load(std::memory_order_acquire);
+            out.driver_loaded      = hb != 0 && qpc_elapsed_ms(hb, qpc_now()) <= kDriverHeartbeatMs;
+            out.hmd_attached       = out.driver_loaded &&
+                                     shm_->hmd_attached.load(std::memory_order_acquire) != 0;
+            out.native_gaze        = (out.driver_loaded &&
+                                      shm_->native_active.load(std::memory_order_acquire) != 0) ||
+                                     client_native_gaze_.load(std::memory_order_acquire);
+            out.driver_submitted   = shm_->submitted_frames.load(std::memory_order_relaxed);
+        }
+    }
+    return out;
 }
 
 void OpenVrGazeSink::trigger_probe() noexcept {

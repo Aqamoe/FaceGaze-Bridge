@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -43,9 +44,9 @@ public:
     SourceStats stats() const noexcept override;
     std::optional<ModuleRuntimeStatus> module_status() const override;
 
-    const std::string& last_error() const noexcept { return last_error_; }
+    std::string last_error() const;
     const std::string& mapping_name() const noexcept { return mapping_name_; }
-    std::uint32_t host_pid() const noexcept { return pid_; }
+    std::uint32_t host_pid() const noexcept { return pid_.load(std::memory_order_acquire); }
 
 private:
     bool spawn();
@@ -61,17 +62,20 @@ private:
     void schedule_restart();
     void restart_worker();
 
+    void set_last_error(std::string text);
+
     NativeHostConfig config_;
     std::string mapping_name_;
+    mutable std::mutex state_mutex_;
     std::string last_error_;
 
     void* process_ = nullptr; // HANDLE
     void* job_     = nullptr; // HANDLE
     void* mapping_ = nullptr; // HANDLE
     void* view_    = nullptr; // FgbNativeHostBlockV1*
-    std::uint32_t pid_ = 0;
-    bool started_      = false;
-    bool exited_       = false;
+    std::atomic<std::uint32_t> pid_{0};
+    std::atomic<bool> started_{false};
+    std::atomic<bool> exited_{false};
     std::uint64_t last_sequence_ = 0;
     std::uint64_t last_heartbeat_ns_ = 0;
     std::uint32_t last_log_sequence_ = 0;
@@ -79,7 +83,7 @@ private:
     // "holding last frame" 每帧刷一遍，宿主这条路径以前是 1:1 直转。
     log::RepetitionGate log_gate_;
     std::atomic<std::uint64_t> frames_{0};
-    std::uint32_t capabilities_ = 0;
+    std::atomic<std::uint32_t> capabilities_{0};
     std::atomic<bool> restarting_{false};
     std::atomic<bool> stopping_{false};
     std::atomic<int> restarts_{0};

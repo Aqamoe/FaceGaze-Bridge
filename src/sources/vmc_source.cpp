@@ -104,9 +104,10 @@ void VmcSource::handle_message(const osc::MessageView& message) noexcept {
                 ok = ok && message.get_float(i + 1, v[i]);
             }
             if (ok) {
-                // Unity (x, y, z) → OpenXR (x, y, -z)
+                // Unity 左手系 (x, y, z) → OpenXR 右手系 (x, y, -z)
+                // 绕 Z 反射 S=diag(1,1,-1) 对四元数的共轭作用是 (-qx, -qy, +qz, +qw)
                 pending_.headPosLocal      = {v[0], v[1], -v[2]};
-                pending_.headRotLocal      = {v[3], v[4], -v[5], v[6]};
+                pending_.headRotLocal      = {-v[3], -v[4], v[5], v[6]};
                 pending_.hasHeadPose       = true;
             }
         }
@@ -148,6 +149,9 @@ void VmcSource::handle_apply() noexcept {
             pending_.add_channel(channel::kExpression);
             break;
         }
+    }
+    if (pending_.eyes.left.valid || pending_.eyes.right.valid) {
+        pending_.add_channel(channel::kEyes);
     }
     if (pending_.hasHeadPose) {
         pending_.add_channel(channel::kHead);

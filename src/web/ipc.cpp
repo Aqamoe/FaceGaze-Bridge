@@ -514,6 +514,7 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
     bool ok                 = false;
     std::string error;
     bool modules_touched    = false;
+    bool modules_auto_select = true;
     bool modules_dirty_only = false;
     bool library_touched    = false;
     bool calibration_changed = false;
@@ -1241,6 +1242,7 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         } else if (ctx_.modules->set_active(id)) {
             ctx_.active_module_id = ctx_.modules->active_id();
             modules_touched       = true;
+            modules_auto_select   = false;
             modules_message       = "启动模块已更新（重启引擎后生效）";
             ok                    = true;
         } else {
@@ -1256,6 +1258,7 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         } else if (ctx_.modules->set_enabled(id, enabled)) {
             ctx_.active_module_id = ctx_.modules->active_id();
             modules_touched       = true;
+            modules_auto_select   = false;
             modules_message       = enabled ? "模块已启用" : "模块已停用";
             ok                    = true;
         } else {
@@ -2155,7 +2158,7 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
     }
 
     if (modules_touched) {
-        after_module_change(ok, ok ? modules_message : error);
+        after_module_change(ok, ok ? modules_message : error, modules_auto_select);
     } else if (modules_dirty_only && ok) {
         std::string message;
         build_modules(message);

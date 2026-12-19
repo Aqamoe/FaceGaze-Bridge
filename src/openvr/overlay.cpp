@@ -4,6 +4,7 @@
 #include "openvr/client_runtime.hpp"
 #include "openvr/steamvr.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -220,17 +221,23 @@ bool Dots::show(std::size_t index, float yaw_deg, float pitch_deg, float radius_
         error = "overlay 未就绪";
         return false;
     }
-    const float yaw   = yaw_deg * 3.14159265358979323846f / 180.0f;
-    const float pitch = pitch_deg * 3.14159265358979323846f / 180.0f;
-    const float dist  = distance_m > 0.1f ? distance_m : 1.5f;
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const float yaw_clamped   = std::clamp(yaw_deg, -85.0f, 85.0f);
+    const float pitch_clamped = std::clamp(pitch_deg, -85.0f, 85.0f);
+    const float yaw           = yaw_clamped * kDegToRad;
+    const float pitch         = pitch_clamped * kDegToRad;
+    const float cos_yaw       = std::max(0.05f, std::cos(yaw));
+    const float dist          = distance_m > 0.1f ? distance_m : 1.5f;
 
-    // 头显坐标系：+x 右、+y 上、-z 前（与 gazeDirLocal 同一套）
+    // 头显坐标系：+x 右、+y 上、-z 前（与 gazeDirLocal 同一套）。
+    // pitch_yaw_deg_to_dir 射线与 z=-dist 平面相交时 y = tan(pitch)/cos(yaw)*dist，
+    // 漏除 cos(yaw) 会让外圈对角标定点系统性偏低。
     vr::HmdMatrix34_t transform{};
     transform.m[0][0] = 1.0f;
     transform.m[1][1] = 1.0f;
     transform.m[2][2] = 1.0f;
     transform.m[0][3] = std::tan(yaw) * dist;
-    transform.m[1][3] = std::tan(pitch) * dist;
+    transform.m[1][3] = (std::tan(pitch) / cos_yaw) * dist;
     transform.m[2][3] = -dist;
 
     // 角半径 → 物理宽度：宽度 = 2·d·tan(r)，这样换个距离看起来一样大

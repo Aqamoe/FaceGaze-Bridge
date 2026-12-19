@@ -76,10 +76,14 @@ void FaceFilter::set_config(const OneEuroConfig& config) noexcept {
 }
 
 void FaceFilter::set_enabled(bool enabled) noexcept {
-    const bool was = enabled_.exchange(enabled, std::memory_order_relaxed);
-    if (!was && enabled) {
-        // 重新开启时清空历史，否则会朝着很久以前的状态收敛，画面会"甩"一下
+    if (!enabled) {
+        enabled_.store(false, std::memory_order_release);
+        return;
+    }
+    // 先复位状态再放开开关，避免跨线程调用时 process() 读到复位前的旧历史
+    if (!enabled_.load(std::memory_order_acquire)) {
         reset();
+        enabled_.store(true, std::memory_order_release);
     }
 }
 
@@ -101,8 +105,12 @@ void FaceFilter::process(FaceFrame& frame) noexcept {
         set_config(config_);
     }
 
-    for (std::size_t i = 0; i < kShapeCount; ++i) {
-        frame.shapes[i] = shapes_[i].filter(frame.shapes[i]);
+    if (frame.has_channel(channel::kExpression)) {
+        for (std::size_t i = 0; i < kShapeCount; ++i) {
+            if (frame.shapeValid[i] != 0) {
+                frame.shapes[i] = shapes_[i].filter(frame.shapes[i]);
+            }
+        }
     }
 
     EyeState& l = frame.eyes.left;
@@ -118,7 +126,7 @@ void FaceFilter::process(FaceFrame& frame) noexcept {
     // 顺带的效果：这段时间头像的 eye look 也不动。眼睑是闭着的，眼睛本身看不见，
     // 所以这比"眼睛在闭着的眼皮底下乱窜"更接近真实。
     const auto filter_eye = [this](OneEuroFilter& fx, OneEuroFilter& fy, EyeState& eye) {
-        if (!eye.gazeValid) {
+        if (!eye.valid || !eye.gazeValid) {
             return;
         }
         const bool blinking = blink_gate_ > 0.0f && eye.opennessValid &&
@@ -138,17 +146,17 @@ void FaceFilter::process(FaceFrame& frame) noexcept {
     filter_eye(gaze_left_x_, gaze_left_y_, l);
     filter_eye(gaze_right_x_, gaze_right_y_, r);
 
-    if (l.opennessValid) {
+    if (l.valid && l.opennessValid) {
         l.openness = openness_left_.filter(l.openness);
     }
-    if (r.opennessValid) {
+    if (r.valid && r.opennessValid) {
         r.openness = openness_right_.filter(r.openness);
     }
 
-    if (l.pupilValid) {
+    if (l.valid && l.pupilValid) {
         l.pupilDiameterMm = pupil_left_.filter(l.pupilDiameterMm);
     }
-    if (r.pupilValid) {
+    if (r.valid && r.pupilValid) {
         r.pupilDiameterMm = pupil_right_.filter(r.pupilDiameterMm);
     }
 }

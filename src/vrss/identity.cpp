@@ -245,8 +245,9 @@ bool parse_identity_env_text(std::string_view text, std::uint32_t& out) {
         at   = 2;
     }
     try {
-        const unsigned long value = std::stoul(trimmed.substr(at), nullptr, base);
-        if (value > 0xFFFFul) {
+        std::size_t pos = 0;
+        const unsigned long value = std::stoul(trimmed.substr(at), &pos, base);
+        if (pos != trimmed.size() - at || value > 0xFFFFul) {
             return false;
         }
         out = static_cast<std::uint32_t>(value);
@@ -302,7 +303,11 @@ bool clear_persistent_identity(std::string& error) {
 #ifdef _WIN32
     error.clear();
     const Marker marker = read_marker();
-    if (marker.valid) {
+    if (!marker.valid) {
+        // 没有 FGB 写入标记时绝不碰用户自己配置的环境变量（identity.hpp 契约）
+        return true;
+    }
+    {
         std::wstring vendor, product;
         const bool has_vendor  = read_user_env(kVendorName, vendor);
         const bool has_product = read_user_env(kProductName, product);

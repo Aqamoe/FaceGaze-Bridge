@@ -1,5 +1,6 @@
 #include "base/json_value.hpp"
 
+#include <cmath>
 #include <cstdlib>
 
 namespace fgb::json {
@@ -195,7 +196,7 @@ private:
         const std::string token{text_.substr(begin, pos_ - begin)};
         char* end = nullptr;
         const double value = std::strtod(token.c_str(), &end);
-        if (end == nullptr || *end != '\0') {
+        if (end == nullptr || *end != '\0' || !std::isfinite(value)) {
             return fail("数字格式不合法");
         }
         out.kind   = Value::Type::Number;

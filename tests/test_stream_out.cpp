@@ -53,9 +53,11 @@ GazeState sample_gaze() {
     gaze.right_valid     = true;
     gaze.left_dir_local  = Vec3{0.02f, 0.1f, -0.99f};
     gaze.right_dir_local = Vec3{-0.02f, 0.1f, -0.99f};
-    gaze.point2d_valid   = true;
-    gaze.left_point_2d   = Vec2{0.4f, 0.6f};
-    gaze.right_point_2d  = Vec2{0.45f, 0.55f};
+    gaze.point2d_valid     = true;
+    gaze.left_point_valid  = true;
+    gaze.right_point_valid = true;
+    gaze.left_point_2d     = Vec2{0.4f, 0.6f};
+    gaze.right_point_2d    = Vec2{0.45f, 0.55f};
     gaze.capture_ts_ns   = 999;
     gaze.source          = 2;
     gaze.source_mask     = 0b1010;
@@ -172,6 +174,26 @@ FGB_TEST(ws_json_can_send_all_shapes) {
     const std::string text =
         WsJsonSink::build_json(frame, sample_gaze(), 1'500'000'000ULL, 7, "test", true, 0.01f);
     FGB_CHECK(text.find("\"BrowInnerUpLeft\":0.000") != std::string::npos);
+}
+
+FGB_TEST(ws_json_emits_per_eye_point_ok) {
+    FaceFrame frame = sample_frame();
+    GazeState gaze  = sample_gaze();
+    gaze.left_point_valid  = true;
+    gaze.right_point_valid = false;
+    gaze.point2d_valid     = false;
+
+    const std::string text =
+        WsJsonSink::build_json(frame, gaze, 1'500'000'000ULL, 7, "test", false, 0.01f);
+    const std::size_t gaze_pos  = text.find("\"gaze\":{");
+    FGB_CHECK(gaze_pos != std::string::npos);
+    const std::size_t left_pos  = text.find("\"left\":{", gaze_pos);
+    const std::size_t right_pos = text.find("\"right\":{", gaze_pos);
+    FGB_CHECK(left_pos != std::string::npos);
+    FGB_CHECK(right_pos != std::string::npos && right_pos > left_pos);
+    FGB_CHECK(text.substr(left_pos, right_pos - left_pos).find("\"point_ok\":1") !=
+              std::string::npos);
+    FGB_CHECK(text.substr(right_pos).find("\"point_ok\":0") != std::string::npos);
 }
 
 FGB_TEST(sink_throttle_hits_non_tick_aligned_rates) {

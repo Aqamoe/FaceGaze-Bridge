@@ -279,7 +279,7 @@ bool field_number(std::string_view text, std::string_view key, double& out) {
     const std::string buffer{text.substr(pos, 32)};
     char* stop         = nullptr;
     const double value = std::strtod(buffer.c_str(), &stop);
-    if (stop == buffer.c_str()) {
+    if (stop == buffer.c_str() || !std::isfinite(value)) {
         return false;
     }
     out = value;

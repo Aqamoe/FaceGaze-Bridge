@@ -452,7 +452,7 @@ bool NativeModuleSource::start() {
     }
     library_ = ::LoadLibraryW(config_.dll.c_str());
     if (library_ == nullptr) {
-        last_error_ = "加载模块 DLL 失败（错误码 " + std::to_string(::GetLastError()) + "）";
+        set_last_error("加载模块 DLL 失败（错误码 " + std::to_string(::GetLastError()) + "）");
         return false;
     }
 
@@ -463,20 +463,20 @@ bool NativeModuleSource::start() {
         // v1 已移除：旧 DLL 的 fgb_module_query 不再被接受，这里说清楚怎么修。
         const bool legacy = ::GetProcAddress(static_cast<HMODULE>(library_),
                                              "fgb_module_query") != nullptr;
-        last_error_ = legacy
-                          ? "模块用的是已移除的 ABI v1，请用当前 sdk/fgb_module_api.h 重新编译"
-                          : "模块没有导出 fgb_module_query_v2（不是 FaceGaze Bridge 原生模块）";
+        set_last_error(
+            legacy ? "模块用的是已移除的 ABI v1，请用当前 sdk/fgb_module_api.h 重新编译"
+                   : "模块没有导出 fgb_module_query_v2（不是 FaceGaze Bridge 原生模块）");
         stop();
         return false;
     }
     api_ = query(FGB_MODULE_ABI_V2);
     if (api_ == nullptr) {
-        last_error_ = "模块 ABI 版本不兼容（模块不支持 ABI v2）";
+        set_last_error("模块 ABI 版本不兼容（模块不支持 ABI v2）");
         stop();
         return false;
     }
     if (api_->abi_version != FGB_MODULE_ABI_V2) {
-        last_error_ = "模块 ABI 版本不兼容（模块自报 " + std::to_string(api_->abi_version) + "）";
+        set_last_error("模块 ABI 版本不兼容（模块自报 " + std::to_string(api_->abi_version) + "）");
         stop();
         return false;
     }
@@ -484,19 +484,19 @@ bool NativeModuleSource::start() {
     // 读取前按 struct_size 判断（ADR-0018 §2 的兼容规则）。
     const std::size_t min_module_size = offsetof(FgbModule, teardown) + sizeof(void*);
     if (api_->struct_size < min_module_size) {
-        last_error_ = "模块结构过小（struct_size=" + std::to_string(api_->struct_size) +
-                      "），请用当前 SDK 头重新编译";
+        set_last_error("模块结构过小（struct_size=" + std::to_string(api_->struct_size) +
+                       "），请用当前 SDK 头重新编译");
         stop();
         return false;
     }
     if (api_->initialize == nullptr || api_->update == nullptr) {
-        last_error_ = "模块缺少 initialize/update 回调";
+        set_last_error("模块缺少 initialize/update 回调");
         stop();
         return false;
     }
     if ((api_->capabilities &
          (FGB_CAP_EYES | FGB_CAP_EXPRESSION | FGB_CAP_HEAD | FGB_CAP_GAZE)) == 0) {
-        last_error_ = "模块没有声明任何能力位";
+        set_last_error("模块没有声明任何能力位");
         stop();
         return false;
     }
@@ -537,12 +537,13 @@ bool NativeModuleSource::start() {
     }
     self_        = self;
     initialized_ = true;
+    capabilities_.store(api_->capabilities, std::memory_order_release);
     alive_.store(true, std::memory_order_release);
     FGB_INFO(kTag, "原生模块已加载：%s (%s)", config_.module_name.c_str(),
              api_->id != nullptr ? api_->id : config_.module_id.c_str());
     return true;
 #else
-    last_error_ = "当前平台不支持原生模块";
+    set_last_error("当前平台不支持原生模块");
     return false;
 #endif
 }
@@ -556,6 +557,7 @@ void NativeModuleSource::stop() noexcept {
     initialized_ = false;
     self_        = nullptr;
     api_         = nullptr;
+    capabilities_.store(0, std::memory_order_release);
     alive_.store(false, std::memory_order_release);
     has_frame_ = false;
     placeholder_frames_  = 0;
@@ -564,8 +566,11 @@ void NativeModuleSource::stop() noexcept {
     range_warned_        = false;
     capability_warned_   = false;
     // 重新加载的模块是新一轮，别让它继承上一轮的折叠窗口
-    log_gate_.reset();
-    report_gate_.reset();
+    {
+        std::lock_guard<std::mutex> lock(error_mutex_);
+        log_gate_.reset();
+        report_gate_.reset();
+    }
 #ifdef _WIN32
     if (library_ != nullptr) {
         ::FreeLibrary(static_cast<HMODULE>(library_));
@@ -614,7 +619,7 @@ std::optional<ModuleRuntimeStatus> NativeModuleSource::module_status() const {
     status.alive        = alive_.load(std::memory_order_acquire);
     status.frames       = stats().frames;
     status.restarts     = restarts_.load(std::memory_order_acquire);
-    status.capabilities = api_ != nullptr ? api_->capabilities : 0;
+    status.capabilities = capabilities_.load(std::memory_order_acquire);
     status.error        = last_error();
     return status;
 }

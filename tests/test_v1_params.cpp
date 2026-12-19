@@ -521,3 +521,47 @@ FGB_TEST(parse_avatar_id_from_log_rejects_junk) {
     FGB_CHECK(!parse_avatar_id_from_log("Saving Avatar Data:avtr_xyz", id));
     FGB_CHECK(!parse_avatar_id_from_log("Saving Avatar Data:local:alice", id));
 }
+
+FGB_TEST(v1_and_v2_pupil_dilation_uses_normalized_value) {
+    FaceFrame frame = make_frame();
+    frame.eyes.left.pupilDiameterMm  = 6.0f;
+    frame.eyes.right.pupilDiameterMm = 6.0f;
+    frame.eyes.left.pupilDilation    = 0.3f;
+    frame.eyes.right.pupilDilation   = 0.5f;
+    const EvalContext ctx{frame};
+
+    bool found = false;
+    FGB_CHECK(std::fabs(value_of("PupilDilation", ctx, found) - 0.4f) < 1e-5f);
+    FGB_CHECK(found);
+    FGB_CHECK(std::fabs(value_of("EyesDilation", ctx, found) - 0.4f) < 1e-5f);
+    FGB_CHECK(found);
+}
+
+FGB_TEST(v1_eye_gaze_respects_custom_full_scale_deg) {
+    FaceFrame frame = make_frame();
+    frame.eyes.left.gazePitchYawDeg  = {0.0f, 15.0f};
+    frame.eyes.right.gazePitchYawDeg = {0.0f, 15.0f};
+    const EvalContext ctx{frame, 45.0f};
+
+    bool found = false;
+    FGB_CHECK(std::fabs(value_of("LeftEyeX", ctx, found) - (15.0f / 45.0f)) < 1e-5f);
+    FGB_CHECK(found);
+    FGB_CHECK(std::fabs(value_of("EyesX", ctx, found) - (15.0f / 45.0f)) < 1e-5f);
+    FGB_CHECK(found);
+}
+
+FGB_TEST(router_fallback_honors_custom_v2_prefix_and_clear_resets_count) {
+    ParamRouter router;
+    router.use_fallback("Custom/v2/");
+    bool found = false;
+    const std::size_t v2_jaw = flat_index_of(kV2BaseGroup, "JawOpen", ParamKind::Float, found);
+    FGB_CHECK(found);
+    FGB_CHECK(router.address(v2_jaw) == "/avatar/parameters/Custom/v2/JawOpen");
+
+    AvatarConfig cfg;
+    cfg.params.push_back({"/avatar/parameters/FT/v2/EyeLidLeft", ParamKind::Float});
+    router.bind(cfg);
+    FGB_CHECK(router.param_count() == 1);
+    router.clear();
+    FGB_CHECK(router.param_count() == 0);
+}

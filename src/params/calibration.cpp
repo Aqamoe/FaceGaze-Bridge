@@ -371,8 +371,10 @@ void sanitize_curve(CurveShape& curve) noexcept {
     // 先夹 y，再排序：排序之后再锚定首尾，保证端点一定是 (0,0)/(1,1)——
     // 端点自由移动会让"最高只能到 0.8"这种状态出现，而用户没有任何线索能解释它。
     for (std::size_t i = 0; i < n; ++i) {
-        curve.points[i].x = clamp01(curve.points[i].x);
-        curve.points[i].y = clamp01(curve.points[i].y);
+        const float px = std::isfinite(curve.points[i].x) ? curve.points[i].x : 0.0f;
+        const float py = std::isfinite(curve.points[i].y) ? curve.points[i].y : 0.0f;
+        curve.points[i].x = clamp01(px);
+        curve.points[i].y = clamp01(py);
     }
     std::sort(curve.points.begin(), curve.points.begin() + static_cast<std::ptrdiff_t>(n),
               [](const CurvePoint& a, const CurvePoint& b) { return a.x < b.x; });

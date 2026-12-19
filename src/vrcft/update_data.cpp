@@ -33,13 +33,13 @@ Quat euler_deg_to_quat(float yaw_deg, float pitch_deg, float roll_deg) noexcept 
     const float cp = std::cos(hp), sp = std::sin(hp);
     const float cr = std::cos(hr), sr = std::sin(hr);
 
-    // Y * X * Z 顺序（Unity 的欧拉约定），再翻 Z 轴进右手系
+    // Y * X * Z 顺序（Unity 左手系欧拉约定）；沿 Z 反射 S=diag(1,1,-1) 转右手系，
+    // 四元数共轭变换为 (-qx, -qy, +qz, +qw)
     Quat q;
     q.w = cy * cp * cr + sy * sp * sr;
-    q.x = cy * sp * cr + sy * cp * sr;
-    q.y = sy * cp * cr - cy * sp * sr;
+    q.x = -(cy * sp * cr + sy * cp * sr);
+    q.y = -(sy * cp * cr - cy * sp * sr);
     q.z = cy * cp * sr - sy * sp * cr;
-    q.z = -q.z;
     return q;
 }
 

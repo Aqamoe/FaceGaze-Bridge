@@ -51,7 +51,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "runtime\openvr-driver\bin\win64\driver_fgb_eye.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+; SteamVR 运行中可能锁住驱动 DLL，允许延迟替换避免静默自动更新整包回滚
+Source: "{#DistDir}\runtime\openvr-driver\bin\win64\driver_fgb_eye.dll"; DestDir: "{app}\runtime\openvr-driver\bin\win64"; Flags: ignoreversion restartreplace
 
 [Icons]
 Name: "{autoprograms}\FaceGaze Bridge"; Filename: "{app}\FaceGaze Bridge.exe"
@@ -100,6 +102,7 @@ begin
       Break;
     Sleep(200);
   end;
+  Sleep(1000);
 end;
 
 // 模块宿主与 VRSS provider 是独立进程，不保证和外壳同一时刻消失；RestartManager
@@ -117,6 +120,8 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM fgb-vrss-provider.exe', '',
        SW_HIDE, ewWaitUntilTerminated, code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM fgb-cli.exe', '',
+       SW_HIDE, ewWaitUntilTerminated, code);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM VRCFaceTracking.ModuleProcess.exe', '',
        SW_HIDE, ewWaitUntilTerminated, code);
   Sleep(500);
 end;

@@ -47,6 +47,16 @@ void GazeNormalizer::apply(GazeState& gaze, std::uint64_t now_ns) const noexcept
     if (gaze.right_valid && !fresh(right_ts, now_ns, kStaleLimitNs)) {
         gaze.right_valid = false;
     }
+    // 方向过期后同步更新合并方向与 gaze.valid，避免消费端长期复用陈旧注视向量
+    if (!gaze.left_valid && !gaze.right_valid) {
+        gaze.valid = false;
+    } else if (gaze.valid && (gaze.left_valid != gaze.right_valid)) {
+        const Vec3 live_dir = gaze.left_valid ? gaze.left_dir_local : gaze.right_dir_local;
+        gaze.dir_local      = normalize(live_dir);
+        const Vec2 py       = dir_to_pitch_yaw_deg(gaze.dir_local);
+        gaze.pitch_deg      = py.x;
+        gaze.yaw_deg        = py.y;
+    }
 
     // 3) 单眼点镜像：消费端（VRSS 的 validMask、光标）要两眼都在，否则会停发。
     //    只镜像点、不镜像方向——方向关系到聚散，凭一眼编另一眼会让 vergence 变假。

@@ -1,5 +1,6 @@
 ﻿#include "config/ini.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -148,7 +149,7 @@ float parse_float(std::string_view text, float fallback) noexcept {
     const std::string buffer{text};
     char* end = nullptr;
     const double value = std::strtod(buffer.c_str(), &end);
-    if (end == buffer.c_str()) {
+    if (end == buffer.c_str() || !std::isfinite(value)) {
         return fallback;
     }
     return static_cast<float>(value);

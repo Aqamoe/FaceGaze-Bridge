@@ -182,7 +182,7 @@ if ($Publish) {
             (New-Object System.Text.UTF8Encoding($false)))
     }
 
-    $assets = @($setup, $runtimeZipOut, $sdkZip, $sumFile)
+    $assets = @($archives) + @($sumFile)
     & gh release view $tag --json tagName 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Write-Host "更新已有 release $tag（draft 状态不变）"
@@ -190,8 +190,11 @@ if ($Publish) {
         if ($LASTEXITCODE -ne 0) { throw "gh release upload 失败" }
         & gh release edit $tag --notes-file $notesPath
     } else {
-        & gh release create $tag @assets --draft `
-            --title "FaceGaze Bridge $Version" --notes-file $notesPath
+        $createArgs = @($tag) + $assets + @("--draft", "--title", "FaceGaze Bridge $Version", "--notes-file", $notesPath)
+        if ($Version -match '-') {
+            $createArgs += "--prerelease"
+        }
+        & gh release create @createArgs
         if ($LASTEXITCODE -ne 0) { throw "gh release create 失败" }
     }
     Write-Host "Release：https://github.com/Aqamoe/FaceGaze-Bridge/releases/tag/$tag"

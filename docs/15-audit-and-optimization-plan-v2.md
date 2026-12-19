@@ -1,6 +1,6 @@
 # 15 · 全栈代码审计、问题清单与分批优化方案（v2）
 
-- 状态：**进行中（Batch 1 已完成，待推进 Batch 2）**
+- 状态：**进行中（Batch 1、Batch 2A 已完成，正在推进 Batch 2B）**
 - 审计基线：HEAD `723e0a8`（已同步云端 `origin/main` `8b4c311` / tag `v1.4.6`，工作区干净）
 - 关联文档：[10-security-review.md](10-security-review.md)、[11-regression-2026-10-30.md](11-regression-2026-10-30.md)、[14-audit-and-optimization-plan.md](14-audit-and-optimization-plan.md)
 
@@ -98,5 +98,5 @@
 | 批次 | 状态 | 备注 |
 |---|---|---|
 | **Batch 1** | **已完成** | Debug + Release 零告警（`/WX`），`fgb-tests.exe` 双配置全绿（`423 个用例，0 个失败用例，0 处断言失败`；Release 五路扇出 14.7 µs），`node --check ui/*.js`、`probe_update.py`、`probe_calibration_profiles.py` 全部通过 |
-| **Batch 2** | 待开始 | Batch 1 验收提交后推进 |
+| **Batch 2** | 进行中（**2A 已完成** / 2B 待推进） | Batch 2A：Debug + Release 零告警（`/WX`），`fgb-tests.exe` 双配置全绿（`436 个用例，0 个失败用例，0 处断言失败`；Release 五路扇出 13.0 µs），`packaging/{release.ps1,facegazebridge.iss}` UTF-8 BOM 保留 |
 | **Batch 3** | 待开始 | Batch 2 验收提交后推进 |

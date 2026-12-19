@@ -137,9 +137,15 @@ bool Engine::start() {
             FGB_ERROR(kTag, "source '%s' 启动失败（其余输入继续运行）", source->name());
         }
     }
-    for (auto& sink : sinks_) {
-        if (!sink->start()) {
-            FGB_ERROR(kTag, "sink '%s' 启动失败", sink->name());
+    for (std::size_t i = 0; i < sinks_.size(); ++i) {
+        if (!sinks_[i]->start()) {
+            FGB_ERROR(kTag, "sink '%s' 启动失败", sinks_[i]->name());
+            for (std::size_t j = i; j > 0; --j) {
+                sinks_[j - 1]->stop();
+            }
+            for (auto& source : sources_) {
+                source->stop();
+            }
             return false;
         }
     }
@@ -402,6 +408,7 @@ void Engine::tick_once(std::uint64_t now_ns) {
     if (previous != 0 && now_ns > previous + 1'000'000'000ULL) {
         ++stats_.resumes;
         gaze_estimator_.reset();
+        stabilizer_.reset();
         tick_stats_.reset();
         FGB_WARN(kTag, "检测到 %.1f 秒停顿（休眠/调试），已复位注视与耗时统计",
                  static_cast<double>(now_ns - previous) / 1'000'000'000.0);
@@ -424,12 +431,13 @@ void Engine::tick_once(std::uint64_t now_ns) {
     // 参数会显得又慢又迟钝，而且很难看出是这里的锅。
     FaceFrame merged;
     if (merger_.poll(now_ns, merged)) {
+        // 先赋序列号再跑处理器，确保 PreviewTap 记录到的序列号在原生源上也正常递增
+        merged.publishTsNs = now_ns;
+        merged.sequence    = ++sequence_;
         for (auto& processor : processors_) {
             processor->process(merged);
         }
-        merged.publishTsNs = now_ns;
-        merged.sequence    = ++sequence_;
-        last_frame_        = merged;
+        last_frame_ = merged;
         snapshot_.publish(last_frame_);
         last_gaze_ = compute_gaze(last_frame_, now_ns);
         gaze_estimator_.update(last_frame_, last_gaze_, now_ns);

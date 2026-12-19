@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -218,7 +219,7 @@ void Session::finish(std::uint64_t /*now_ns*/) noexcept {
     if (branch_ == GazeSourceKind::points) {
         std::array<std::array<float, 4>, 2> bounds{};
         for (auto& eye : bounds) {
-            eye = {1.0f, 0.0f, 1.0f, 0.0f}; // min_x, max_x, min_y, max_y
+            eye = {FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX}; // min_x, max_x, min_y, max_y
         }
         bool any = false;
         for (std::size_t i = 0; i < kTargetCount; ++i) {
@@ -292,7 +293,7 @@ void Session::tick(std::uint64_t now_ns, const GazeState& gaze) noexcept {
     }
 
     // 目标切换后的静置期：人还在看过去，先不采
-    if (now_ns > target_started_ns_ && now_ns - target_started_ns_ < kSettleNs) {
+    if (now_ns >= target_started_ns_ && now_ns - target_started_ns_ < kSettleNs) {
         status_.message = "看住圆点…";
         return;
     }

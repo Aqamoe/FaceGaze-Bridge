@@ -651,10 +651,10 @@ void IpcServer::poll_picker() {
 }
 
 
-void IpcServer::after_module_change(bool ok, const std::string& message) {
+void IpcServer::after_module_change(bool ok, const std::string& message, bool auto_select_if_empty) {
     if (ctx_.modules != nullptr) {
         ctx_.modules->rescan();
-        if (ok && ctx_.modules->active_id().empty()) {
+        if (ok && auto_select_if_empty && ctx_.modules->active_id().empty()) {
             for (const vrcft::ModuleInfo& module : ctx_.modules->modules()) {
                 if (module.enabled && !module.broken && ctx_.modules->set_active(module.id)) {
                     break;

@@ -173,9 +173,9 @@ void VmcSink::submit(const FaceFrame& frame, const GazeState&, std::uint64_t now
     }
 
     if (ok && config_.send_head_pose && frame.has_channel(channel::kHead)) {
-        // Unity 左手系：OpenXR 的 z 取反，四元数同理（与输入侧的换算互逆）
+        // Unity 左手系：沿 Z 反射与 OpenXR 右手系互逆，四元数共轭变换为 (-qx, -qy, +qz, +qw)
         const float head[7] = {frame.headPosLocal.x, frame.headPosLocal.y, -frame.headPosLocal.z,
-                               frame.headRotLocal.x, frame.headRotLocal.y, -frame.headRotLocal.z,
+                               -frame.headRotLocal.x, -frame.headRotLocal.y, frame.headRotLocal.z,
                                frame.headRotLocal.w};
         bool changed = force || !has_last_head_;
         for (int i = 0; i < 7 && !changed; ++i) {

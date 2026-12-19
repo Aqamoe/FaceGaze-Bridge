@@ -77,8 +77,8 @@ constexpr ParamEntry kComposite[] = {
     P("EyeRightX", eye_x(c, true)),
     P("EyeRightY", eye_y(c, true)),
 
-    // ---- 瞳孔 ----
-    P("PupilDilation", (c.frame.eyes.left.pupilDiameterMm + c.frame.eyes.right.pupilDiameterMm) * 0.5f),
+    // ---- 瞳孔（PupilDilation 是归一化值；毫米值走下方 PupilDiameter*）----
+    P("PupilDilation", (c.frame.eyes.left.pupilDilation + c.frame.eyes.right.pupilDilation) * 0.5f),
     P("PupilDiameterLeft", c.frame.eyes.left.pupilDiameterMm * 0.1f),
     P("PupilDiameterRight", c.frame.eyes.right.pupilDiameterMm * 0.1f),
     P("PupilDiameter",

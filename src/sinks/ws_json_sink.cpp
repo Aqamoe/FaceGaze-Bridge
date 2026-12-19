@@ -107,9 +107,9 @@ void WsJsonSink::build_json_into(std::string& out, const FaceFrame& frame, const
         writer.obj_end();
     };
     write_gaze_eye("left", gaze.left_valid, gaze.left_dir_local, gaze.left_point_2d,
-                   gaze.point2d_valid);
+                   gaze.left_point_valid);
     write_gaze_eye("right", gaze.right_valid, gaze.right_dir_local, gaze.right_point_2d,
-                   gaze.point2d_valid);
+                   gaze.right_point_valid);
     writer.key("dir").arr_begin();
     writer.num(gaze.dir_local.x, 3);
     writer.num(gaze.dir_local.y, 3);

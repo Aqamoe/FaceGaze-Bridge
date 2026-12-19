@@ -65,6 +65,7 @@ FGB_TEST(vrss_identity_env_text_roundtrip) {
     FGB_CHECK(value == 1);
     FGB_CHECK(!vrss::parse_identity_env_text("", value));
     FGB_CHECK(!vrss::parse_identity_env_text("0x10000", value));
+    FGB_CHECK(!vrss::parse_identity_env_text("0xFEEEjunk", value));
     FGB_CHECK(!vrss::parse_identity_env_text("abc", value));
 }
 

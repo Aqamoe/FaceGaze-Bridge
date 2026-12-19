@@ -40,7 +40,7 @@ inline float length(Vec3 v) noexcept { return std::sqrt(dot(v, v)); }
 
 inline Vec3 normalize(Vec3 v) noexcept {
     const float len = length(v);
-    if (len <= 1e-8f) {
+    if (!std::isfinite(len) || len <= 1e-8f) {
         return {0.0f, 0.0f, -1.0f};
     }
     const float inv = 1.0f / len;
@@ -67,8 +67,12 @@ inline Vec3 pitch_yaw_deg_to_dir(float pitchDeg, float yawDeg) noexcept {
     return {std::sin(y) * cp, std::sin(p), -std::cos(y) * cp};
 }
 
-constexpr float clamp01(float v) noexcept { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
-constexpr float clamp_sym(float v) noexcept { return v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v); }
+constexpr float clamp01(float v) noexcept {
+    return (v == v) ? (v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v)) : 0.0f;
+}
+constexpr float clamp_sym(float v) noexcept {
+    return (v == v) ? (v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v)) : 0.0f;
+}
 
 constexpr Quat quat_mul(Quat a, Quat b) noexcept {
     return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,

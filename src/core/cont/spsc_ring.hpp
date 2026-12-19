@@ -46,9 +46,9 @@ public:
 
     // 任一线程可读，仅用于监控，不做同步保证
     std::size_t size_approx() const noexcept {
-        const std::uint64_t head = head_.load(std::memory_order_acquire);
         const std::uint64_t tail = tail_.load(std::memory_order_acquire);
-        return static_cast<std::size_t>(head - tail);
+        const std::uint64_t head = head_.load(std::memory_order_acquire);
+        return head >= tail ? static_cast<std::size_t>(head - tail) : 0;
     }
 
     bool empty() const noexcept { return size_approx() == 0; }

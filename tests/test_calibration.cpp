@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -91,14 +92,16 @@ FGB_TEST(one_euro_rejects_nan) {
 FGB_TEST(face_filter_applies_to_shapes_and_eyes) {
     FaceFilter filter;
     FaceFrame frame;
-    frame.shapes[index_of(Shape::JawOpen)] = 1.0f;
-    frame.eyes.left.openness               = 0.0f;
+    frame.add_channel(channel::kExpression);
+    frame.set_shape(Shape::JawOpen, 1.0f);
+    frame.eyes.left.valid    = true;
+    frame.eyes.left.openness = 0.0f;
 
     filter.process(frame); // 首帧透传
     FGB_CHECK(std::fabs(frame.shapes[index_of(Shape::JawOpen)] - 1.0f) < 1e-6f);
 
-    frame.shapes[index_of(Shape::JawOpen)] = 0.0f;
-    frame.eyes.left.openness              = 1.0f;
+    frame.set_shape(Shape::JawOpen, 0.0f);
+    frame.eyes.left.openness = 1.0f;
     filter.process(frame);
     // 有平滑，就不会一步到位
     FGB_CHECK(frame.shapes[index_of(Shape::JawOpen)] > 0.0f);
@@ -999,4 +1002,28 @@ FGB_TEST(calibration_linkages_suppress_and_couple_as_expected) {
         FGB_CHECK_NEAR(frame.shapes[index_of(Shape::EyeWideLeft)], 0.0f, 1e-5f);
         FGB_CHECK_NEAR(frame.shapes[index_of(Shape::EyeWideRight)], 0.6f, 1e-5f);
     }
+}
+
+FGB_TEST(ini_parse_float_and_sanitize_curve_reject_nan) {
+    FGB_CHECK_NEAR(config::parse_float("nan", 0.5f), 0.5f, 1e-6f);
+    FGB_CHECK_NEAR(config::parse_float("inf", 0.5f), 0.5f, 1e-6f);
+    FGB_CHECK_NEAR(config::parse_float("-inf", 0.5f), 0.5f, 1e-6f);
+    FGB_CHECK_NEAR(config::parse_float("0.25", 0.5f), 0.25f, 1e-6f);
+
+    CurveShape curve;
+    curve.count     = 4;
+    curve.points[0] = {0.0f, 0.0f};
+    curve.points[1] = {std::nanf(""), std::nanf("")};
+    curve.points[2] = {std::numeric_limits<float>::infinity(), 0.7f};
+    curve.points[3] = {1.0f, 1.0f};
+    sanitize_curve(curve);
+    FGB_CHECK(curve.count >= 2 && curve.count <= kMaxCurvePoints);
+    for (std::size_t i = 0; i < curve.count; ++i) {
+        FGB_CHECK(std::isfinite(curve.points[i].x));
+        FGB_CHECK(std::isfinite(curve.points[i].y));
+        FGB_CHECK(curve.points[i].x >= 0.0f && curve.points[i].x <= 1.0f);
+        FGB_CHECK(curve.points[i].y >= 0.0f && curve.points[i].y <= 1.0f);
+    }
+    FGB_CHECK_NEAR(curve.points[0].x, 0.0f, 1e-6f);
+    FGB_CHECK_NEAR(curve.points[curve.count - 1].x, 1.0f, 1e-6f);
 }

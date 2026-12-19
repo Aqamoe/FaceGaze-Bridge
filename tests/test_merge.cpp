@@ -922,3 +922,68 @@ FGB_TEST(engine_single_source_is_passthrough) {
     FGB_CHECK(latest.captureTsNs == 1000); // 单源时时间戳原样带过去（frame 里写的是 1000）
     FGB_CHECK(engine.stats().frames_in == 1);
 }
+
+FGB_TEST(merge_attribute_gaze_only_eye_sets_valid) {
+    FakeSource gaze_only{"gaze_only"};
+    SourceMerger merger;
+    MergePolicy policy;
+    policy.attribute_sources = {{"left-gaze", {"gaze_only"}}};
+    merger.set_policy(policy);
+    merger.add(&gaze_only);
+
+    FaceFrame frame = eye_attrs_frame(false, false, false, false, 0.0f, 0.0f, 0.0f, 0.0f,
+                                      12.0f, 0.0f, true);
+    frame.eyes.left.valid    = true;
+    frame.eyes.left.gazeConf = 0.8f;
+    gaze_only.push(frame);
+
+    FaceFrame merged;
+    FGB_CHECK(merger.poll(10'000'000ULL, merged));
+    FGB_CHECK(merged.eyes.left.gazeValid);
+    FGB_CHECK(merged.eyes.left.valid);
+    FGB_CHECK_NEAR(merged.eyes.left.gazePitchYawDeg.y, 12.0, 1e-4);
+}
+
+FGB_TEST(merge_attribute_fusion_averages_gaze_confidence) {
+    FakeSource s1{"s1"};
+    FakeSource s2{"s2"};
+    SourceMerger merger;
+    MergePolicy policy;
+    policy.attribute_sources = {{"left-gaze", {"s1", "s2"}}};
+    policy.fuse_attributes   = true;
+    merger.set_policy(policy);
+    merger.add(&s1);
+    merger.add(&s2);
+
+    FaceFrame f1 = eye_attrs_frame(false, false, false, false, 0.0f, 0.0f, 0.0f, 0.0f,
+                                   10.0f, 0.0f, true);
+    f1.eyes.left.valid    = true;
+    f1.eyes.left.gazeConf = 0.4f;
+    FaceFrame f2 = eye_attrs_frame(false, false, false, false, 0.0f, 0.0f, 0.0f, 0.0f,
+                                   10.0f, 0.0f, true);
+    f2.eyes.left.valid    = true;
+    f2.eyes.left.gazeConf = 0.4f;
+    s1.push(f1);
+    s2.push(f2);
+
+    FaceFrame merged;
+    FGB_CHECK(merger.poll(10'000'000ULL, merged));
+    FGB_CHECK(merged.eyes.left.gazeValid);
+    FGB_CHECK_NEAR(merged.eyes.left.gazeConf, 0.4, 1e-5);
+}
+
+FGB_TEST(merge_empty_attribute_source_list_falls_back) {
+    FakeSource eyes{"eyes"};
+    SourceMerger merger;
+    MergePolicy policy;
+    policy.attribute_sources = {{"left-openness", {}}};
+    merger.set_policy(policy);
+    merger.add(&eyes);
+
+    eyes.push(eyes_pair_frame(0.35f, 0.9f, 0.0f, 0.0f));
+
+    FaceFrame merged;
+    FGB_CHECK(merger.poll(10'000'000ULL, merged));
+    FGB_CHECK(merged.eyes.left.opennessValid);
+    FGB_CHECK_NEAR(merged.eyes.left.openness, 0.35, 1e-5);
+}

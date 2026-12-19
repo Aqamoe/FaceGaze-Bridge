@@ -183,6 +183,10 @@ FGB_TEST(replay_source_speed_zero_with_loop_does_not_hang) {
     for (int round = 0; round < 3; ++round) {
         FGB_CHECK(source.poll(frame));
     }
-    FGB_CHECK(source.stats().packets >= 9);
+    // speed <= 0 为单帧步进语义：每次 poll() 最多消费 1 帧
+    FGB_CHECK(source.stats().packets == 3);
+    // 第 4 次 poll() 必须正常回绕到第 1 帧而不挂死
+    FGB_CHECK(source.poll(frame));
+    FGB_CHECK(source.stats().packets == 4);
     source.stop();
 }

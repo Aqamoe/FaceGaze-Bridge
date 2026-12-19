@@ -195,16 +195,30 @@ void Workflow::apply_area(float percent) {
         snap_.area_detail  = "正在请求管理员并写入 NVIDIA VRChat profile";
     }
     area_worker_ = std::thread([this, percent] {
-        std::string error;
-        const bool ok = runtime_.set_area(percent, error);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            snap_.area_state  = ok ? "applied" : "failed";
-            snap_.area_detail = ok ? "范围已写入；重启 VRChat 后生效"
-                                   : ("写入失败：" + error);
-            if (ok) {
-                area_applied_percent_ = percent;
+        try {
+            std::string error;
+            bool ok = false;
+            {
+                std::lock_guard<std::mutex> op_lock(op_mutex_);
+                ok = runtime_.set_area(percent, error);
             }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                snap_.area_state  = ok ? "applied" : "failed";
+                snap_.area_detail = ok ? "范围已写入；重启 VRChat 后生效"
+                                       : ("写入失败：" + error);
+                if (ok) {
+                    area_applied_percent_ = percent;
+                }
+            }
+        } catch (const std::exception& exception) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.area_state  = "failed";
+            snap_.area_detail = std::string{"写入失败："} + exception.what();
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.area_state  = "failed";
+            snap_.area_detail = "写入失败：未知异常";
         }
         area_busy_.store(false, std::memory_order_release);
     });
@@ -218,16 +232,29 @@ void Workflow::clear_identity() {
         identity_worker_.join();
     }
     identity_worker_ = std::thread([this] {
-        std::string error;
-        const bool ok = clear_persistent_identity(error);
-        const PersistentIdentity state = persistent_identity();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            snap_.identity  = state;
-            identity_ready_ = false;
-            if (!ok) {
-                snap_.last_error = "清除持久身份失败：" + error;
+        try {
+            std::string error;
+            bool ok = false;
+            PersistentIdentity state;
+            {
+                std::lock_guard<std::mutex> op_lock(op_mutex_);
+                ok    = clear_persistent_identity(error);
+                state = persistent_identity();
             }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                snap_.identity  = state;
+                identity_ready_ = false;
+                if (!ok) {
+                    snap_.last_error = "清除持久身份失败：" + error;
+                }
+            }
+        } catch (const std::exception& exception) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.last_error = std::string{"清除持久身份失败："} + exception.what();
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.last_error = "清除持久身份失败：未知异常";
         }
         identity_busy_.store(false, std::memory_order_release);
     });
@@ -248,17 +275,28 @@ void Workflow::stop() {
         stopper_.join();
     }
     stopper_ = std::thread([this] {
-        std::string error;
-        runtime_.stop_provider(error);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (auto& step : snap_.steps) {
-                step.state  = StepState::Pending;
-                step.detail.clear();
+        try {
+            std::string error;
+            {
+                std::lock_guard<std::mutex> op_lock(op_mutex_);
+                runtime_.stop_provider(error);
             }
-            snap_.provider = ProviderStatus{};
-            snap_.state    = "stopped";
-            snap_.last_error = error;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (auto& step : snap_.steps) {
+                    step.state = StepState::Pending;
+                    step.detail.clear();
+                }
+                snap_.provider   = ProviderStatus{};
+                snap_.state      = "stopped";
+                snap_.last_error = error;
+            }
+        } catch (const std::exception& exception) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.last_error = exception.what();
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snap_.last_error = "停止 provider 时发生未知异常";
         }
         stop_busy_.store(false, std::memory_order_release);
     });
@@ -384,6 +422,7 @@ void Workflow::refresh() {
 }
 
 void Workflow::run_steps() {
+    std::lock_guard<std::mutex> op_lock(op_mutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         snap_.last_error.clear();

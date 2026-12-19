@@ -103,8 +103,20 @@ std::string safe_file_name(std::string_view id) {
 
 // GitHub Pages / jsDelivr 都是 https；本机地址留给探针与本地联调。
 bool valid_download_url(std::string_view url) {
-    return url.rfind("https://", 0) == 0 || url.rfind("http://127.0.0.1", 0) == 0 ||
-           url.rfind("http://localhost", 0) == 0;
+    if (url.rfind("https://", 0) == 0) {
+        return true;
+    }
+    auto match_loopback = [url](std::string_view prefix) {
+        if (url.rfind(prefix, 0) != 0) {
+            return false;
+        }
+        if (url.size() == prefix.size()) {
+            return true;
+        }
+        const char next = url[prefix.size()];
+        return next == ':' || next == '/' || next == '?';
+    };
+    return match_loopback("http://127.0.0.1") || match_loopback("http://localhost");
 }
 
 bool valid_sha256(std::string_view text) {
@@ -535,11 +547,17 @@ void NativeLibrary::do_refresh() {
     std::string error;
     // GitHub Pages 与 jsDelivr 都会偶发抽风（尤其国内线路），失败一次先重试
     bool fetched = false;
-    for (int attempt = 0; attempt < 2 && !fetched; ++attempt) {
+    for (int attempt = 0; attempt < 2 && !fetched && !stop_.load(std::memory_order_acquire);
+         ++attempt) {
         fetched = net::http_get(registry_url(), body, error, kMaxLibraryBytes);
         if (!fetched && attempt == 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            for (int i = 0; i < 12 && !stop_.load(std::memory_order_acquire); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
         }
+    }
+    if (stop_.load(std::memory_order_acquire)) {
+        return;
     }
     if (!fetched) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -570,9 +588,9 @@ void NativeLibrary::do_refresh() {
         status_.refresh_error.clear();
         status_.stale         = false;
         status_.fetched_at    = now_local_string();
+        cache_written_unix_   = now_unix();
         changed_              = true;
     }
-    cache_written_unix_ = now_unix();
     save_cache(body);
     FGB_INFO(kTag, "原生模块库已刷新：%zu 个模块", count);
 }
@@ -653,7 +671,7 @@ void NativeLibrary::do_download(NativeEntry entry, NativeVersion version) {
             }
             changed_ = true;
         },
-        kMaxModuleDownload);
+        kMaxModuleDownload, &stop_);
     if (!downloaded) {
         set_error("下载失败：" + error);
         return;

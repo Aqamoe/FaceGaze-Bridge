@@ -220,7 +220,7 @@ private:
                                  const std::string& profile_name, std::string& error);
     void finish_calibration_file(bool save, const std::string& path,
                                  const std::string& profile_name);
-    void after_module_change(bool ok, const std::string& message);
+    void after_module_change(bool ok, const std::string& message, bool auto_select_if_empty = true);
     // 把 ctx_.settings 写回 settings.ini；返回空串表示成功（没有路径可写也算成功）。
     // 界面没有"保存"按钮，所以每个改设置的命令都要走这里，否则重启就回到默认值。
     std::string persist_settings();

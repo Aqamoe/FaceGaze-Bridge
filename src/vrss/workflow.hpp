@@ -87,6 +87,8 @@ private:
     void remember_area_state(float configured);
 
     mutable std::mutex mutex_;
+    // 串行化外部副作用操作（provider 启停、区域写入、持久身份清理）；必须在 mutex_ 之外加锁
+    std::mutex op_mutex_;
     WorkflowSnapshot snap_;
     Runtime runtime_;
     std::thread worker_;

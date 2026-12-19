@@ -189,8 +189,8 @@ void ShmSink::write_frame(const FaceFrame& frame, const GazeState& gaze,
     std::memcpy(out.shapes, frame.shapes.data(), sizeof(out.shapes));
     std::memcpy(out.shape_valid, frame.shapeValid.data(), sizeof(out.shape_valid));
 
-    sequence.fetch_add(1, std::memory_order_release); // 偶数：写完
     active.store(slot, std::memory_order_release);
+    sequence.fetch_add(1, std::memory_order_release); // 偶数：active_slot 已就绪且写完
     stats_.messages += 1;
     stats_.bytes += sizeof(FgbSharedFrameV1);
 #else

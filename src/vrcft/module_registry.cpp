@@ -541,8 +541,35 @@ bool parse_module_metadata(std::string_view text, ModuleInfo& out) {
         out.icon_name = value;
     }
     if (fgb::json::field_string(text, "DllFileName", value) && !value.empty()) {
-        out.dll = out.directory / value;
-        any     = true;
+        // 拒绝绝对路径或 ".." 逃逸出模块目录，防止恶意清单借 LoadLibraryExW 加载任意 DLL
+        const std::filesystem::path rel = fgb::paths::from_utf8(value);
+        bool unsafe = rel.empty() || rel.is_absolute() || rel.has_root_name() ||
+                      rel.has_root_directory() || value.find(':') != std::string::npos;
+        for (const auto& part : rel) {
+            if (part == "..") {
+                unsafe = true;
+                break;
+            }
+        }
+        if (!unsafe && !out.directory.empty()) {
+            std::error_code root_ec;
+            std::error_code cand_ec;
+            const std::filesystem::path root =
+                std::filesystem::weakly_canonical(out.directory, root_ec);
+            const std::filesystem::path cand =
+                std::filesystem::weakly_canonical(out.directory / rel, cand_ec);
+            const std::wstring root_text = root.wstring();
+            const std::wstring cand_text = cand.wstring();
+            if (!root_ec && !cand_ec && cand_text.size() > root_text.size() &&
+                cand_text.compare(0, root_text.size(), root_text) == 0 &&
+                (cand_text[root_text.size()] == L'\\' || cand_text[root_text.size()] == L'/')) {
+                out.dll = out.directory / rel;
+                any     = true;
+            }
+        } else if (!unsafe) {
+            out.dll = out.directory / rel;
+            any     = true;
+        }
     }
 
     // ADR-0030 §8 的可选字段：旧清单没有也照常工作。
@@ -1178,8 +1205,16 @@ bool ModuleRegistry::extract_zip(const std::filesystem::path& archive,
             error = "压缩包里有无法解析的路径";
             return false;
         }
-        const std::filesystem::path relative = std::filesystem::relative(canonical, root, ec);
-        if (ec || (!relative.empty() && *relative.begin() == "..")) {
+        // Windows 跨盘符时 fs::relative() 返回空且 ec==0，改用规范化前缀严格校验
+        const std::wstring root_text      = root.wstring();
+        const std::wstring canonical_text = canonical.wstring();
+        const bool inside =
+            canonical_text == root_text ||
+            (canonical_text.size() > root_text.size() &&
+             canonical_text.compare(0, root_text.size(), root_text) == 0 &&
+             (canonical_text[root_text.size()] == L'\\' ||
+              canonical_text[root_text.size()] == L'/'));
+        if (root_ec || !inside) {
             error = "压缩包包含越界路径：" + fgb::paths::to_utf8(entry.path());
             return false;
         }

@@ -136,7 +136,9 @@ bool parse_avatar_json(std::string_view text, AvatarConfig& out) {
         std::size_t after_address = 0;
         if (!read_value_after_key(text, "\"address\"", pos, address, after_address) ||
             after_address > next_input) {
-            break;
+            // 单个 input 块缺少 address 时跳到下一个块，别整表截断丢掉后续参数
+            pos = next_input;
+            continue;
         }
 
         std::string type;
@@ -420,6 +422,7 @@ void ParamRouter::clear() {
     targets_.clear();
     target_begin_.clear(); // 与 targets_ 一起清，否则 bound() 会指向已释放的区间
     matched_       = 0;
+    param_count_   = 0;
     binary_params_ = 0;
     bound_         = false;
 }
@@ -466,7 +469,14 @@ void ParamRouter::rebuild(std::string_view v2_prefix, const AvatarConfig* config
 
             if (config == nullptr) {
                 primary = kRoot;
-                primary += group.fallback_prefix;
+                if (!v2_prefix.empty() && std::string_view{group.fallback_prefix} == "FT/v2/") {
+                    primary += v2_prefix;
+                    if (v2_prefix.back() != '/') {
+                        primary.push_back('/');
+                    }
+                } else {
+                    primary += group.fallback_prefix;
+                }
                 primary += entry.name;
             } else {
                 std::string logical;

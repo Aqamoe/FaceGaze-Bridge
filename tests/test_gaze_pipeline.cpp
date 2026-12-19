@@ -4,6 +4,7 @@
 #include "core/process/gaze_calibrator.hpp"
 #include "core/process/gaze_normalizer.hpp"
 #include "params/gaze_profile.hpp"
+#include "sinks/vrss_gaze_sink.hpp"
 
 #include "test_framework.hpp"
 
@@ -663,4 +664,93 @@ FGB_TEST(gaze_calibrator_preserves_string_metadata_outside_seqlock) {
     gaze.right_point_2d    = {0.5f, 0.5f};
     calibrator.apply(gaze);
     FGB_CHECK(gaze.space == GazeSpace::calibrated);
+}
+
+FGB_TEST(gaze_projection_matches_vrss_for_asymmetric_vertical_fov) {
+    vrss::EyeGeometry eye;
+    eye.projection = {-0.7f, 0.9f, -0.8f, 1.2f}; // 非对称上下边界：t=-0.8, b=1.2
+    eye.eye_to_head = {1.0f, 0.0f, 0.0f,
+                       0.0f, 1.0f, 0.0f,
+                       0.0f, 0.0f, 1.0f};
+
+    EyeProjection proj;
+    proj.tangent  = eye.projection;
+    proj.rotation = eye.eye_to_head;
+
+    const Vec3 dirs[] = {
+        normalize(Vec3{0.0f, 0.0f, -1.0f}),
+        normalize(Vec3{0.2f, 0.4f, -1.0f}),
+        normalize(Vec3{-0.3f, -0.5f, -1.0f}),
+    };
+    for (const Vec3& d : dirs) {
+        float vx = 0.0f, vy = 0.0f;
+        float nx = 0.0f, ny = 0.0f;
+        FGB_CHECK(project_dir_to_viewport(d, proj, vx, vy));
+        FGB_CHECK(VrssGazeSink::direction_to_ndc(d, eye, nx, ny));
+        FGB_CHECK_NEAR(nx, 2.0f * vx - 1.0f, 1e-5f);
+        FGB_CHECK_NEAR(ny, 1.0f - 2.0f * vy, 1e-5f);
+
+        Vec3 roundtrip{};
+        FGB_CHECK(unproject_viewport({vx, vy}, proj, roundtrip));
+        FGB_CHECK_NEAR(roundtrip.x, d.x, 1e-5f);
+        FGB_CHECK_NEAR(roundtrip.y, d.y, 1e-5f);
+        FGB_CHECK_NEAR(roundtrip.z, d.z, 1e-5f);
+    }
+}
+
+FGB_TEST(gaze_calibrator_point2d_valid_and_single_eye_points_map) {
+    {
+        GazeCalibrator calibrator;
+        calibrator.set_projection(unit_projection());
+        GazeState gaze;
+        gaze.capture_ts_ns   = kNow;
+        gaze.left_valid      = true;
+        gaze.right_valid     = true;
+        gaze.left_dir_local  = {0.0f, 0.0f, -1.0f};
+        gaze.right_dir_local = {0.0f, 0.0f, -1.0f};
+        gaze.point2d_valid   = false;
+        calibrator.apply(gaze);
+        FGB_CHECK(gaze.point2d_valid);
+        FGB_CHECK(gaze.left_point_valid && gaze.right_point_valid);
+    }
+    {
+        GazeCalibrator calibrator;
+        GazeProfile profile;
+        profile.version        = 3;
+        profile.source_kind    = GazeSourceKind::points;
+        profile.eyes[0].active = true;
+        profile.eyes[0].a      = 1.0f;
+        profile.eyes[0].e      = 1.0f;
+        profile.eyes[1].active = false;
+        calibrator.set_profile(profile);
+
+        GazeState gaze;
+        gaze.capture_ts_ns     = kNow;
+        gaze.left_point_valid  = true;
+        gaze.right_point_valid = true;
+        gaze.left_point_2d     = {0.4f, 0.5f};
+        gaze.right_point_2d    = {0.8f, 0.5f};
+        calibrator.apply(gaze);
+        FGB_CHECK(gaze.space == GazeSpace::calibrated);
+        FGB_CHECK(gaze.left_point_valid);
+        FGB_CHECK(!gaze.right_point_valid);
+        FGB_CHECK(!gaze.point2d_valid);
+    }
+}
+
+FGB_TEST(gaze_normalizer_clears_valid_when_both_eyes_expire) {
+    GazeNormalizer normalizer;
+    GazeState gaze;
+    gaze.valid               = true;
+    gaze.left_valid          = true;
+    gaze.right_valid         = true;
+    gaze.capture_ts_ns       = kNow;
+    gaze.left_capture_ts_ns  = kNow - 100'000'000;
+    gaze.right_capture_ts_ns = kNow - 100'000'000;
+    gaze.left_dir_local      = {0.0f, 0.0f, -1.0f};
+    gaze.right_dir_local     = {0.0f, 0.0f, -1.0f};
+    normalizer.apply(gaze, kNow);
+    FGB_CHECK(!gaze.left_valid);
+    FGB_CHECK(!gaze.right_valid);
+    FGB_CHECK(!gaze.valid);
 }

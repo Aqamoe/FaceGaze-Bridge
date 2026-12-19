@@ -65,7 +65,12 @@ public:
     void set_trim_source(TrimFn fn) { trim_source_ = std::move(fn); }
     // 标定范围：wide（外环 32°，覆盖到边缘）/ narrow（外环 20°，只看中间）。
     // 运行中改不会影响这一轮（点位已经摆过、样本也已采过），下次 start 生效。
-    void set_span(Span span) noexcept { span_ = span; }
+    void set_span(Span span) noexcept {
+        // 运行中改范围会影响正在执行的标定计划，仅在空闲时更新
+        if (status_.state != State::running) {
+            span_ = span;
+        }
+    }
     Span span() const noexcept { return span_; }
 
     // 开始标定：清空档案、打开 overlay、摆第一个点。失败时 error 说明原因。

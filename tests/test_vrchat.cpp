@@ -600,3 +600,66 @@ FGB_TEST(vrchat_sink_auto_tracks_full_face_tracking_flip_on_same_avatar) {
     }
     FGB_CHECK(seen_face_blob);
 }
+
+FGB_TEST(vrchat_sink_native_eye_mode_keeps_non_eye_expression_params) {
+    net::UdpSocket receiver;
+    const std::uint16_t port = open_receiver(receiver);
+    FGB_CHECK(port != 0);
+    if (port == 0) {
+        return;
+    }
+
+    VrchatSinkConfig cfg = loopback_config(port);
+    cfg.face_mode        = FaceOutputMode::parameters;
+    cfg.eye_mode         = EyeOutputMode::native;
+    VrchatSink sink{cfg};
+    FGB_CHECK(sink.start());
+
+    FaceFrame frame = FaceFrame::neutral();
+    frame.set_shape(Shape::JawOpen, 0.75f);
+    frame.eyes.left.valid           = true;
+    frame.eyes.left.openness        = 0.2f;
+    frame.eyes.left.gazePitchYawDeg = {10.0f, 12.0f};
+    frame.eyes.right.valid          = true;
+    frame.eyes.right.openness       = 0.2f;
+    frame.eyes.right.gazePitchYawDeg = {10.0f, 12.0f};
+    frame.add_channel(channel::kExpression);
+    frame.add_channel(channel::kEyes);
+    GazeState gaze;
+    sink.submit(frame, gaze, 1'000'000'000ULL);
+    sink.stop();
+
+    std::byte buffer[4096];
+    bool seen_native_eye = false;
+    bool seen_jaw_open   = false;
+    bool seen_eye_param  = false;
+    for (int round = 0; round < 20; ++round) {
+        std::string from_ip;
+        std::uint16_t from_port = 0;
+        const int received      = receiver.recv_from(buffer, from_ip, from_port);
+        if (received <= 0) {
+            if (round > 0 && seen_native_eye && seen_jaw_open) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        osc::for_each_message(
+            std::span<const std::byte>{buffer, static_cast<std::size_t>(received)},
+            [&](const osc::MessageView& msg) {
+                const std::string_view addr = msg.address();
+                if (addr.rfind("/tracking/eye/", 0) == 0) {
+                    seen_native_eye = true;
+                } else if (addr == "/avatar/parameters/FT/v2/JawOpen") {
+                    seen_jaw_open = true;
+                } else if (addr == "/avatar/parameters/FT/v2/EyeLeftX" ||
+                           addr == "/avatar/parameters/LeftEyeX" ||
+                           addr == "/avatar/parameters/FT/v2/EyeLidLeft") {
+                    seen_eye_param = true;
+                }
+            });
+    }
+    FGB_CHECK(seen_native_eye);
+    FGB_CHECK(seen_jaw_open);
+    FGB_CHECK(!seen_eye_param);
+}

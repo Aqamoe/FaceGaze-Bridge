@@ -386,7 +386,8 @@ bool Runtime::export_geometry_to(const std::filesystem::path& target, HmdGeometr
     }
 
     if (target.has_parent_path()) {
-        std::filesystem::create_directories(target.parent_path());
+        std::error_code dir_ec;
+        std::filesystem::create_directories(target.parent_path(), dir_ec);
     }
 
     // 同一轮 SteamVR 会话内头显、IPD 都不会变：上次已经导过就直接读文件，
@@ -601,10 +602,11 @@ bool Runtime::check_driver(DriverInfo& out, std::string& error) {
     }
 
     // 自动只读探测：只读 vtable 地址，不调用任何私有注册/提交方法。
-    std::filesystem::create_directories(contracts_dir());
+    std::error_code fs_ec;
+    std::filesystem::create_directories(contracts_dir(), fs_ec);
     const std::filesystem::path candidate =
         contracts_dir() / ("candidate-" + std::to_string(GetCurrentProcessId()) + ".txt");
-    std::filesystem::remove(candidate);
+    std::filesystem::remove(candidate, fs_ec);
     const std::string audit_arguments =
         "--driver-audit 1 --contract-out \"" + fgb::paths::to_utf8(candidate) + "\"";
     int audit_code = 0;
@@ -666,14 +668,15 @@ bool Runtime::start_provider(int port, const std::string& contract, float area_p
         error = "VRSS 端口不合法";
         return false;
     }
-    std::filesystem::create_directories(run_dir());
-    std::filesystem::create_directories(data_dir());
+    std::error_code fs_ec;
+    std::filesystem::create_directories(run_dir(), fs_ec);
+    std::filesystem::create_directories(data_dir(), fs_ec);
     const std::filesystem::path calibration = data_dir() / "calibration.txt";
-    if (!std::filesystem::is_regular_file(calibration)) {
+    if (!std::filesystem::is_regular_file(calibration, fs_ec)) {
         const std::filesystem::path template_file = runtime_dir() / "calibration.txt";
-        if (std::filesystem::is_regular_file(template_file)) {
+        if (std::filesystem::is_regular_file(template_file, fs_ec)) {
             std::filesystem::copy_file(template_file, calibration,
-                                       std::filesystem::copy_options::overwrite_existing);
+                                       std::filesystem::copy_options::overwrite_existing, fs_ec);
         } else {
             std::ofstream(calibration) << "left_deg=0\nright_deg=0\nx_gain=1\ny_gain=1\n";
         }
@@ -763,7 +766,8 @@ bool Runtime::start_provider(int port, const std::string& contract, float area_p
 bool Runtime::stop_provider(std::string& error) {
 #ifdef _WIN32
     error.clear();
-    std::filesystem::create_directories(run_dir());
+    std::error_code fs_ec;
+    std::filesystem::create_directories(run_dir(), fs_ec);
     std::ofstream(run_dir() / "stop.request") << "stop";
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -790,8 +794,8 @@ bool Runtime::set_area(float percent, std::string& error) {
         error = "VRSS 抗锯齿范围必须在 1..50%";
         return false;
     }
-    std::filesystem::create_directories(run_dir());
     std::error_code ignored;
+    std::filesystem::create_directories(run_dir(), ignored);
     std::filesystem::remove(run_dir() / "vrss-area.txt", ignored);
     const std::string arguments =
         "--set-vrss-area " + std::to_string(percent) + " --output \"" +
@@ -869,8 +873,8 @@ bool Runtime::get_area(float& percent, bool& found, std::string& error) {
     if (!installed(error)) {
         return false;
     }
-    std::filesystem::create_directories(run_dir());
     std::error_code ignored;
+    std::filesystem::create_directories(run_dir(), ignored);
     std::filesystem::remove(run_dir() / "vrss-area.txt", ignored);
     int code = 0;
     std::string output;
@@ -958,7 +962,8 @@ std::string Runtime::last_error_text() const {
 
 void Runtime::write_lease() const {
 #ifdef _WIN32
-    std::filesystem::create_directories(data_dir());
+    std::error_code fs_ec;
+    std::filesystem::create_directories(data_dir(), fs_ec);
     std::ofstream(data_dir() / "lease.txt") << GetTickCount64();
 #endif
 }

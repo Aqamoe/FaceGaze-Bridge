@@ -120,6 +120,7 @@ void GazeCalibrator::apply(GazeState& gaze) noexcept {
         gaze.right_point_2d   = right;
         gaze.left_point_valid = true;
         gaze.right_point_valid = true;
+        gaze.point2d_valid    = true;
         gaze.space            = GazeSpace::viewport;
         // 标定会话据此走角度分支：点的量纲已经是视口，但来源是方向。
         gaze.points_projected = true;
@@ -163,11 +164,22 @@ void GazeCalibrator::apply(GazeState& gaze) noexcept {
     }
 
     if (applied) {
+        // source-space 分支若只有单眼有映射，未映射眼仍是原始来源坐标，不得冒充视口校准点
+        if (branch == GazeSourceKind::points) {
+            if (!mapped[0]) {
+                gaze.left_point_valid = false;
+            }
+            if (!mapped[1]) {
+                gaze.right_point_valid = false;
+            }
+        }
         gaze.space           = GazeSpace::calibrated;
         gaze.profile_version = profile.version;
         gaze.residual        = profile.residual_p95;
         gaze.point_viewport  = true;
     }
+    // 兼容字段与 gaze.hpp / gaze_normalizer 保持一致：左右眼都有有效点时才为 true
+    gaze.point2d_valid = gaze.left_point_valid && gaze.right_point_valid;
 
     // 饱和判定："贴住见过的极值" 且 "连续多帧原始值不再变化"。
     //

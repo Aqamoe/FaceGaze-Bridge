@@ -44,10 +44,33 @@ void FaceFrame::sanitize() noexcept {
         }
         e->gazeDirLocal = normalize(e->gazeDirLocal);
 
+        if (!std::isfinite(e->gazePitchYawDeg.x) || !std::isfinite(e->gazePitchYawDeg.y)) {
+            e->gazePitchYawDeg = {0.0f, 0.0f};
+            e->gazeValid       = false;
+        }
+        if (!std::isfinite(e->opennessConf)) {
+            e->opennessConf = 0.0f;
+        }
+        if (!std::isfinite(e->gazeConf)) {
+            e->gazeConf = 0.0f;
+        }
         if (!std::isfinite(e->pupilDiameterMm) || e->pupilDiameterMm < 0.0f) {
             e->pupilDiameterMm = 0.0f;
         }
         e->pupilDilation = clamp_sym(e->pupilDilation);
+    }
+    if (!std::isfinite(eyes.vergenceDistanceM) || eyes.vergenceDistanceM < 0.0f) {
+        eyes.vergenceDistanceM = 0.0f;
+        eyes.hasVergence       = false;
+    }
+    if (!std::isfinite(headRotLocal.x) || !std::isfinite(headRotLocal.y) ||
+        !std::isfinite(headRotLocal.z) || !std::isfinite(headRotLocal.w)) {
+        headRotLocal = Quat{};
+        hasHeadPose  = false;
+    }
+    if (!std::isfinite(headPosLocal.x) || !std::isfinite(headPosLocal.y) ||
+        !std::isfinite(headPosLocal.z)) {
+        headPosLocal = Vec3{0.0f, 0.0f, 0.0f};
     }
 
     auto sanitize_gaze_sample = [](GazeSample& sample) {

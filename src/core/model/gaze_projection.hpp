@@ -68,9 +68,10 @@ inline bool project_dir_to_viewport(Vec3 dir_local, const EyeProjection& eye, fl
     const float* p = eye.tangent.data();
     const float nx = v.x / -v.z;
     const float ny = v.y / -v.z;
-    // 视口坐标：x 向右、y 向下（ADR-0033 §1）
+    // OpenVR GetProjectionRaw 约定 p[2]=t(<0, 上), p[3]=b(>0, 下)：
+    // 视线朝上边缘 (ny = -t > 0) 应映射到视口顶部 y = 0，朝下边缘 (ny = -b < 0) 映射到 y = 1。
     x = (nx - p[0]) / (p[1] - p[0]);
-    y = (p[3] - ny) / (p[3] - p[2]);
+    y = (-p[2] - ny) / (p[3] - p[2]);
     return std::isfinite(x) && std::isfinite(y);
 }
 
@@ -82,7 +83,7 @@ inline bool unproject_viewport(Vec2 uv, const EyeProjection& eye, Vec3& dir_loca
     }
     const float* p = eye.tangent.data();
     const float nx = p[0] + uv.x * (p[1] - p[0]);
-    const float ny = p[3] - uv.y * (p[3] - p[2]);
+    const float ny = -p[2] - uv.y * (p[3] - p[2]);
     if (!std::isfinite(nx) || !std::isfinite(ny)) {
         return false;
     }

@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -81,14 +82,16 @@ void write_log(FgbNativeHostBlockV1* block, int level, const char* text) {
     if (block == nullptr || text == nullptr) {
         return;
     }
+    static std::mutex log_write_mutex;
+    std::lock_guard<std::mutex> lock(log_write_mutex);
     std::atomic_ref<std::uint32_t> head(block->log_head);
     const std::uint32_t sequence = head.load(std::memory_order_relaxed) + 1;
     FgbNativeHostLogV1& entry =
         block->logs[(sequence - 1) % FGB_HOST_SHM_LOG_ENTRIES];
-    entry.sequence = sequence;
-    entry.level    = static_cast<std::uint32_t>(level);
+    entry.level = static_cast<std::uint32_t>(level);
     std::memset(entry.text, 0, sizeof(entry.text));
     std::strncpy(entry.text, text, sizeof(entry.text) - 1);
+    std::atomic_ref<std::uint32_t>(entry.sequence).store(sequence, std::memory_order_release);
     head.store(sequence, std::memory_order_release);
 }
 
@@ -178,8 +181,8 @@ void write_frame(FgbNativeHostBlockV1* block, const fgb::FaceFrame& frame, std::
     std::memcpy(out.shapes, frame.shapes.data(), sizeof(out.shapes));
     std::memcpy(out.shape_valid, frame.shapeValid.data(), sizeof(out.shape_valid));
 
-    sequence.fetch_add(1, std::memory_order_release); // 偶数：写完
     active.store(slot, std::memory_order_release);
+    sequence.fetch_add(1, std::memory_order_release); // 偶数：active_slot 已就绪且写完
     std::atomic_ref<std::uint32_t>(block->frames).fetch_add(1, std::memory_order_relaxed);
     heartbeat(block, now_ns);
 }

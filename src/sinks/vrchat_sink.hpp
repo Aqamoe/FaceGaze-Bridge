@@ -203,7 +203,7 @@ private:
 
     void map_target_groups();
     void emit_params(osc::BundleWriter& writer, const params::EvalContext& ctx,
-                     bool force) noexcept;
+                     bool force, bool skip_eye_params = false) noexcept;
     void emit_value(osc::BundleWriter& writer, std::size_t slot, std::string_view address,
                     params::ParamKind kind, float value, bool force) noexcept;
     void emit_eye_native(osc::BundleWriter& writer, const FaceFrame& frame,

@@ -94,6 +94,7 @@ private:
     log::RepetitionGate report_gate_;
 
     std::atomic<std::uint64_t> frames_{0};
+    std::atomic<std::uint32_t> capabilities_{0};
     std::atomic<bool> alive_{false};
     std::atomic<int> restarts_{0}; // 界面的「重启 N 次」；进程内只有手动重启会加
 };

@@ -87,11 +87,15 @@ bool ReplaySource::load_next(bool* wrapped) noexcept {
 }
 
 std::uint64_t ReplaySource::due_ns() const noexcept {
-    if (config_.speed <= 0.0f) {
-        return 0; // 不限制
+    if (!std::isfinite(config_.speed) || config_.speed <= 0.0f) {
+        return 0; // 不限制（poll() 每次最多推进 1 帧）
     }
     const double scaled = static_cast<double>(next_ts_) / static_cast<double>(config_.speed);
-    return static_cast<std::uint64_t>(scaled);
+    if (!std::isfinite(scaled) || scaled <= 0.0) {
+        return 0;
+    }
+    constexpr double kMaxNs = 1e18;
+    return static_cast<std::uint64_t>(scaled > kMaxNs ? kMaxNs : scaled);
 }
 
 bool ReplaySource::poll(FaceFrame& out) {
@@ -131,7 +135,8 @@ bool ReplaySource::poll(FaceFrame& out) {
             break;
         }
         // speed <= 0 且 loop 时文件一圈结束必须交还控制权，否则会在单次 tick 内无限回绕挂死引擎。
-        if (wrapped) {
+        // speed <= 0 语义是单帧步进：每次 poll() 最多消费 1 帧，避免整份抓包在首帧被吞光。
+        if (wrapped || !std::isfinite(config_.speed) || config_.speed <= 0.0f) {
             break;
         }
     }

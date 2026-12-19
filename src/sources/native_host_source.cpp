@@ -130,8 +130,23 @@ FaceFrame to_face(const FgbNativeHostFrameV1& in) {
 
 NativeHostSource::NativeHostSource(NativeHostConfig config)
     : config_(std::move(config)) {
-    mapping_name_ = "Local\\FGB_NativeHost_" +
+#ifdef _WIN32
+    const unsigned long self_pid = static_cast<unsigned long>(::GetCurrentProcessId());
+#else
+    const unsigned long self_pid = 0;
+#endif
+    mapping_name_ = "Local\\FGB_NativeHost_" + std::to_string(self_pid) + "_" +
                     sanitize(config_.shm_name.empty() ? config_.display_name : config_.shm_name);
+}
+
+void NativeHostSource::set_last_error(std::string text) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    last_error_ = std::move(text);
+}
+
+std::string NativeHostSource::last_error() const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return last_error_;
 }
 
 NativeHostSource::~NativeHostSource() { stop(); }
@@ -146,8 +161,8 @@ bool NativeHostSource::start() {
     stopping_.store(false, std::memory_order_release);
     restarting_.store(false, std::memory_order_release);
     restarts_.store(0, std::memory_order_release);
-    last_error_.clear();
-    exited_ = false;
+    set_last_error(std::string{});
+    exited_.store(false, std::memory_order_release);
     if (!spawn()) {
         return false;
     }
@@ -159,10 +174,10 @@ bool NativeHostSource::start() {
         stop();
         return false;
     }
-    started_ = true;
+    started_.store(true, std::memory_order_release);
     last_log_sequence_ = 0;
     FGB_INFO(kTag, "%s 宿主已就绪（pid=%lu）", config_.display_name.c_str(),
-             static_cast<unsigned long>(pid_));
+             static_cast<unsigned long>(pid_.load(std::memory_order_acquire)));
     return true;
 }
 
@@ -170,11 +185,11 @@ bool NativeHostSource::spawn() {
 #ifdef _WIN32
     std::error_code ec;
     if (!std::filesystem::exists(config_.host_exe, ec)) {
-        last_error_ = "找不到原生模块宿主：" + fgb::paths::to_utf8(config_.host_exe);
+        set_last_error("找不到原生模块宿主：" + fgb::paths::to_utf8(config_.host_exe));
         return false;
     }
     if (!std::filesystem::exists(config_.module_dll, ec)) {
-        last_error_ = "找不到模块 DLL：" + fgb::paths::to_utf8(config_.module_dll);
+        set_last_error("找不到模块 DLL：" + fgb::paths::to_utf8(config_.module_dll));
         return false;
     }
 
@@ -209,23 +224,23 @@ bool NativeHostSource::spawn() {
     PROCESS_INFORMATION process{};
     if (::CreateProcessW(config_.host_exe.wstring().c_str(), command.data(), nullptr, nullptr,
                          FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) == 0) {
-        last_error_ = "启动原生模块宿主失败（错误码 " +
-                      std::to_string(static_cast<unsigned long>(::GetLastError())) + "）";
+        set_last_error("启动原生模块宿主失败（错误码 " +
+                       std::to_string(static_cast<unsigned long>(::GetLastError())) + "）");
         close_handles();
         return false;
     }
     ::CloseHandle(process.hThread);
     process_ = process.hProcess;
-    pid_     = process.dwProcessId;
+    pid_.store(process.dwProcessId, std::memory_order_release);
     if (!::AssignProcessToJobObject(static_cast<HANDLE>(job_), static_cast<HANDLE>(process_))) {
         FGB_WARN(kTag, "无法把宿主加入 Job Object（错误码 %lu）",
                  static_cast<unsigned long>(::GetLastError()));
     }
     FGB_INFO(kTag, "%s 启动宿主：pid=%lu", config_.display_name.c_str(),
-             static_cast<unsigned long>(pid_));
+             static_cast<unsigned long>(pid_.load(std::memory_order_acquire)));
     return true;
 #else
-    last_error_ = "当前平台不支持原生模块宿主";
+    set_last_error("当前平台不支持原生模块宿主");
     return false;
 #endif
 }
@@ -244,20 +259,20 @@ bool NativeHostSource::open_block() {
             view_ = ::MapViewOfFile(static_cast<HANDLE>(mapping_), FILE_MAP_READ | FILE_MAP_WRITE,
                                     0, 0, sizeof(FgbNativeHostBlockV1));
             if (view_ == nullptr) {
-                last_error_ = "映射宿主共享内存失败";
+                set_last_error("映射宿主共享内存失败");
                 return false;
             }
             auto* block = static_cast<const FgbNativeHostBlockV1*>(view_);
             if (block->magic != FGB_HOST_SHM_MAGIC || block->version != FGB_HOST_SHM_VERSION ||
                 block->struct_size != sizeof(FgbNativeHostBlockV1)) {
-                last_error_ = "宿主共享内存 magic/version 不匹配";
+                set_last_error("宿主共享内存 magic/version 不匹配");
                 return false;
             }
             return true;
         }
         ::Sleep(10);
     }
-    last_error_ = "等待宿主创建共享内存超时";
+    set_last_error("等待宿主创建共享内存超时");
     return false;
 #else
     return false;
@@ -274,16 +289,17 @@ bool NativeHostSource::wait_ready() {
         const auto state =
             std::atomic_ref<std::uint32_t>(block->state).load(std::memory_order_acquire);
         if (state == FGB_HOST_STATE_ACTIVE) {
-            capabilities_    = block->capabilities;
+            capabilities_.store(block->capabilities, std::memory_order_release);
             last_heartbeat_ns_ =
                 std::atomic_ref<std::uint64_t>(block->heartbeat_ns).load(std::memory_order_acquire);
             return true;
         }
         if (state == FGB_HOST_STATE_ERROR) {
-            last_error_ = block_error_from(block);
-            if (last_error_.empty()) {
-                last_error_ = "宿主报告模块初始化失败";
+            std::string err = block_error_from(block);
+            if (err.empty()) {
+                err = "宿主报告模块初始化失败";
             }
+            set_last_error(std::move(err));
             return false;
         }
         if (!process_alive()) {
@@ -292,7 +308,7 @@ bool NativeHostSource::wait_ready() {
         }
         ::Sleep(10);
     }
-    last_error_ = "等待宿主就绪超时";
+    set_last_error("等待宿主就绪超时");
     return false;
 #else
     return false;
@@ -338,10 +354,9 @@ bool NativeHostSource::process_alive() const noexcept {
 }
 
 void NativeHostSource::mark_process_exit() {
-    if (exited_) {
+    if (exited_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    exited_ = true;
     unsigned long code = 0;
 #ifdef _WIN32
     if (process_ != nullptr) {
@@ -351,11 +366,12 @@ void NativeHostSource::mark_process_exit() {
     const std::string detail = view_ != nullptr ? block_error_from(
                                                     static_cast<const FgbNativeHostBlockV1*>(view_))
                                                 : std::string{};
-    last_error_ = "原生模块宿主已退出（代码 " + std::to_string(code) + "）";
+    std::string err = "原生模块宿主已退出（代码 " + std::to_string(code) + "）";
     if (!detail.empty()) {
-        last_error_ += "：" + detail;
+        err += "：" + detail;
     }
-    FGB_WARN(kTag, "%s：%s", config_.display_name.c_str(), last_error_.c_str());
+    set_last_error(err);
+    FGB_WARN(kTag, "%s：%s", config_.display_name.c_str(), err.c_str());
 }
 
 std::string NativeHostSource::block_error() const {
@@ -385,7 +401,8 @@ bool NativeHostSource::read_frame(FaceFrame& out) {
             continue;
         }
         FgbNativeHostFrameV1 copy = block->slots[slot];
-        const std::uint64_t seq2  = sequence.load(std::memory_order_acquire);
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        const std::uint64_t seq2  = sequence.load(std::memory_order_seq_cst);
         if (seq1 != seq2 || (seq2 & 1u) != 0) {
             continue;
         }
@@ -411,10 +428,10 @@ bool NativeHostSource::poll(FaceFrame& out) {
     if (restart_thread_.joinable()) {
         restart_thread_.join();
     }
-    if (!started_ || view_ == nullptr) {
+    if (!started_.load(std::memory_order_acquire) || view_ == nullptr) {
         return false;
     }
-    if (exited_) {
+    if (exited_.load(std::memory_order_acquire)) {
         schedule_restart();
         return false;
     }
@@ -434,7 +451,7 @@ bool NativeHostSource::poll(FaceFrame& out) {
         ::WaitForSingleObject(static_cast<HANDLE>(process_), 1000);
 #endif
         mark_process_exit();
-        last_error_ = "原生模块宿主心跳超时（模块可能卡死），已终止";
+        set_last_error("原生模块宿主心跳超时（模块可能卡死），已终止");
         schedule_restart();
         return false;
     }
@@ -456,11 +473,11 @@ bool NativeHostSource::restart() {
     }
     stop_host();
     stopping_.store(false, std::memory_order_release);
-    started_ = false;
-    exited_  = false;
+    started_.store(false, std::memory_order_release);
+    exited_.store(false, std::memory_order_release);
     restarting_.store(false, std::memory_order_release);
     restarts_.store(0, std::memory_order_release);
-    last_error_.clear();
+    set_last_error(std::string{});
     last_sequence_     = 0;
     last_log_sequence_ = 0;
     const bool ok = start();
@@ -501,12 +518,12 @@ void NativeHostSource::restart_worker() {
         }
 
         stop_host();
-        exited_    = false;
-        last_error_.clear();
+        exited_.store(false, std::memory_order_release);
+        set_last_error(std::string{});
         last_sequence_     = 0;
         last_log_sequence_ = 0;
         if (spawn() && open_block() && wait_ready()) {
-            started_ = true;
+            started_.store(true, std::memory_order_release);
             restarts_.fetch_add(1, std::memory_order_release);
             FGB_INFO(kTag, "%s 已自动重启（第 %d 次）", config_.display_name.c_str(), attempt);
             restarting_.store(false, std::memory_order_release);
@@ -514,10 +531,11 @@ void NativeHostSource::restart_worker() {
         }
         close_handles();
         restarts_.fetch_add(1, std::memory_order_release);
-        last_error_ = "自动重启失败：" + last_error_;
-        FGB_WARN(kTag, "%s", last_error_.c_str());
+        const std::string err = "自动重启失败：" + last_error();
+        set_last_error(err);
+        FGB_WARN(kTag, "%s", err.c_str());
     }
-    started_ = false;
+    started_.store(false, std::memory_order_release);
     restarting_.store(false, std::memory_order_release);
 }
 
@@ -589,17 +607,19 @@ SourceStats NativeHostSource::stats() const noexcept {
 std::optional<ModuleRuntimeStatus> NativeHostSource::module_status() const {
     ModuleRuntimeStatus status;
     const bool restarting = restarting_.load(std::memory_order_acquire);
-    status.alive        = !restarting && started_ && !exited_ && process_alive();
+    status.alive = !restarting && started_.load(std::memory_order_acquire) &&
+                   !exited_.load(std::memory_order_acquire) && process_alive();
     status.frames       = frames_.load(std::memory_order_relaxed);
     status.restarts     = restarts_.load(std::memory_order_acquire);
-    status.capabilities = capabilities_;
+    status.capabilities = capabilities_.load(std::memory_order_acquire);
+    const std::string err = last_error();
     if (restarting) {
         status.error = "宿主正在重启";
     } else if (view_ != nullptr) {
         const std::string detail = block_error();
-        status.error = !last_error_.empty() ? last_error_ : detail;
+        status.error = !err.empty() ? err : detail;
     } else {
-        status.error = last_error_;
+        status.error = err;
     }
     return status;
 }
@@ -632,7 +652,7 @@ void NativeHostSource::stop_host() noexcept {
 void NativeHostSource::stop() noexcept {
     // 启动失败（open_block/wait_ready 里）也会走到这里，那种情况必须保留原因；
     // 只有"本来跑着、用户主动停"才把旧错误清掉，界面才显示已停止而不是故障。
-    const bool was_started = started_;
+    const bool was_started = started_.load(std::memory_order_acquire);
     stopping_.store(true, std::memory_order_release);
     if (restart_thread_.joinable() &&
         restart_thread_.get_id() != std::this_thread::get_id()) {
@@ -640,9 +660,9 @@ void NativeHostSource::stop() noexcept {
     }
     stop_host();
     restarting_.store(false, std::memory_order_release);
-    started_ = false;
+    started_.store(false, std::memory_order_release);
     if (was_started) {
-        last_error_.clear();
+        set_last_error(std::string{});
     }
 }
 

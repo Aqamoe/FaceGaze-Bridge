@@ -676,8 +676,31 @@ void VrchatSink::emit_value(osc::BundleWriter& writer, std::size_t slot, std::st
     }
 }
 
+namespace {
+
+// /tracking/eye/* 原生眼追通道已经接管的眼动方向与眼睑开合参数；
+// EyeOutputMode::native 模式下跳过它们，但仍继续发送嘴/眉/颊/舌等表情参数。
+bool is_native_covered_eye_param(std::string_view name) noexcept {
+    static constexpr std::string_view kCovered[] = {
+        "EyeX",          "EyeY",           "EyeLeftX",       "EyeLeftY",
+        "EyeRightX",     "EyeRightY",      "EyeOpen",        "EyeOpenLeft",
+        "EyeOpenRight",  "EyeClosed",      "EyeClosedLeft",  "EyeClosedRight",
+        "EyeLid",        "EyeLidLeft",     "EyeLidRight",    "EyesX",
+        "EyesY",         "LeftEyeX",       "LeftEyeY",       "RightEyeX",
+        "RightEyeY",     "LeftEyeLid",     "RightEyeLid",    "CombinedEyeLid",
+    };
+    for (const std::string_view item : kCovered) {
+        if (name == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 void VrchatSink::emit_params(osc::BundleWriter& writer, const params::EvalContext& ctx,
-                             bool force) noexcept {
+                             bool force, bool skip_eye_params) noexcept {
     const auto& targets = router_.targets();
     const params::ParamEntry* cached  = nullptr;
     float value                       = 0.0f;
@@ -686,6 +709,9 @@ void VrchatSink::emit_params(osc::BundleWriter& writer, const params::EvalContex
         const params::OutputTarget& target = targets[slot];
         if (target.entry == nullptr || slot >= target_group_.size() ||
             !wants_group(config_.params_mode, target_group_[slot])) {
+            continue;
+        }
+        if (skip_eye_params && is_native_covered_eye_param(target.entry->name)) {
             continue;
         }
         // 目标按参数聚在一起，同一个参数的多条目标只算一次
@@ -828,8 +854,9 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint
     // 反过来老模型上没有原生面捕系统，blob 会被整条忽略。所以两条通道互斥。
     const bool face_native = wants_face_native();
 
-    const bool want_params = !face_native && (config_.eye_mode == EyeOutputMode::parameters ||
-                                              config_.eye_mode == EyeOutputMode::both);
+    const bool want_eye_params = !face_native && (config_.eye_mode == EyeOutputMode::parameters ||
+                                                  config_.eye_mode == EyeOutputMode::both);
+    const bool want_params     = !face_native;
     // 眼动端点要不要发。blob 的前 14 字节就是眼动，再发一份 /tracking/eye/* 等于
     // 同一份数据喂两条通道（VRChat 文档：眼动地址一次只能一个），参考实现 VRCFT
     // 也只发 blob。两条一起驱动会把眼球顶到极限，表现是「眼动只有 0/1」。
@@ -859,9 +886,9 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint
 
     // 遥测：界面要能回答"眼动现在是什么在驱动"，只看配置答不了（blob 会顶掉端点，
     // gaze 也可能本帧回退）。这里记的是这一帧真正的选择。
-    const bool eye_emitted = face_native || want_params || want_native_eye;
+    const bool eye_emitted = face_native || want_eye_params || want_native_eye;
     eye_blob_on_.store(face_native, std::memory_order_relaxed);
-    eye_params_on_.store(!face_native && want_params, std::memory_order_relaxed);
+    eye_params_on_.store(!face_native && want_eye_params, std::memory_order_relaxed);
     eye_endpoints_on_.store(want_native_eye, std::memory_order_relaxed);
     eye_gaze_channel_.store(frame.has_channel(channel::kGaze), std::memory_order_relaxed);
     eye_angles_from_gaze_.store(
@@ -873,7 +900,7 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint
         emit_face_native(writer, frame, look_gaze, heartbeat);
     } else if (want_params) {
         const params::EvalContext ctx{frame, config_.eye_full_scale_deg, look_gaze};
-        emit_params(writer, ctx, heartbeat);
+        emit_params(writer, ctx, heartbeat, /*skip_eye_params=*/!want_eye_params);
     }
 
     if (want_native_eye) {
