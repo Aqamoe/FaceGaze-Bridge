@@ -27,6 +27,7 @@
 #include "openvr/steamvr_watch.hpp"
 #include "params/calibration.hpp"
 #include "params/preview_tap.hpp"
+#include "sinks/capture_sink.hpp"
 #include "sinks/openvr_gaze_sink.hpp"
 #include "sinks/shm_sink.hpp"
 #include "sinks/udp_binary_sink.hpp"
@@ -75,6 +76,9 @@ struct IpcContext {
     UdpBinarySink* udp_out = nullptr; // 可能为空（没开 --udp-out）
     VrssGazeSink* vrss_out = nullptr; // 可能为空（没有 VRSS 组件/控制面）
     OpenVrGazeSink* openvr_out = nullptr; // 可能为空（没有 OpenVR 注视输出）
+    CaptureSink* capture_out = nullptr;   // 可能为空（无控制面）
+    std::filesystem::path osc_map_path;
+    std::filesystem::path captures_dir;
     vrss::Workflow* vrss   = nullptr; // 可能为空（没有控制面/未启用 VRSS）
     gaze_calib::Session* gaze_calib = nullptr; // 可能为空（没有控制面/SteamVR overlay）
     gaze_calib::Probe* gaze_probe   = nullptr; // 注视点探针（头显里画两个点）
@@ -185,6 +189,9 @@ private:
     void build_update(std::string& out) const;
     void build_vrss(std::string& out);
     void build_gaze_calib(std::string& out);
+    void build_osc_map(std::string& out) const;
+    void build_captures(std::string& out) const;
+    void cleanup_upload_zip() noexcept;
     void broadcast_update();
     void tick_auto_update();
     // 校准档案变了就广播：多个页面/探针连上来时各自显示一致的状态
@@ -358,6 +365,16 @@ private:
     // 让"正在安装"广播帧安全刷出，避免 Clients vector 扩容/擦除引发悬空引用。
     bool pending_update_exit_ = false;
     std::chrono::steady_clock::time_point update_exit_deadline_{};
+
+    // 拖放安装 .zip 的分片上传暂存状态
+    struct ZipUploadState {
+        bool active = false;
+        std::filesystem::path path;
+        std::FILE* file = nullptr;
+        std::uint64_t expected = 0;
+        std::uint64_t received = 0;
+    };
+    ZipUploadState zip_upload_;
 
     // DLL 内嵌图标提取一次就够：按 DLL 路径/大小/修改时间做戳，模块升级后自动失效
     struct IconCacheEntry {

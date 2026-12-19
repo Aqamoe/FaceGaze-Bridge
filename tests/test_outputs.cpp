@@ -417,3 +417,42 @@ FGB_TEST(settings_missing_file_is_not_an_error) {
     FGB_CHECK(loaded == config::EngineSettings{});
     FGB_CHECK(!error.empty());
 }
+
+FGB_TEST(settings_direct_inputs_replay_and_gaze_roundtrip) {
+    TempDir temp;
+    const fs::path path = temp.path / "settings_3b.ini";
+
+    config::EngineSettings settings;
+    settings.gaze_blink_hold        = false;
+    settings.gaze_blink_enter       = 0.35f;
+    settings.gaze_blink_tail_ms     = 400.0f;
+    settings.gaze_blink_handoff_deg = 4.0f;
+    settings.vmc_in_enabled         = true;
+    settings.vmc_in_port            = 39540;
+    settings.livelink_in_enabled    = true;
+    settings.livelink_in_port       = 11112;
+    settings.osc_in_enabled         = true;
+    settings.osc_in_port            = 9104;
+    settings.replay_enabled         = true;
+    settings.replay_path            = "C:/tmp/sample.fgbrec";
+    settings.replay_speed           = 1.5f;
+    settings.replay_loop            = false;
+
+    std::string error;
+    FGB_CHECK(config::save_settings(path, settings, error));
+
+    config::EngineSettings loaded;
+    FGB_CHECK(config::load_settings(path, loaded, error));
+    FGB_CHECK(loaded == settings);
+    FGB_CHECK(!loaded.gaze_blink_hold);
+    FGB_CHECK_NEAR(loaded.gaze_blink_enter, 0.35f, 1e-5f);
+    FGB_CHECK_NEAR(loaded.gaze_blink_tail_ms, 400.0f, 1e-4f);
+    FGB_CHECK_NEAR(loaded.gaze_blink_handoff_deg, 4.0f, 1e-5f);
+    FGB_CHECK(loaded.vmc_in_enabled && loaded.vmc_in_port == 39540);
+    FGB_CHECK(loaded.livelink_in_enabled && loaded.livelink_in_port == 11112);
+    FGB_CHECK(loaded.osc_in_enabled && loaded.osc_in_port == 9104);
+    FGB_CHECK(loaded.replay_enabled);
+    FGB_CHECK(loaded.replay_path == "C:/tmp/sample.fgbrec");
+    FGB_CHECK_NEAR(loaded.replay_speed, 1.5f, 1e-5f);
+    FGB_CHECK(!loaded.replay_loop);
+}

@@ -8,6 +8,7 @@
 // 【约定】界面改了立刻落盘。界面上没有"保存"按钮的东西，就不该有"忘了保存"这个问题。
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -45,6 +46,20 @@ struct EngineSettings {
     float gaze_blink_tail_ms = 250.0f;
     // 与保持值差多少（度）以内算"已经回到原处"。残余下沉幅度小时可以调小到 1.5。
     float gaze_blink_handoff_deg = 2.5f;
+
+    // 直连网络输入（桌面界面可开关；重启引擎生效）
+    bool vmc_in_enabled           = false;
+    std::uint16_t vmc_in_port     = 39539;
+    bool livelink_in_enabled      = false;
+    std::uint16_t livelink_in_port = 11111;
+    bool osc_in_enabled           = false;
+    std::uint16_t osc_in_port     = 9103;
+
+    // 抓包回放（桌面界面可配置；重启引擎生效）
+    bool replay_enabled   = false;
+    std::string replay_path;
+    float replay_speed    = 1.0f;
+    bool replay_loop      = true;
 
     bool operator==(const EngineSettings&) const = default;
 };

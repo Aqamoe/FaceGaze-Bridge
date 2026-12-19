@@ -1,4 +1,5 @@
 ﻿#include "capture/capture_file.hpp"
+#include "sinks/capture_sink.hpp"
 #include "sources/replay_source.hpp"
 #include "vrcft/update_data.hpp"
 
@@ -189,4 +190,53 @@ FGB_TEST(replay_source_speed_zero_with_loop_does_not_hang) {
     FGB_CHECK(source.poll(frame));
     FGB_CHECK(source.stats().packets == 4);
     source.stop();
+}
+
+FGB_TEST(capture_sink_roundtrips_through_replay_source) {
+    const std::string path = temp_path("unit_capture_sink_roundtrip.fgbrec");
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    FaceFrame in;
+    in.channels = channel::kExpression | channel::kEyes;
+    const std::size_t jaw_idx = static_cast<std::size_t>(Shape::JawOpen);
+    in.shapes[jaw_idx]        = 0.65f;
+    in.shapeValid[jaw_idx]    = 1;
+
+    in.eyes.left.valid           = true;
+    in.eyes.left.opennessValid   = true;
+    in.eyes.left.openness        = 0.4f;
+    in.eyes.left.gazeValid       = true;
+    in.eyes.left.gazePitchYawDeg = {6.0f, -9.0f};
+    in.eyes.left.pupilValid      = true;
+    in.eyes.left.pupilDiameterMm = 3.5f;
+
+    in.eyes.right = in.eyes.left;
+
+    CaptureSink sink;
+    std::string error;
+    FGB_CHECK(sink.start_recording(path, error));
+    GazeState gaze;
+    sink.submit(in, gaze, 1'000'000'000ULL);
+    sink.submit(in, gaze, 1'016'666'667ULL);
+    const CaptureStatus cs = sink.stop_recording();
+    FGB_CHECK(!cs.recording);
+    FGB_CHECK(cs.frames == 2);
+
+    ReplayConfig cfg;
+    cfg.path  = path;
+    cfg.speed = 0.0f;
+    cfg.loop  = false;
+    ReplaySource source{cfg};
+    FGB_CHECK(source.start());
+
+    FaceFrame out;
+    FGB_CHECK(source.poll(out));
+    FGB_CHECK(std::fabs(out.shapes[jaw_idx] - 0.65f) < 1e-3f);
+    FGB_CHECK(std::fabs(out.eyes.left.openness - 0.4f) < 1e-3f);
+    FGB_CHECK(std::fabs(out.eyes.left.gazePitchYawDeg.x - 6.0f) < 1e-3f);
+    FGB_CHECK(std::fabs(out.eyes.left.gazePitchYawDeg.y - (-9.0f)) < 1e-3f);
+    source.stop();
+
+    std::filesystem::remove(path, ec);
 }

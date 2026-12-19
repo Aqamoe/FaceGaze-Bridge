@@ -296,6 +296,12 @@ function apply_l10n() {
   if (typeof refresh_curve_popover_l10n === "function") {
     refresh_curve_popover_l10n();
   }
+  if (typeof render_capture_files === "function") {
+    render_capture_files();
+  }
+  if (state.cells && state.cells.length && typeof apply_param_filter === "function") {
+    apply_param_filter();
+  }
   update_face_ui();
   if (state.view === "logs") {
     rerender_logs();
@@ -351,6 +357,7 @@ const state = {
   version: "",
   names: [],
   sent: [],
+  addresses: [],
   values: [],
   cells: [],
   mini: [],
@@ -402,6 +409,13 @@ const state = {
   restart_prompted: false,   // 这轮"配置≠运行态"是否已经弹过窗，避免每条 modules 消息都弹
   outputs_dirty: false,
   pending_outputs_restart: false,
+  direct_dirty: false,
+  pending_direct_restart: false,
+  osc_map: null,
+  captures: [],
+  replay_dirty: false,
+  pending_replay_restart: false,
+  zip_upload: null,
   vrss: null,
   gaze_calib: null,
   vrss_dirty: false,
@@ -483,11 +497,20 @@ function connect() {
     }
     if (state.view === "settings") {
       request_steamvr_refresh();
+      send({ type: "list_captures" });
+    }
+    if (state.view === "modules") {
+      send({ type: "get_osc_map" });
     }
   };
 
   socket.onclose = () => {
     state.connected = false;
+    if (state.zip_upload && state.zip_upload.reject) {
+      const reject = state.zip_upload.reject;
+      state.zip_upload = null;
+      reject(new Error(t("link.disconnected")));
+    }
     // 断线后"看原始"没有意义：重连拿到的可能是另一套档案，回到校准后更安全
     state.gaze_raw = false;
     state.gaze_profile_seen = -1;
@@ -598,10 +621,20 @@ function handle(message) {
       $("u-current").textContent = state.version || "—";
       break;
     case "catalog":
-      build_catalog(message.names || [], message.sent || []);
+      build_catalog(message.names || [], message.sent || [], message.addresses || []);
       // 说明表是"锦上添花"：拿不到就只显示参数名，不影响热力图
       ensure_labels_loaded();
       ensure_param_desc_loaded();
+      break;
+    case "osc_map":
+      if (typeof handle_osc_map === "function") {
+        handle_osc_map(message);
+      }
+      break;
+    case "captures":
+      if (typeof handle_captures === "function") {
+        handle_captures(message);
+      }
       break;
     case "status":
       sync_paused(!!message.paused);
@@ -742,6 +775,17 @@ function handle(message) {
         if (message.command === "set_outputs" || message.command === "apply_output_profile") {
           state.pending_outputs_restart = false;
         }
+        if (message.command === "set_direct_inputs") {
+          state.pending_direct_restart = false;
+        }
+        if (message.command === "set_replay") {
+          state.pending_replay_restart = false;
+        }
+        if (state.zip_upload && message.command && message.command.startsWith("upload_zip_")) {
+          const reject = state.zip_upload.reject;
+          state.zip_upload = null;
+          if (reject) reject(new Error(message.message || message.error || "upload failed"));
+        }
         if (message.command === "set_vrss") {
           state.pending_vrss_run = false;
           state.pending_vrss_restart = false;
@@ -774,6 +818,29 @@ function handle(message) {
         if (state.pending_outputs_restart) {
           state.pending_outputs_restart = false;
           send({ type: "restart_engine" });
+        }
+      } else if (message.command === "set_direct_inputs") {
+        if (typeof set_direct_dirty === "function") set_direct_dirty(false);
+        show_toast(message.message || t("modules.direct.saved"));
+        if (state.pending_direct_restart) {
+          state.pending_direct_restart = false;
+          send({ type: "restart_engine" });
+        }
+      } else if (message.command === "set_replay") {
+        state.replay_dirty = false;
+        show_toast(message.message || t("settings.capture.saved"));
+        if (state.pending_replay_restart) {
+          state.pending_replay_restart = false;
+          send({ type: "restart_engine" });
+        }
+      } else if (message.command && message.command.startsWith("upload_zip_")) {
+        if (state.zip_upload && state.zip_upload.resolve) {
+          const resolve = state.zip_upload.resolve;
+          state.zip_upload = null;
+          resolve(message);
+        }
+        if (message.command === "upload_zip_end" && message.message) {
+          show_toast(message.message);
         }
       } else if (message.command === "set_vrss") {
         state.vrss_dirty = false;

@@ -1058,13 +1058,25 @@ function render_status(status) {
     $("f-cutoff-v").textContent = "—";
     $("f-beta-v").textContent = "—";
   }
+
+  // Batch 3B: 眨眼注视保持、直连网络输入、抓包录制与回放状态同步
+  if (typeof sync_gaze_stabilizer === "function") {
+    sync_gaze_stabilizer(status.gaze_stabilizer);
+  }
+  if (typeof sync_direct_inputs === "function") {
+    sync_direct_inputs(status.direct_inputs);
+  }
+  if (typeof sync_capture_replay === "function") {
+    sync_capture_replay(status.capture, status.replay);
+  }
 }
 
 // ---------- 渲染：参数 ----------
 
-function build_catalog(names, sent) {
+function build_catalog(names, sent, addresses) {
   state.names = names;
   state.sent = sent;
+  state.addresses = Array.isArray(addresses) ? addresses : [];
   state.values = new Array(names.length).fill(0);
 
   const heatmap = $("heatmap");
@@ -1083,16 +1095,23 @@ function build_catalog(names, sent) {
     desc.className = "cell-desc";
     const desc_text = param_desc(name);
     desc.textContent = desc_text;
-    cell.dataset.desc = desc_text.toLowerCase();
-    cell.title = desc_text ? `${name} · ${desc_text}` : name;
+    const addr = state.addresses[index] || "";
+    cell.dataset.desc = `${desc_text} ${addr}`.toLowerCase();
+    const bind_note = addr ? addr : t("params.unbound");
+    cell.title = desc_text ? `${name} · ${desc_text}\n${bind_note}` : `${name}\n${bind_note}`;
 
     const value = document.createElement("span");
     value.className = "cell-val";
     value.textContent = "0.000";
 
-    cell.append(label, desc, value);
+    const addr_el = document.createElement("span");
+    addr_el.className = "cell-addr mono";
+    addr_el.textContent = addr ? addr.replace("/avatar/parameters/", "") : t("params.unbound");
+    addr_el.classList.toggle("unbound", !addr);
+
+    cell.append(label, desc, addr_el, value);
     heatmap.append(cell);
-    return { element: cell, value, desc, name, last: -1 };
+    return { element: cell, value, desc, addr_el, name, last: -1 };
   });
 
   const mini = $("mini-heat");
@@ -1144,22 +1163,34 @@ function render_params(values) {
 
 function apply_param_filter() {
   const text = $("param-search").value.trim().toLowerCase();
-  const only_sent = $("param-only-sent").checked;
+  const mode_el = $("param-match-filter");
+  const mode = mode_el ? mode_el.value : "sent";
   let visible = 0;
+  let matched_total = 0;
 
   state.cells.forEach((cell, index) => {
+    const is_sent = !!state.sent[index];
+    if (is_sent) {
+      matched_total += 1;
+    }
     const desc = cell.element.dataset.desc || "";
     const matches_text = !text || cell.element.dataset.name.includes(text) || desc.includes(text);
-    const matches_sent = !only_sent || state.sent[index];
-    const show = matches_text && matches_sent;
+    const matches_mode = mode === "all" || (mode === "sent" ? is_sent : !is_sent);
+    const show = matches_text && matches_mode;
     cell.element.hidden = !show;
-    cell.element.classList.toggle("dim", !state.sent[index]);
+    cell.element.classList.toggle("dim", !is_sent);
     if (show) {
       visible += 1;
     }
   });
 
-  $("param-count").textContent = t("params.count", { visible, total: state.cells.length });
+  const unmatched_total = Math.max(0, state.cells.length - matched_total);
+  $("param-count").textContent = t("params.count_detail", {
+    visible,
+    matched: matched_total,
+    unmatched: unmatched_total,
+    total: state.cells.length,
+  });
   $("param-empty").hidden = visible !== 0;
 }
 

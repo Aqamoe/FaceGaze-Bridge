@@ -626,6 +626,15 @@ std::vector<std::uint8_t> VrchatSink::bound_flags() const {
     return out;
 }
 
+std::vector<std::string> VrchatSink::bound_addresses() const {
+    std::shared_lock lock(router_mutex_);
+    std::vector<std::string> out(router_.total());
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        out[i] = std::string{router_.address(i)};
+    }
+    return out;
+}
+
 void VrchatSink::flush(osc::BundleWriter& writer) noexcept {
     if (writer.empty()) {
         return;

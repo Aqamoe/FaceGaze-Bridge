@@ -278,6 +278,63 @@
           这些模块来自 VRCFT 的 CustomLibs。导入后复制到 FaceGaze Bridge 自己的模块仓，之后不再依赖 VRCFT。
         </p>
 
+        <div class="mod-drop-overlay" id="mod-drop-overlay" hidden>
+          <span data-i18n="modules.drop_zip">松开以安装模块 .zip 包</span>
+        </div>
+
+        <article class="card" style="margin-top:16px" id="direct-inputs-card">
+          <div class="card-head-row">
+            <h2 data-i18n="modules.direct.title">直连网络输入（VMC / LiveLink / OSC）</h2>
+            <span class="pill warn" id="di-dirty" hidden data-i18n="output.dirty">未保存</span>
+          </div>
+          <p class="hint" data-i18n="modules.direct.hint">
+            直接接收手机或第三方软件发来的面部/眼动数据；可与追踪模块并存，保存并重启引擎后生效。
+          </p>
+          <div class="di-grid">
+            <div class="di-row">
+              <label class="switch"><input type="checkbox" id="di-vmc-on"> <span data-i18n="modules.direct.vmc">VMC 输入</span></label>
+              <label class="di-port"><span data-i18n="modules.direct.port">端口</span><input type="number" id="di-vmc-port" min="1" max="65535" value="39539"></label>
+            </div>
+            <div class="di-row">
+              <label class="switch"><input type="checkbox" id="di-ll-on"> <span data-i18n="modules.direct.livelink">LiveLink 输入</span></label>
+              <label class="di-port"><span data-i18n="modules.direct.port">端口</span><input type="number" id="di-ll-port" min="1" max="65535" value="11111"></label>
+            </div>
+            <div class="di-row">
+              <label class="switch"><input type="checkbox" id="di-osc-on"> <span data-i18n="modules.direct.osc">通用 OSC 输入</span></label>
+              <label class="di-port"><span data-i18n="modules.direct.port">端口</span><input type="number" id="di-osc-port" min="1" max="65535" value="9103"></label>
+            </div>
+          </div>
+          <div class="out-actions" style="margin-top:10px">
+            <button type="button" class="btn" id="di-save" data-i18n="modules.direct.save">保存</button>
+            <button type="button" class="btn primary" id="di-save-restart" data-i18n="modules.direct.save_restart">保存并重启引擎</button>
+          </div>
+          <details class="vrss-advanced" id="osc-map-details" style="margin-top:14px">
+            <summary data-i18n="modules.osc_map.title">osc_map.ini 映射表编辑器</summary>
+            <p class="hint mono" id="osc-map-path">—</p>
+            <div class="toolbar" style="margin-top:8px">
+              <label class="di-port"><span data-i18n="modules.osc_map.port">监听端口</span><input type="number" id="osc-map-port" min="1" max="65535" value="9103"></label>
+              <button type="button" class="btn small ghost" id="osc-map-add" data-i18n="modules.osc_map.add">+ 新增一行</button>
+              <button type="button" class="btn small ghost" id="osc-map-reload" data-i18n="modules.osc_map.reload">重新加载</button>
+              <button type="button" class="btn small primary" id="osc-map-save" data-i18n="modules.osc_map.save">保存映射表</button>
+            </div>
+            <div class="osc-map-wrap">
+              <table class="osc-map-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="modules.osc_map.col_addr">OSC 地址</th>
+                    <th data-i18n="modules.osc_map.col_target">目标形状</th>
+                    <th data-i18n="modules.osc_map.col_scale">缩放</th>
+                    <th data-i18n="modules.osc_map.col_offset">偏移</th>
+                    <th data-i18n="modules.osc_map.col_invert">反转</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="osc-map-body"></tbody>
+              </table>
+            </div>
+          </details>
+        </article>
+
       </section>
 
       <!-- 模块库 -->
@@ -310,7 +367,11 @@
       <section class="page" data-page="params">
         <div class="toolbar">
           <input id="param-search" type="search" data-i18n-placeholder="params.search" placeholder="搜索参数名，例如 Jaw / Eye">
-          <label class="switch"><input type="checkbox" id="param-only-sent" checked> <span data-i18n="params.only_sent">只看已发送</span></label>
+          <select id="param-match-filter" data-i18n-aria-label="params.filter.label">
+            <option value="sent" data-i18n="params.filter.sent">只看已匹配</option>
+            <option value="unmatched" data-i18n="params.filter.unmatched">只看未匹配</option>
+            <option value="all" data-i18n="params.filter.all">全部参数</option>
+          </select>
           <span class="muted" id="param-count">—</span>
         </div>
         <div class="heatmap" id="heatmap"></div>
@@ -1065,6 +1126,27 @@
           </article>
 
           <article class="card">
+            <h2 data-i18n="settings.gaze_stab.title">眨眼注视保持</h2>
+            <label class="switch"><input type="checkbox" id="gs-enabled" checked> <span data-i18n="settings.gaze_stab.enable">启用眨眼保持</span></label>
+            <div class="slider-row">
+              <span data-i18n="settings.gaze_stab.enter">闭眼阈值</span>
+              <input type="range" id="gs-enter" min="0" max="0.9" step="0.01" value="0.25">
+              <b id="gs-enter-v">0.25</b>
+            </div>
+            <div class="slider-row">
+              <span data-i18n="settings.gaze_stab.tail">保持尾延 (ms)</span>
+              <input type="range" id="gs-tail" min="0" max="2000" step="10" value="250">
+              <b id="gs-tail-v">250</b>
+            </div>
+            <div class="slider-row">
+              <span data-i18n="settings.gaze_stab.handoff">交接阈值 (°)</span>
+              <input type="range" id="gs-handoff" min="0" max="30" step="0.5" value="2.5">
+              <b id="gs-handoff-v">2.5°</b>
+            </div>
+            <p class="hint" data-i18n="settings.gaze_stab.hint">闭眼期间冻结注视点，避免眼睑眨动带动视线跳变；改动立即生效并自动保存。</p>
+          </article>
+
+          <article class="card">
             <h2 data-i18n="settings.engine.title">引擎</h2>
             <div class="kv"><span data-i18n="settings.engine.control">控制面</span><span class="copy-inline"><b class="mono" id="s-link">—</b><button type="button" class="copy-btn" id="s-link-copy" data-i18n="common.copy">复制</button></span></div>
             <div class="kv"><span data-i18n="settings.engine.clients">界面连接数</span><b id="s-clients">—</b></div>
@@ -1109,6 +1191,30 @@
               <span class="spinner" id="diag-busy" hidden></span>
             </div>
             <p class="hint mono" id="diag-path">—</p>
+          </article>
+
+          <article class="card">
+            <h2 data-i18n="settings.capture.title">抓包录制与回放</h2>
+            <div class="kv"><span data-i18n="settings.capture.state">录制状态</span><b id="cap-state">—</b></div>
+            <div class="toolbar" style="margin-top:8px">
+              <button type="button" class="btn" id="cap-toggle" data-i18n="settings.capture.start">开始录制</button>
+              <button type="button" class="btn ghost small" id="cap-refresh" data-i18n="settings.capture.refresh">刷新列表</button>
+            </div>
+            <div class="kv" style="margin-top:10px">
+              <span data-i18n="settings.capture.file">回放文件</span>
+              <select id="rep-file"></select>
+            </div>
+            <label class="switch" style="margin-top:8px"><input type="checkbox" id="rep-enabled"> <span data-i18n="settings.capture.replay_enable">启用回放输入</span></label>
+            <div class="slider-row">
+              <span data-i18n="settings.capture.speed">回放速度</span>
+              <input type="range" id="rep-speed" min="0" max="4" step="0.25" value="1">
+              <b id="rep-speed-v">1.00×</b>
+            </div>
+            <label class="switch" style="margin-top:6px"><input type="checkbox" id="rep-loop" checked> <span data-i18n="settings.capture.loop">循环回放</span></label>
+            <div class="out-actions" style="margin-top:10px">
+              <button type="button" class="btn primary" id="rep-apply" data-i18n="settings.capture.apply_restart">保存并重启以回放</button>
+            </div>
+            <p class="hint" data-i18n="settings.capture.hint">录制的 .fgbrec 保存在 captures 目录，可在无头显情况下复现问题；速度为 0 时保持单帧。</p>
           </article>
 
           <article class="card">

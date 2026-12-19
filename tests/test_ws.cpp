@@ -72,6 +72,32 @@ FGB_TEST(ws_base64_known_vectors) {
     FGB_CHECK(fgb::net::ws::base64("foob") == "Zm9vYg==");
 }
 
+FGB_TEST(ws_base64_decode_roundtrip_and_rejects_bad) {
+    std::string decoded;
+    for (const std::string_view sample : {"", "f", "fo", "foo", "foob"}) {
+        const std::string enc = fgb::net::ws::base64(sample);
+        FGB_CHECK(fgb::net::ws::base64_decode(enc, decoded));
+        FGB_CHECK(decoded == sample);
+    }
+
+    std::string binary;
+    binary.reserve(256);
+    for (int i = 0; i < 256; ++i) {
+        binary.push_back(static_cast<char>(static_cast<unsigned char>(i)));
+    }
+    const std::string enc_bin = fgb::net::ws::base64(binary);
+    FGB_CHECK(fgb::net::ws::base64_decode(enc_bin, decoded));
+    FGB_CHECK(decoded == binary);
+
+    // 允许空白字符（换行/空格）
+    FGB_CHECK(fgb::net::ws::base64_decode("Zm 9v\r\nYg==", decoded));
+    FGB_CHECK(decoded == "foob");
+
+    // 拒绝非法字符和 '=' 后的尾随数据
+    FGB_CHECK(!fgb::net::ws::base64_decode("!!!", decoded));
+    FGB_CHECK(!fgb::net::ws::base64_decode("Zg==A", decoded));
+}
+
 FGB_TEST(ws_accept_key_rfc_example) {
     // RFC 6455 §1.3 的示例
     FGB_CHECK(fgb::net::ws::accept_key("dGhlIHNhbXBsZSBub25jZQ==") ==

@@ -7,6 +7,7 @@
 #include "base/log.hpp"
 #include "base/paths.hpp"
 #include "base/version.hpp"
+#include "config/osc_map.hpp"
 #include "params/catalog.hpp"
 #include "params/preview_tap.hpp"
 
@@ -47,6 +48,8 @@ void IpcServer::build_catalog(std::string& out) {
         ctx_.sink != nullptr ? ctx_.sink->status() : RouterStatus{};
     const std::vector<std::uint8_t> bound_flags =
         ctx_.sink != nullptr ? ctx_.sink->bound_flags() : std::vector<std::uint8_t>{};
+    const std::vector<std::string> bound_addrs =
+        ctx_.sink != nullptr ? ctx_.sink->bound_addresses() : std::vector<std::string>{};
     std::size_t index = 0;
 
     writer.key("names").arr_begin();
@@ -72,6 +75,16 @@ void IpcServer::build_catalog(std::string& out) {
                                    ? is_native_face_param(g, entry.name)
                                    : (allowed && bound);
             writer.boolean(sent);
+            ++index;
+        }
+    }
+    writer.arr_end();
+
+    index = 0;
+    writer.key("addresses").arr_begin();
+    for (const params::Group& group : params::groups()) {
+        for (std::size_t i = 0; i < group.entries.size(); ++i) {
+            writer.str(index < bound_addrs.size() ? bound_addrs[index] : std::string{});
             ++index;
         }
     }
@@ -362,6 +375,56 @@ void IpcServer::build_metrics(std::string& out) {
         writer.key("min_cutoff").num(0.0, 2);
         writer.key("beta").num(0.0, 2);
     }
+    writer.obj_end();
+
+    writer.key("gaze_stabilizer");
+    writer.obj_begin();
+    if (ctx_.engine != nullptr) {
+        const GazeStabilizerConfig gs = ctx_.engine->gaze_stabilizer_config();
+        writer.key("blink_hold").boolean(gs.blink_hold);
+        writer.key("blink_enter").num(gs.blink_enter, 3);
+        writer.key("tail_ms").num(gs.tail_ms, 1);
+        writer.key("handoff_deg").num(gs.handoff_deg, 2);
+    } else {
+        writer.key("blink_hold").boolean(ctx_.settings.gaze_blink_hold);
+        writer.key("blink_enter").num(ctx_.settings.gaze_blink_enter, 3);
+        writer.key("tail_ms").num(ctx_.settings.gaze_blink_tail_ms, 1);
+        writer.key("handoff_deg").num(ctx_.settings.gaze_blink_handoff_deg, 2);
+    }
+    writer.obj_end();
+
+    writer.key("direct_inputs");
+    writer.obj_begin();
+    writer.key("vmc_enabled").boolean(ctx_.settings.vmc_in_enabled);
+    writer.key("vmc_port").integer(ctx_.settings.vmc_in_port);
+    writer.key("livelink_enabled").boolean(ctx_.settings.livelink_in_enabled);
+    writer.key("livelink_port").integer(ctx_.settings.livelink_in_port);
+    writer.key("osc_enabled").boolean(ctx_.settings.osc_in_enabled);
+    writer.key("osc_port").integer(ctx_.settings.osc_in_port);
+    writer.obj_end();
+
+    writer.key("capture");
+    writer.obj_begin();
+    if (ctx_.capture_out != nullptr) {
+        const CaptureStatus cs = ctx_.capture_out->status();
+        writer.key("available").boolean(true);
+        writer.key("recording").boolean(cs.recording);
+        writer.key("frames").integer(static_cast<long long>(cs.frames));
+        writer.key("path").str(cs.path);
+    } else {
+        writer.key("available").boolean(false);
+        writer.key("recording").boolean(false);
+        writer.key("frames").integer(0);
+        writer.key("path").str("");
+    }
+    writer.obj_end();
+
+    writer.key("replay");
+    writer.obj_begin();
+    writer.key("enabled").boolean(ctx_.settings.replay_enabled);
+    writer.key("path").str(ctx_.settings.replay_path);
+    writer.key("speed").num(ctx_.settings.replay_speed, 2);
+    writer.key("loop").boolean(ctx_.settings.replay_loop);
     writer.obj_end();
 
     writer.obj_end();
@@ -1003,5 +1066,80 @@ void IpcServer::start_diagnostics_export(const std::filesystem::path& output, bo
     });
 }
 
+
+void IpcServer::build_osc_map(std::string& out) const {
+    out.clear();
+    config::OscMapOptions map;
+    std::string error;
+    if (!ctx_.osc_map_path.empty()) {
+        (void)config::load_osc_map(ctx_.osc_map_path, map, error);
+    }
+    JsonWriter writer{out};
+    writer.obj_begin();
+    writer.key("type").str("osc_map");
+    writer.key("port").integer(map.port);
+    writer.key("path").str(path_to_utf8(ctx_.osc_map_path));
+    writer.key("error").str(error);
+    writer.key("mappings").arr_begin();
+    for (const config::OscMapping& m : map.mappings) {
+        writer.obj_begin();
+        writer.key("address").str(m.address);
+        writer.key("target").str(m.target);
+        writer.key("scale").num(m.scale, 4);
+        writer.key("offset").num(m.offset, 4);
+        writer.key("invert").boolean(m.invert);
+        writer.obj_end();
+    }
+    writer.arr_end();
+    writer.obj_end();
+}
+
+void IpcServer::build_captures(std::string& out) const {
+    out.clear();
+    JsonWriter writer{out};
+    writer.obj_begin();
+    writer.key("type").str("captures");
+    writer.key("dir").str(path_to_utf8(ctx_.captures_dir));
+    writer.key("files").arr_begin();
+    if (!ctx_.captures_dir.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(ctx_.captures_dir, ec) && !ec) {
+            struct Item {
+                std::string name;
+                std::string path;
+                std::uintmax_t size = 0;
+                std::filesystem::file_time_type mtime{};
+            };
+            std::vector<Item> items;
+            for (const auto& entry : std::filesystem::directory_iterator(ctx_.captures_dir, ec)) {
+                if (ec) {
+                    break;
+                }
+                std::error_code fec;
+                if (!entry.is_regular_file(fec) || fec || entry.path().extension() != ".fgbrec") {
+                    continue;
+                }
+                std::error_code sec, tec;
+                items.push_back(Item{
+                    path_to_utf8(entry.path().filename()),
+                    path_to_utf8(entry.path()),
+                    entry.file_size(sec),
+                    entry.last_write_time(tec),
+                });
+            }
+            std::sort(items.begin(), items.end(),
+                      [](const Item& a, const Item& b) { return a.mtime > b.mtime; });
+            for (const Item& item : items) {
+                writer.obj_begin();
+                writer.key("name").str(item.name);
+                writer.key("path").str(item.path);
+                writer.key("bytes").integer(static_cast<long long>(item.size));
+                writer.obj_end();
+            }
+        }
+    }
+    writer.arr_end();
+    writer.obj_end();
+}
 
 } // namespace fgb::web

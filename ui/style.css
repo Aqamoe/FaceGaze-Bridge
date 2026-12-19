@@ -2432,3 +2432,105 @@ input[type="number"]::-webkit-outer-spin-button {
 .log-toolbar .btn { margin-top: 0; }
 :root[data-theme="light"] .toast.error { background: #fff1f2; color: #9f1239; border-color: #fda4af; }
 :root[data-theme="light"] .btn.danger { background: #fff1f2; color: #be123c; border-color: #fecdd3; }
+
+/* ---------- Batch 3B 新增组件 ---------- */
+.cell-addr {
+  display: block;
+  font-size: 10px;
+  color: var(--dim-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+.cell-addr.unbound { color: var(--warn); opacity: .85; }
+
+.card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.card-head-row h2 { margin: 0; }
+
+.mod-drop-overlay {
+  position: fixed;
+  inset: 16px;
+  z-index: var(--z-banner);
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--acc);
+  border-radius: 16px;
+  background: rgb(11 18 36 / .82);
+  backdrop-filter: blur(4px);
+  color: var(--fg);
+  font-size: 16px;
+  font-weight: 600;
+  pointer-events: none;
+}
+:root[data-theme="light"] .mod-drop-overlay { background: rgb(248 250 252 / .88); }
+
+.di-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.di-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.di-port {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.di-port input[type="number"] {
+  width: 78px;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  color: var(--fg);
+  border-radius: 7px;
+  padding: 4px 7px;
+  font: inherit;
+  font-size: 12px;
+}
+.osc-map-wrap {
+  margin-top: 10px;
+  overflow-x: auto;
+}
+.osc-map-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.osc-map-table th,
+.osc-map-table td {
+  padding: 6px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  vertical-align: middle;
+}
+.osc-map-table th { color: var(--dim); font-weight: 600; white-space: nowrap; }
+.osc-map-table input[type="text"],
+.osc-map-table input[type="number"] {
+  width: 100%;
+  min-width: 72px;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  color: var(--fg);
+  border-radius: 6px;
+  padding: 4px 7px;
+  font: inherit;
+  font-size: 12px;
+}
+.osc-map-table input[type="number"] { max-width: 82px; }

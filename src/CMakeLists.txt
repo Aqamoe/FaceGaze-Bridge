@@ -148,6 +148,7 @@ add_library(fgb_engine STATIC
     sinks/vmc_sink.cpp
     sinks/shm_sink.cpp
     sinks/udp_binary_sink.cpp
+    sinks/capture_sink.cpp
     sinks/openvr_gaze_sink.cpp
     sinks/vrss_gaze_sink.cpp
     sinks/ws_json_sink.cpp

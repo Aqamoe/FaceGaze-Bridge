@@ -21,6 +21,7 @@
 #include "openvr/driver_reg.hpp"
 #include "openvr/overlay.hpp"
 #include "params/gaze_profile.hpp"
+#include "sinks/capture_sink.hpp"
 #include "sinks/openvr_gaze_sink.hpp"
 #include "sinks/shm_sink.hpp"
 #include "sinks/udp_binary_sink.hpp"
@@ -986,6 +987,40 @@ int cmd_run(int argc, char** argv) {
     if (source_kinds.empty()) {
         source_kinds.emplace_back("vmc"); // 没写 --source 时的默认行为，与之前一致
     }
+    // 桌面界面开启的直连输入 / 回放（仅控制面模式追加，不改变纯 CLI 调用行为）
+    if (panel_port != 0) {
+        auto has_kind = [&](const char* k) {
+            return std::find(source_kinds.begin(), source_kinds.end(), std::string{k}) !=
+                   source_kinds.end();
+        };
+        if (settings.vmc_in_enabled && !has_kind("vmc")) {
+            vmc_cfg.port = settings.vmc_in_port;
+            source_kinds.emplace_back("vmc");
+        }
+        if (settings.livelink_in_enabled && !has_kind("livelink")) {
+            livelink_cfg.port = settings.livelink_in_port;
+            source_kinds.emplace_back("livelink");
+        }
+        if (settings.osc_in_enabled && !has_kind("osc")) {
+            if (osc_port_override == 0) {
+                osc_port_override = settings.osc_in_port;
+            }
+            source_kinds.emplace_back("osc");
+        }
+        if (settings.replay_enabled && !settings.replay_path.empty() && !has_kind("replay")) {
+            std::error_code rec;
+            const std::filesystem::path rpath = fgb::paths::from_utf8(settings.replay_path);
+            if (std::filesystem::is_regular_file(rpath, rec)) {
+                replay_cfg.path  = settings.replay_path;
+                replay_cfg.speed = settings.replay_speed;
+                replay_cfg.loop  = settings.replay_loop;
+                source_kinds.emplace_back("replay");
+            } else {
+                FGB_WARN("replay", "settings.ini 中的回放文件不存在：%s",
+                         settings.replay_path.c_str());
+            }
+        }
+    }
 
     // 通用 OSC 输入的映射表只在真的选了该源时读取/生成；不选就不碰用户文件
     fgb::OscSourceConfig osc_cfg;
@@ -1562,6 +1597,12 @@ int cmd_run(int argc, char** argv) {
         openvr_out_raw   = openvr_sink.get();
         engine.add_sink(std::move(openvr_sink));
     }
+    fgb::CaptureSink* capture_out_raw = nullptr;
+    if (panel_port != 0) {
+        auto capture_sink = std::make_unique<fgb::CaptureSink>();
+        capture_out_raw   = capture_sink.get();
+        engine.add_sink(std::move(capture_sink));
+    }
     fgb::clock::raise_timer_resolution();
 
     // 控制面先于引擎启动：这样"引擎启动 / 头像绑定 / 模块握手"这几行日志也能进 UI 的日志页。
@@ -1587,6 +1628,11 @@ int cmd_run(int argc, char** argv) {
         ctx.udp_out     = udp_out_raw;
         ctx.vrss_out    = vrss_out_raw;
         ctx.openvr_out  = openvr_out_raw;
+        ctx.capture_out = capture_out_raw;
+        ctx.osc_map_path = osc_map_path;
+        if (!settings_path.empty()) {
+            ctx.captures_dir = settings_path.parent_path() / "captures";
+        }
         ctx.filter      = filter_raw;
         ctx.source_name  = join_names(source_names);
         ctx.source_names = source_names;

@@ -236,6 +236,7 @@ async function switch_page(page) {
   }
   if (page === "modules") {
     render_modules();
+    send({ type: "get_osc_map" });
   }
   if (page === "params") {
     apply_param_filter();
@@ -256,6 +257,7 @@ async function switch_page(page) {
   if (page === "settings") {
     render_steamvr();
     request_steamvr_refresh();
+    send({ type: "list_captures" });
   }
 }
 
@@ -337,7 +339,10 @@ function wire() {
   });
 
   $("param-search").addEventListener("input", apply_param_filter);
-  $("param-only-sent").addEventListener("change", apply_param_filter);
+  const param_filter = $("param-match-filter");
+  if (param_filter) {
+    param_filter.addEventListener("change", apply_param_filter);
+  }
 
   $("f-enabled").addEventListener("change", push_filter);
   $("f-cutoff").addEventListener("input", () => {
@@ -880,6 +885,467 @@ function wire() {
     }
   });
   window.addEventListener("pagehide", autosave_calibration);
+
+  wire_batch3b();
+}
+
+// ---------- Batch 3B：眨眼保持 / 直连输入 / osc_map / 拖放安装 / 抓包回放 ----------
+
+function sync_gaze_stabilizer(gs) {
+  const en = $("gs-enabled");
+  const enter = $("gs-enter");
+  const tail = $("gs-tail");
+  const handoff = $("gs-handoff");
+  if (!en || !gs) {
+    return;
+  }
+  if (document.activeElement !== en) {
+    en.checked = gs.blink_hold !== false;
+  }
+  if (document.activeElement !== enter && Number.isFinite(Number(gs.blink_enter))) {
+    enter.value = Number(gs.blink_enter).toFixed(2);
+    $("gs-enter-v").textContent = Number(enter.value).toFixed(2);
+    paint_range(enter);
+  }
+  if (document.activeElement !== tail && Number.isFinite(Number(gs.tail_ms))) {
+    tail.value = String(Math.round(Number(gs.tail_ms)));
+    $("gs-tail-v").textContent = `${Math.round(Number(tail.value))}`;
+    paint_range(tail);
+  }
+  if (document.activeElement !== handoff && Number.isFinite(Number(gs.handoff_deg))) {
+    handoff.value = Number(gs.handoff_deg).toFixed(1);
+    $("gs-handoff-v").textContent = `${Number(handoff.value).toFixed(1)}°`;
+    paint_range(handoff);
+  }
+  const disabled = !en.checked;
+  enter.disabled = disabled;
+  tail.disabled = disabled;
+  handoff.disabled = disabled;
+}
+
+function push_gaze_stabilizer() {
+  const en = $("gs-enabled");
+  if (!en) {
+    return;
+  }
+  send({
+    type: "set_gaze_stabilizer",
+    blink_hold: en.checked,
+    blink_enter: Number($("gs-enter").value),
+    tail_ms: Number($("gs-tail").value),
+    handoff_deg: Number($("gs-handoff").value),
+  });
+}
+
+function set_direct_dirty(dirty) {
+  state.direct_dirty = !!dirty;
+  const pill = $("di-dirty");
+  if (pill) {
+    pill.hidden = !dirty;
+  }
+}
+
+function sync_direct_inputs(di) {
+  const vmc_on = $("di-vmc-on");
+  if (!vmc_on || !di) {
+    return;
+  }
+  if (!state.direct_dirty) {
+    vmc_on.checked = !!di.vmc_enabled;
+    $("di-vmc-port").value = di.vmc_port || 39539;
+    $("di-ll-on").checked = !!di.livelink_enabled;
+    $("di-ll-port").value = di.livelink_port || 11111;
+    $("di-osc-on").checked = !!di.osc_enabled;
+    $("di-osc-port").value = di.osc_port || 9103;
+  }
+  $("di-vmc-port").disabled = !vmc_on.checked;
+  $("di-ll-port").disabled = !$("di-ll-on").checked;
+  $("di-osc-port").disabled = !$("di-osc-on").checked;
+}
+
+function save_direct_inputs(restart) {
+  state.pending_direct_restart = !!restart;
+  set_direct_dirty(true);
+  send({
+    type: "set_direct_inputs",
+    vmc_enabled: $("di-vmc-on").checked,
+    vmc_port: Number($("di-vmc-port").value) || 39539,
+    livelink_enabled: $("di-ll-on").checked,
+    livelink_port: Number($("di-ll-port").value) || 11111,
+    osc_enabled: $("di-osc-on").checked,
+    osc_port: Number($("di-osc-port").value) || 9103,
+  });
+}
+
+function handle_osc_map(message) {
+  state.osc_map = {
+    port: message.port || 9103,
+    path: message.path || "",
+    mappings: Array.isArray(message.mappings) ? message.mappings.map((m) => ({ ...m })) : [],
+  };
+  render_osc_map();
+}
+
+function make_osc_map_row(row_data) {
+  const tr = document.createElement("tr");
+  const td_addr = document.createElement("td");
+  const in_addr = document.createElement("input");
+  in_addr.type = "text";
+  in_addr.className = "om-addr mono";
+  in_addr.placeholder = "/avatar/parameters/JawOpen";
+  in_addr.value = row_data.address || "";
+  td_addr.append(in_addr);
+
+  const td_target = document.createElement("td");
+  const in_target = document.createElement("input");
+  in_target.type = "text";
+  in_target.className = "om-target mono";
+  in_target.placeholder = "JawOpen";
+  in_target.value = row_data.target || "";
+  td_target.append(in_target);
+
+  const td_scale = document.createElement("td");
+  const in_scale = document.createElement("input");
+  in_scale.type = "number";
+  in_scale.className = "om-scale";
+  in_scale.step = "0.1";
+  in_scale.value = row_data.scale !== undefined ? String(row_data.scale) : "1";
+  td_scale.append(in_scale);
+
+  const td_offset = document.createElement("td");
+  const in_offset = document.createElement("input");
+  in_offset.type = "number";
+  in_offset.className = "om-offset";
+  in_offset.step = "0.05";
+  in_offset.value = row_data.offset !== undefined ? String(row_data.offset) : "0";
+  td_offset.append(in_offset);
+
+  const td_inv = document.createElement("td");
+  const in_inv = document.createElement("input");
+  in_inv.type = "checkbox";
+  in_inv.className = "om-invert";
+  in_inv.checked = !!row_data.invert;
+  td_inv.append(in_inv);
+
+  const td_del = document.createElement("td");
+  const btn_del = document.createElement("button");
+  btn_del.type = "button";
+  btn_del.className = "btn tiny ghost danger";
+  btn_del.textContent = "×";
+  btn_del.addEventListener("click", () => tr.remove());
+  td_del.append(btn_del);
+
+  tr.append(td_addr, td_target, td_scale, td_offset, td_inv, td_del);
+  return tr;
+}
+
+function render_osc_map() {
+  const body = $("osc-map-body");
+  if (!body || !state.osc_map) {
+    return;
+  }
+  const path_el = $("osc-map-path");
+  if (path_el) {
+    path_el.textContent = state.osc_map.path || "—";
+  }
+  const port_el = $("osc-map-port");
+  if (port_el) {
+    port_el.value = String(state.osc_map.port || 9103);
+  }
+  body.textContent = "";
+  for (const m of state.osc_map.mappings || []) {
+    body.append(make_osc_map_row(m));
+  }
+}
+
+function collect_osc_map() {
+  const body = $("osc-map-body");
+  const mappings = [];
+  if (body) {
+    for (const tr of body.querySelectorAll("tr")) {
+      const address = tr.querySelector(".om-addr").value.trim();
+      const target = tr.querySelector(".om-target").value.trim();
+      if (!address || !target) {
+        continue;
+      }
+      const raw_scale = tr.querySelector(".om-scale").value.trim();
+      const raw_offset = tr.querySelector(".om-offset").value.trim();
+      const parsed_scale = raw_scale === "" ? 1 : Number(raw_scale);
+      const parsed_offset = raw_offset === "" ? 0 : Number(raw_offset);
+      mappings.push({
+        address,
+        target,
+        scale: Number.isFinite(parsed_scale) ? parsed_scale : 1,
+        offset: Number.isFinite(parsed_offset) ? parsed_offset : 0,
+        invert: tr.querySelector(".om-invert").checked,
+      });
+    }
+  }
+  return {
+    type: "set_osc_map",
+    port: Number($("osc-map-port").value) || 9103,
+    mappings,
+  };
+}
+
+function handle_captures(message) {
+  state.captures = Array.isArray(message.files) ? message.files : [];
+  render_capture_files();
+}
+
+function render_capture_files() {
+  const sel = $("rep-file");
+  if (!sel) {
+    return;
+  }
+  const keep = sel.value || (state.status && state.status.replay && state.status.replay.path) || "";
+  sel.textContent = "";
+  const empty_opt = document.createElement("option");
+  empty_opt.value = "";
+  empty_opt.textContent = state.captures.length ? t("settings.capture.select_file") : t("settings.capture.no_files");
+  sel.append(empty_opt);
+  for (const item of state.captures) {
+    const opt = document.createElement("option");
+    opt.value = item.path || "";
+    const kb = Math.max(1, Math.round((item.bytes || 0) / 1024));
+    opt.textContent = `${item.name} (${kb} KB)`;
+    sel.append(opt);
+  }
+  if (keep && [...sel.options].some((o) => o.value === keep)) {
+    sel.value = keep;
+  }
+}
+
+function sync_capture_replay(capture, replay) {
+  const cap_state = $("cap-state");
+  const cap_toggle = $("cap-toggle");
+  if (cap_state && cap_toggle && capture) {
+    cap_toggle.disabled = !capture.available;
+    if (capture.recording) {
+      cap_state.textContent = t("settings.capture.recording", { frames: fmt_int(capture.frames || 0) });
+      cap_toggle.textContent = t("settings.capture.stop");
+      cap_toggle.className = "btn danger";
+      cap_toggle.dataset.recording = "1";
+    } else {
+      cap_state.textContent = capture.available ? t("settings.capture.idle") : "—";
+      cap_toggle.textContent = t("settings.capture.start");
+      cap_toggle.className = "btn";
+      cap_toggle.dataset.recording = "";
+    }
+  }
+  if (replay && !state.replay_dirty) {
+    const en = $("rep-enabled");
+    const speed = $("rep-speed");
+    const loop = $("rep-loop");
+    const file_sel = $("rep-file");
+    if (en && document.activeElement !== en) en.checked = !!replay.enabled;
+    if (speed && document.activeElement !== speed) {
+      speed.value = Number(replay.speed ?? 1).toFixed(2);
+      $("rep-speed-v").textContent = `${Number(speed.value).toFixed(2)}×`;
+      paint_range(speed);
+    }
+    if (loop && document.activeElement !== loop) loop.checked = replay.loop !== false;
+    if (file_sel && replay.path && document.activeElement !== file_sel &&
+        [...file_sel.options].some((o) => o.value === replay.path)) {
+      file_sel.value = replay.path;
+    }
+  }
+}
+
+function send_upload_cmd(payload) {
+  return new Promise((resolve, reject) => {
+    state.zip_upload = { resolve, reject };
+    if (!send(payload)) {
+      state.zip_upload = null;
+      reject(new Error(t("link.failed")));
+    }
+  });
+}
+
+function bytes_to_base64(bytes) {
+  let binary = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+async function upload_module_zip(file) {
+  if (!file || !file.name.toLowerCase().endsWith(".zip")) {
+    show_toast(t("modules.drop_invalid"), "error");
+    return;
+  }
+  const max_bytes = 64 * 1024 * 1024;
+  if (file.size <= 0 || file.size > max_bytes) {
+    show_toast(t("modules.drop_too_large"), "error");
+    return;
+  }
+  try {
+    show_toast(t("modules.drop_uploading", { name: file.name, percent: 0 }));
+    await send_upload_cmd({ type: "upload_zip_begin", name: file.name, size: file.size });
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const chunk_size = 256 * 1024;
+    for (let offset = 0; offset < buf.length; offset += chunk_size) {
+      const slice = buf.subarray(offset, Math.min(buf.length, offset + chunk_size));
+      await send_upload_cmd({ type: "upload_zip_chunk", data: bytes_to_base64(slice) });
+    }
+    await send_upload_cmd({ type: "upload_zip_end" });
+  } catch (err) {
+    show_toast((err && err.message) || t("modules.drop_failed"), "error");
+  }
+}
+
+function wire_batch3b() {
+  // 眨眼保持
+  const gs_en = $("gs-enabled");
+  if (gs_en) {
+    gs_en.addEventListener("change", () => {
+      const dis = !gs_en.checked;
+      $("gs-enter").disabled = dis;
+      $("gs-tail").disabled = dis;
+      $("gs-handoff").disabled = dis;
+      push_gaze_stabilizer();
+    });
+    $("gs-enter").addEventListener("input", () => {
+      $("gs-enter-v").textContent = Number($("gs-enter").value).toFixed(2);
+    });
+    $("gs-tail").addEventListener("input", () => {
+      $("gs-tail-v").textContent = String(Math.round(Number($("gs-tail").value)));
+    });
+    $("gs-handoff").addEventListener("input", () => {
+      $("gs-handoff-v").textContent = `${Number($("gs-handoff").value).toFixed(1)}°`;
+    });
+    for (const id of ["gs-enter", "gs-tail", "gs-handoff"]) {
+      $(id).addEventListener("change", push_gaze_stabilizer);
+    }
+  }
+
+  // 直连网络输入
+  for (const id of ["di-vmc-on", "di-vmc-port", "di-ll-on", "di-ll-port", "di-osc-on", "di-osc-port"]) {
+    const node = $(id);
+    if (!node) continue;
+    node.addEventListener("input", () => {
+      set_direct_dirty(true);
+      $("di-vmc-port").disabled = !$("di-vmc-on").checked;
+      $("di-ll-port").disabled = !$("di-ll-on").checked;
+      $("di-osc-port").disabled = !$("di-osc-on").checked;
+    });
+    node.addEventListener("change", () => {
+      set_direct_dirty(true);
+      $("di-vmc-port").disabled = !$("di-vmc-on").checked;
+      $("di-ll-port").disabled = !$("di-ll-on").checked;
+      $("di-osc-port").disabled = !$("di-osc-on").checked;
+    });
+  }
+  const di_save = $("di-save");
+  if (di_save) di_save.addEventListener("click", () => save_direct_inputs(false));
+  const di_save_restart = $("di-save-restart");
+  if (di_save_restart) {
+    di_save_restart.addEventListener("click", async () => {
+      if (await ask_confirm({
+        title: t("modules.direct.save_restart"),
+        message: t("output.save_restart_confirm"),
+        danger: false,
+      })) {
+        save_direct_inputs(true);
+      }
+    });
+  }
+
+  // osc_map.ini 编辑器
+  const om_details = $("osc-map-details");
+  if (om_details) {
+    om_details.addEventListener("toggle", () => {
+      if (om_details.open && !state.osc_map) {
+        send({ type: "get_osc_map" });
+      }
+    });
+  }
+  const om_add = $("osc-map-add");
+  if (om_add) om_add.addEventListener("click", () => $("osc-map-body").append(make_osc_map_row({ scale: 1, offset: 0 })));
+  const om_reload = $("osc-map-reload");
+  if (om_reload) om_reload.addEventListener("click", () => send({ type: "get_osc_map" }));
+  const om_save = $("osc-map-save");
+  if (om_save) om_save.addEventListener("click", () => send(collect_osc_map()));
+
+  // 模块页拖放安装 .zip
+  const mod_page = document.querySelector('.page[data-page="modules"]');
+  const overlay = $("mod-drop-overlay");
+  if (mod_page && overlay) {
+    let drag_depth = 0;
+    const has_files = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+    mod_page.addEventListener("dragenter", (e) => {
+      if (!has_files(e)) return;
+      e.preventDefault();
+      drag_depth += 1;
+      overlay.hidden = false;
+    });
+    mod_page.addEventListener("dragover", (e) => {
+      if (!has_files(e)) return;
+      e.preventDefault();
+    });
+    mod_page.addEventListener("dragleave", (e) => {
+      if (!has_files(e)) return;
+      drag_depth = Math.max(0, drag_depth - 1);
+      if (drag_depth === 0) overlay.hidden = true;
+    });
+    mod_page.addEventListener("drop", (e) => {
+      if (!has_files(e)) return;
+      e.preventDefault();
+      drag_depth = 0;
+      overlay.hidden = true;
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) upload_module_zip(file);
+    });
+  }
+
+  // 抓包录制与回放
+  const cap_toggle = $("cap-toggle");
+  if (cap_toggle) {
+    cap_toggle.addEventListener("click", () => {
+      send({ type: cap_toggle.dataset.recording ? "stop_capture" : "start_capture" });
+    });
+  }
+  const cap_refresh = $("cap-refresh");
+  if (cap_refresh) cap_refresh.addEventListener("click", () => send({ type: "list_captures" }));
+  const rep_speed = $("rep-speed");
+  if (rep_speed) {
+    rep_speed.addEventListener("input", () => {
+      $("rep-speed-v").textContent = `${Number(rep_speed.value).toFixed(2)}×`;
+      state.replay_dirty = true;
+    });
+  }
+  for (const id of ["rep-file", "rep-enabled", "rep-loop"]) {
+    const node = $(id);
+    if (node) node.addEventListener("change", () => { state.replay_dirty = true; });
+  }
+  const rep_apply = $("rep-apply");
+  if (rep_apply) {
+    rep_apply.addEventListener("click", async () => {
+      const enabled = $("rep-enabled").checked;
+      const path = $("rep-file").value;
+      if (enabled && !path) {
+        show_toast(t("settings.capture.pick_file"), "error");
+        return;
+      }
+      if (await ask_confirm({
+        title: t("settings.capture.apply_restart"),
+        message: t("output.save_restart_confirm"),
+        danger: false,
+      })) {
+        state.pending_replay_restart = true;
+        state.replay_dirty = true;
+        send({
+          type: "set_replay",
+          enabled,
+          path,
+          speed: Number($("rep-speed").value),
+          loop: $("rep-loop").checked,
+        });
+      }
+    });
+  }
 }
 
 // ---------- 自动更新（ADR-0036）----------

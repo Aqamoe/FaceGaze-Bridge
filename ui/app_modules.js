@@ -400,6 +400,20 @@ function installed_card(item) {
     buttons.append(add_instance);
   }
 
+  const open_dir = el("button", "btn ghost small", t("modules.card.open_dir"));
+  open_dir.addEventListener("click", (event) => {
+    event.stopPropagation();
+    send({ type: "open_module_dir", id: item.id });
+  });
+  buttons.append(open_dir);
+
+  const open_cfg = el("button", "btn ghost small", t("modules.card.open_config"));
+  open_cfg.addEventListener("click", (event) => {
+    event.stopPropagation();
+    send({ type: "open_module_config", id: item.id });
+  });
+  buttons.append(open_cfg);
+
   const remove = el("button", "btn danger small", t("modules.delete"));
   remove.addEventListener("click", async () => {
     // 只有实例真的在跑（DLL 被锁）才需要提示"会先停实例"；停着的模块直接删

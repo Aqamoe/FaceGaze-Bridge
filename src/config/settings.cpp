@@ -19,6 +19,8 @@ constexpr char kCalibrationSection[] = "calibration";
 // 注视管线行为（不是标定参数）：眨眼保持。与 [gaze_calib] 分开，因为前者是
 // "怎么处理数据"，后者是"标定怎么采点"。
 constexpr char kGazeSection[] = "gaze";
+constexpr char kDirectInputsSection[] = "direct_inputs";
+constexpr char kReplaySection[] = "replay";
 
 // 与 ipc 的 set_filter 钳制一致：界面限制是 UI 的事，落盘这一层要能挡住手改。
 constexpr float kMinCutoffLo = 0.01f;
@@ -112,6 +114,38 @@ bool load_settings(const std::filesystem::path& path, EngineSettings& out, std::
                 out.gaze_blink_handoff_deg = std::clamp(
                     parse_float(value, out.gaze_blink_handoff_deg), 0.0f, 30.0f);
             }
+        } else if (entry.section == kDirectInputsSection) {
+            const auto parse_port = [](const std::string& text, std::uint16_t fallback) {
+                char* end = nullptr;
+                const unsigned long v = std::strtoul(text.c_str(), &end, 10);
+                if (end == text.c_str() || *end != '\0' || v == 0 || v > 65535ul) {
+                    return fallback;
+                }
+                return static_cast<std::uint16_t>(v);
+            };
+            if (entry.key == "vmc_enabled") {
+                out.vmc_in_enabled = parse_bool(value, out.vmc_in_enabled);
+            } else if (entry.key == "vmc_port") {
+                out.vmc_in_port = parse_port(value, out.vmc_in_port);
+            } else if (entry.key == "livelink_enabled") {
+                out.livelink_in_enabled = parse_bool(value, out.livelink_in_enabled);
+            } else if (entry.key == "livelink_port") {
+                out.livelink_in_port = parse_port(value, out.livelink_in_port);
+            } else if (entry.key == "osc_enabled") {
+                out.osc_in_enabled = parse_bool(value, out.osc_in_enabled);
+            } else if (entry.key == "osc_port") {
+                out.osc_in_port = parse_port(value, out.osc_in_port);
+            }
+        } else if (entry.section == kReplaySection) {
+            if (entry.key == "enabled") {
+                out.replay_enabled = parse_bool(value, out.replay_enabled);
+            } else if (entry.key == "path") {
+                out.replay_path = value;
+            } else if (entry.key == "speed") {
+                out.replay_speed = std::clamp(parse_float(value, out.replay_speed), 0.0f, 8.0f);
+            } else if (entry.key == "loop") {
+                out.replay_loop = parse_bool(value, out.replay_loop);
+            }
         }
         // 未知节/键直接忽略：旧版本读新文件不该整份失败
     });
@@ -173,6 +207,20 @@ bool save_settings(const std::filesystem::path& path, const EngineSettings& sett
     writer.kv("blink_enter", static_cast<double>(settings.gaze_blink_enter), 3);
     writer.kv("blink_tail_ms", static_cast<double>(settings.gaze_blink_tail_ms), 1);
     writer.kv("blink_handoff_deg", static_cast<double>(settings.gaze_blink_handoff_deg), 2);
+    writer.section(kDirectInputsSection);
+    writer.kv_bool("vmc_enabled", settings.vmc_in_enabled);
+    writer.kv("vmc_port", std::to_string(settings.vmc_in_port));
+    writer.kv_bool("livelink_enabled", settings.livelink_in_enabled);
+    writer.kv("livelink_port", std::to_string(settings.livelink_in_port));
+    writer.kv_bool("osc_enabled", settings.osc_in_enabled);
+    writer.kv("osc_port", std::to_string(settings.osc_in_port));
+    writer.section(kReplaySection);
+    writer.kv_bool("enabled", settings.replay_enabled);
+    if (!settings.replay_path.empty()) {
+        writer.kv("path", std::string_view{settings.replay_path});
+    }
+    writer.kv("speed", static_cast<double>(settings.replay_speed), 2);
+    writer.kv_bool("loop", settings.replay_loop);
     writer.close();
 
     if (std::filesystem::is_regular_file(path, ec)) {

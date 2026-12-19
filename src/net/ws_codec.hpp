@@ -28,6 +28,7 @@ constexpr std::size_t kMaxPayload = 1u << 20;
 // ---- 握手所需的两个小工具（顺便单测掉最易写错的部分）----
 std::string sha1(std::string_view data);   // 返回 20 字节原始摘要
 std::string base64(std::string_view data); // 标准字母表，带 '=' 补齐
+bool base64_decode(std::string_view encoded, std::string& out); // 标准 base64 解码
 // RFC 6455 §1.3：base64(sha1(client_key + GUID))
 std::string accept_key(std::string_view client_key);
 

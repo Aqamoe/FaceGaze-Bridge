@@ -184,6 +184,8 @@ public:
     // 【别再用"主地址是否为空"判断绑定】二进制形式的参数（头像只声明了 `<名>1/2/4`）
     // 没有主地址却在发，用地址判空会把 PupilDilation、JawX 这类参数标成"未发送"。
     std::vector<std::uint8_t> bound_flags() const;
+    // 每个逻辑参数当前绑定到的主 OSC 地址（未绑定为空串），顺序同 catalog。
+    std::vector<std::string> bound_addresses() const;
 
 private:
     struct PendingAvatar {

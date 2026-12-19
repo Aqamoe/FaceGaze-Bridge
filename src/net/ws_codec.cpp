@@ -337,6 +337,46 @@ HttpParse parse_http_head(std::string_view raw, HttpHead& out) {
     return HttpParse::ok;
 }
 
+bool base64_decode(std::string_view encoded, std::string& out) {
+    auto val = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    out.clear();
+    out.reserve((encoded.size() * 3u) / 4u);
+    std::uint32_t acc = 0;
+    int bits          = 0;
+    bool padded       = false;
+    for (const char ch : encoded) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            continue;
+        }
+        if (c == '=') {
+            padded = true;
+            continue;
+        }
+        if (padded) {
+            return false;
+        }
+        const int v = val(c);
+        if (v < 0) {
+            return false;
+        }
+        acc = (acc << 6) | static_cast<std::uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((acc >> bits) & 0xFFu));
+        }
+    }
+    return true;
+}
+
 std::string http_response(int status, std::string_view content_type, std::string_view body) {
     std::string out;
     out.reserve(body.size() + 192);

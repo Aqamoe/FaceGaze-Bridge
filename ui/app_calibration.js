@@ -244,13 +244,20 @@ function param_desc(name) {
 
 // 说明表是异步到的，也可能因为切语言而变：把已建好的格子刷一遍，不重建 DOM
 function refresh_param_descs() {
-  for (const cell of state.cells) {
+  state.cells.forEach((cell, index) => {
     const text = param_desc(cell.name || "");
-    cell.element.dataset.desc = text.toLowerCase();
+    const addr = (state.addresses && state.addresses[index]) || "";
+    cell.element.dataset.desc = `${text} ${addr}`.toLowerCase();
     if (cell.desc) {
       cell.desc.textContent = text;
     }
-  }
+    if (cell.addr_el) {
+      cell.addr_el.textContent = addr ? addr.replace("/avatar/parameters/", "") : t("params.unbound");
+      cell.addr_el.classList.toggle("unbound", !addr);
+    }
+    const bind_note = addr ? addr : t("params.unbound");
+    cell.element.title = text ? `${cell.name} · ${text}\n${bind_note}` : `${cell.name}\n${bind_note}`;
+  });
 }
 
 function shape_group_id(name) {

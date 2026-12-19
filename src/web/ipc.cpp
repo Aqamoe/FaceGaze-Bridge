@@ -4,13 +4,17 @@
 #include "base/clock.hpp"
 #include "base/diagnostics.hpp"
 #include "base/json.hpp"
+#include "base/json_value.hpp"
 #include "base/log.hpp"
 #include "base/paths.hpp"
 #include "base/version.hpp"
+#include "config/osc_map.hpp"
 #include "net/update_check.hpp"
+#include "net/ws_codec.hpp"
 #include "openvr/driver_reg.hpp"
 #include "params/avatar_config.hpp"
 #include "params/calibration.hpp"
+#include "sources/osc_target.hpp"
 #include "params/catalog.hpp"
 #include "params/gaze_profile.hpp"
 #include "params/preview_tap.hpp"
@@ -351,7 +355,23 @@ IpcServer::IpcServer(IpcContext context) : ctx_(std::move(context)) {
     };
 }
 
+void IpcServer::cleanup_upload_zip() noexcept {
+    if (zip_upload_.file != nullptr) {
+        std::fclose(zip_upload_.file);
+        zip_upload_.file = nullptr;
+    }
+    if (!zip_upload_.path.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(zip_upload_.path, ec);
+        zip_upload_.path.clear();
+    }
+    zip_upload_.active   = false;
+    zip_upload_.expected = 0;
+    zip_upload_.received = 0;
+}
+
 IpcServer::~IpcServer() {
+    cleanup_upload_zip();
     if (diag_thread_.joinable()) {
         diag_thread_.join(); // 先等后台打包结束，避免它和 stop() 抢 server_
     }
@@ -2087,6 +2107,365 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
             ack_message        = "已关闭注视点探针";
         } else {
             error = "注视点探针不可用";
+        }
+    } else if (has_type && type == "set_gaze_stabilizer") {
+        if (ctx_.engine == nullptr) {
+            error = "engine not available";
+        } else {
+            GazeStabilizerConfig gs = ctx_.engine->gaze_stabilizer_config();
+            bool hold = gs.blink_hold;
+            double enter = gs.blink_enter;
+            double tail  = gs.tail_ms;
+            double deg   = gs.handoff_deg;
+            if (json::field_bool(text, "blink_hold", hold)) {
+                gs.blink_hold = hold;
+            }
+            if (json::field_number(text, "blink_enter", enter) && std::isfinite(enter)) {
+                gs.blink_enter = std::clamp(static_cast<float>(enter), 0.0f, 0.9f);
+            }
+            if (json::field_number(text, "tail_ms", tail) && std::isfinite(tail)) {
+                gs.tail_ms = std::clamp(static_cast<float>(tail), 0.0f, 2000.0f);
+            }
+            if (json::field_number(text, "handoff_deg", deg) && std::isfinite(deg)) {
+                gs.handoff_deg = std::clamp(static_cast<float>(deg), 0.0f, 30.0f);
+            }
+            ctx_.engine->set_gaze_stabilizer(gs);
+            ctx_.settings.gaze_blink_hold        = gs.blink_hold;
+            ctx_.settings.gaze_blink_enter       = gs.blink_enter;
+            ctx_.settings.gaze_blink_tail_ms     = gs.tail_ms;
+            ctx_.settings.gaze_blink_handoff_deg = gs.handoff_deg;
+            const std::string save_err           = persist_settings();
+            if (!save_err.empty()) {
+                error = save_err;
+            } else {
+                ok = true;
+            }
+        }
+    } else if (has_type && (type == "open_module_dir" || type == "open_module_config")) {
+        std::string id;
+        if (ctx_.modules == nullptr) {
+            error = "module registry not available";
+        } else if (!json::field_string(text, "id", id) || id.empty()) {
+            error = "missing id";
+        } else {
+            const vrcft::ModuleInfo* info = ctx_.modules->find(id);
+            if (info == nullptr) {
+                error = "unknown module";
+            } else if (info->directory.empty()) {
+                error = "模块目录不可用";
+            } else {
+                std::error_code ec;
+                if (type == "open_module_dir") {
+                    if (!std::filesystem::is_directory(info->directory, ec)) {
+                        error = "模块目录不存在";
+                    } else {
+#ifdef _WIN32
+                        ::ShellExecuteW(nullptr, L"open", info->directory.c_str(), nullptr, nullptr,
+                                        SW_SHOWNORMAL);
+#endif
+                        ok = true;
+                    }
+                } else {
+                    std::filesystem::path target;
+                    for (const wchar_t* name : {L"config.ini", L"Config.json", L"config.json"}) {
+                        ec.clear();
+                        const auto cand = info->directory / name;
+                        if (std::filesystem::is_regular_file(cand, ec)) {
+                            target = cand;
+                            break;
+                        }
+                    }
+                    if (target.empty()) {
+                        error = "该模块没有配置文件（config.ini / config.json）";
+                    } else {
+#ifdef _WIN32
+                        ::ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr,
+                                        SW_SHOWNORMAL);
+#endif
+                        ok = true;
+                    }
+                }
+            }
+        }
+    } else if (has_type && type == "upload_zip_begin") {
+        constexpr std::uint64_t kMaxUploadBytes = 64ull * 1024ull * 1024ull;
+        double size_val = 0.0;
+        std::string name;
+        json::field_string(text, "name", name);
+        if (ctx_.modules == nullptr) {
+            error = "module registry not available";
+        } else if (!json::field_number(text, "size", size_val) || !std::isfinite(size_val) ||
+                   size_val <= 0.0 ||
+                   static_cast<std::uint64_t>(size_val) > kMaxUploadBytes) {
+            error = "安装包大小无效（上限 64 MB）";
+        } else {
+            cleanup_upload_zip();
+            std::error_code ec;
+            const auto tmp_dir = std::filesystem::temp_directory_path(ec);
+            if (ec || tmp_dir.empty()) {
+                error = "临时目录不可用";
+            } else {
+                const auto stamp = static_cast<unsigned long long>(clock::now_ns());
+                const auto path = tmp_dir / ("fgb-drop-" + std::to_string(stamp) + ".zip");
+                std::FILE* f = nullptr;
+#ifdef _WIN32
+                if (_wfopen_s(&f, path.c_str(), L"wb") != 0) {
+                    f = nullptr;
+                }
+#else
+                f = std::fopen(path.c_str(), "wb");
+#endif
+                if (f == nullptr) {
+                    error = "无法创建临时文件";
+                } else {
+                    zip_upload_.active   = true;
+                    zip_upload_.path     = path;
+                    zip_upload_.file     = f;
+                    zip_upload_.expected = static_cast<std::uint64_t>(size_val);
+                    zip_upload_.received = 0;
+                    ok                   = true;
+                }
+            }
+        }
+    } else if (has_type && type == "upload_zip_chunk") {
+        constexpr std::uint64_t kMaxUploadBytes = 64ull * 1024ull * 1024ull;
+        std::string data_b64;
+        std::string decoded;
+        if (!zip_upload_.active || zip_upload_.file == nullptr) {
+            error = "没有进行中的上传";
+        } else if (!json::field_string(text, "data", data_b64) ||
+                   !net::ws::base64_decode(data_b64, decoded)) {
+            cleanup_upload_zip();
+            error = "上传分片解码失败";
+        } else if (zip_upload_.received + decoded.size() > kMaxUploadBytes) {
+            cleanup_upload_zip();
+            error = "安装包超过 64 MB 上限";
+        } else if (!decoded.empty() &&
+                   std::fwrite(decoded.data(), 1, decoded.size(), zip_upload_.file) !=
+                       decoded.size()) {
+            cleanup_upload_zip();
+            error = "写入临时安装包失败";
+        } else {
+            zip_upload_.received += decoded.size();
+            ok = true;
+        }
+    } else if (has_type && type == "upload_zip_end") {
+        if (!zip_upload_.active || zip_upload_.file == nullptr) {
+            error = "没有进行中的上传";
+        } else {
+            std::fclose(zip_upload_.file);
+            zip_upload_.file = nullptr;
+            const std::filesystem::path archive = zip_upload_.path;
+            const std::uint64_t expected        = zip_upload_.expected;
+            const std::uint64_t received        = zip_upload_.received;
+            unsigned char magic[4]{};
+            bool magic_ok = false;
+            {
+                std::ifstream in(archive, std::ios::binary);
+                if (in.read(reinterpret_cast<char*>(magic), 4)) {
+                    magic_ok = magic[0] == 'P' && magic[1] == 'K' &&
+                               ((magic[2] == 3 && magic[3] == 4) ||
+                                (magic[2] == 5 && magic[3] == 6) ||
+                                (magic[2] == 7 && magic[3] == 8));
+                }
+            }
+            if (expected != 0 && received != expected) {
+                error = "上传数据不完整";
+            } else if (!magic_ok) {
+                error = "不是有效的 .zip 文件";
+            } else {
+                vrcft::InstallOutcome outcome;
+                if (ctx_.modules->install_path(archive, error, "zip", true, nullptr, &outcome)) {
+                    ctx_.active_module_id = ctx_.modules->active_id();
+                    modules_touched       = true;
+                    modules_message       = outcome.upgraded ? "已通过拖放更新模块（重启引擎生效）"
+                                                             : "已通过拖放安装模块（重启引擎生效）";
+                    ok = true;
+                }
+            }
+            cleanup_upload_zip();
+        }
+    } else if (has_type && type == "set_direct_inputs") {
+        auto parse_port_field = [&](const char* key, std::uint16_t& port) {
+            double v = 0.0;
+            if (!json::field_number(text, key, v)) {
+                return true;
+            }
+            if (v < 1.0 || v > 65535.0) {
+                error = std::string{"端口必须在 1..65535："} + key;
+                return false;
+            }
+            port = static_cast<std::uint16_t>(v);
+            return true;
+        };
+        config::EngineSettings next = ctx_.settings;
+        bool b = false;
+        if (json::field_bool(text, "vmc_enabled", b)) next.vmc_in_enabled = b;
+        if (json::field_bool(text, "livelink_enabled", b)) next.livelink_in_enabled = b;
+        if (json::field_bool(text, "osc_enabled", b)) next.osc_in_enabled = b;
+        if (parse_port_field("vmc_port", next.vmc_in_port) &&
+            parse_port_field("livelink_port", next.livelink_in_port) &&
+            parse_port_field("osc_port", next.osc_in_port)) {
+            ctx_.settings = next;
+            const std::string save_err = persist_settings();
+            if (!save_err.empty()) {
+                error = save_err;
+            } else {
+                ack_message = "直连输入已保存（重启引擎后生效）";
+                ok          = true;
+            }
+        }
+    } else if (has_type && type == "get_osc_map") {
+        std::string msg;
+        build_osc_map(msg);
+        server_.send_text(conn, msg);
+        ok = true;
+    } else if (has_type && type == "set_osc_map") {
+        if (ctx_.osc_map_path.empty()) {
+            error = "osc_map path not available";
+        } else {
+            json::Value root;
+            std::string parse_err;
+            if (!json::parse(text, root, parse_err) || !root.is_object()) {
+                error = parse_err.empty() ? "映射表 JSON 无效" : ("映射表 JSON 无效：" + parse_err);
+            } else {
+                config::OscMapOptions next;
+                next.port = 9103;
+                if (const json::Value* port_v = root.find("port"); port_v != nullptr && port_v->is_number()) {
+                    const double p = port_v->number;
+                    if (!std::isfinite(p) || p < 1.0 || p > 65535.0) {
+                        error = "OSC 端口必须在 1..65535";
+                    } else {
+                        next.port = static_cast<std::uint16_t>(p);
+                    }
+                }
+                if (error.empty()) {
+                    if (const json::Value* arr = root.find("mappings"); arr != nullptr && arr->is_array()) {
+                        for (const json::Value& item : arr->array) {
+                            if (!item.is_object()) {
+                                continue;
+                            }
+                            const double raw_scale  = item.number_at("scale", 1.0);
+                            const double raw_offset = item.number_at("offset", 0.0);
+                            if (!std::isfinite(raw_scale) || !std::isfinite(raw_offset)) {
+                                error = "映射表 scale / offset 必须是有限数值";
+                                break;
+                            }
+                            config::OscMapping m;
+                            m.address = item.string_at("address");
+                            m.target  = item.string_at("target");
+                            m.scale   = static_cast<float>(raw_scale);
+                            m.offset  = static_cast<float>(raw_offset);
+                            m.invert  = item.bool_at("invert", false);
+                            if (m.address.empty() || m.target.empty()) {
+                                continue;
+                            }
+                            config::OscMapping checked;
+                            std::string row_err;
+                            if (!config::parse_osc_mapping(
+                                    m.address, config::format_osc_mapping(m), checked, row_err)) {
+                                error = "映射表行无效：" + row_err;
+                                break;
+                            }
+                            OscTarget osc_target;
+                            if (!parse_osc_target(m.target, osc_target)) {
+                                error = "映射表目标形状未知：" + m.target;
+                                break;
+                            }
+                            next.mappings.push_back(std::move(m));
+                        }
+                    }
+                    if (!error.empty()) {
+                        ok = false;
+                    } else if (!config::save_osc_map(ctx_.osc_map_path, next, error)) {
+                        ok = false;
+                    } else {
+                        ack_message = "osc_map.ini 已保存（重启引擎后生效）";
+                        ok          = true;
+                        std::string msg;
+                        build_osc_map(msg);
+                        server_.send_text(conn, msg);
+                    }
+                }
+            }
+        }
+    } else if (has_type && type == "start_capture") {
+        if (ctx_.capture_out == nullptr) {
+            error = "capture not available";
+        } else if (ctx_.captures_dir.empty()) {
+            error = "captures dir not available";
+        } else {
+            const std::time_t now = std::time(nullptr);
+            std::tm tm{};
+#ifdef _WIN32
+            localtime_s(&tm, &now);
+#else
+            localtime_r(&now, &tm);
+#endif
+            char stamp[32]{};
+            std::snprintf(stamp, sizeof(stamp), "capture-%04d%02d%02d-%02d%02d%02d.fgbrec",
+                          tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                          tm.tm_hour, tm.tm_min, tm.tm_sec);
+            const auto path = ctx_.captures_dir / stamp;
+            if (ctx_.capture_out->start_recording(path, error)) {
+                ack_message = "已开始录制：" + std::string{stamp};
+                ok          = true;
+            }
+        }
+    } else if (has_type && type == "stop_capture") {
+        if (ctx_.capture_out == nullptr) {
+            error = "capture not available";
+        } else {
+            const CaptureStatus cs = ctx_.capture_out->stop_recording();
+            ack_message = "已停止录制，共 " + std::to_string(cs.frames) + " 帧";
+            ok          = true;
+            std::string msg;
+            build_captures(msg);
+            server_.broadcast(msg);
+        }
+    } else if (has_type && type == "list_captures") {
+        std::string msg;
+        build_captures(msg);
+        server_.send_text(conn, msg);
+        ok = true;
+    } else if (has_type && type == "set_replay") {
+        config::EngineSettings next = ctx_.settings;
+        bool b = false;
+        double d = 0.0;
+        std::string s;
+        if (json::field_bool(text, "enabled", b)) next.replay_enabled = b;
+        bool path_ok = true;
+        if (json::field_string(text, "path", s)) {
+            if (s.find('\r') != std::string::npos || s.find('\n') != std::string::npos) {
+                error   = "回放文件路径不能包含换行符";
+                path_ok = false;
+            } else if (!s.empty()) {
+                std::string ext = paths::to_utf8(paths::from_utf8(s).extension());
+                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) {
+                    return static_cast<char>(std::tolower(ch));
+                });
+                if (ext != ".fgbrec") {
+                    error   = "回放文件必须是 .fgbrec 格式";
+                    path_ok = false;
+                }
+            }
+            if (path_ok) {
+                next.replay_path = s;
+            }
+        }
+        if (path_ok && json::field_number(text, "speed", d) && std::isfinite(d)) {
+            next.replay_speed = std::clamp(static_cast<float>(d), 0.0f, 8.0f);
+        }
+        if (json::field_bool(text, "loop", b)) next.replay_loop = b;
+        if (path_ok) {
+            ctx_.settings = next;
+            const std::string save_err = persist_settings();
+            if (!save_err.empty()) {
+                error = save_err;
+            } else {
+                ack_message = "回放设置已保存（重启引擎后生效）";
+                ok          = true;
+            }
         }
     } else if (has_type && type == "ping") {
         server_.send_text(conn, R"({"type":"pong"})");
