@@ -110,7 +110,7 @@
 
     "SoftPalateClose": { "zh": "软腭 上抬", "en": "Soft palate close", "ja": "軟口蓋 上げ", "group": "neck", "tip": "关闭鼻腔通道，去掉鼻音", "tip_ja": "鼻腔を閉じて鼻声を消す" },
     "ThroatSwallow": { "zh": "咽喉 吞咽", "en": "Throat swallow", "ja": "咽頭 嚥下", "group": "neck", "tip": "做吞咽动作", "tip_ja": "飲み込む動作" },
-    "NeckFlexRight": { "zh": "颈部 右侧屈", "en": "Neck flex right", "ja": "首 右側屈", "group": "neck", "tip": "头向右侧倾", "tip_ja": "頭を右へ傾ける" },
-    "NeckFlexLeft": { "zh": "颈部 左侧屈", "en": "Neck flex left", "ja": "首 左側屈", "group": "neck", "tip": "头向左侧倾", "tip_ja": "頭を左へ傾ける" }
+    "NeckFlexRight": { "zh": "颈部 右侧屈", "en": "Neck flex right", "ja": "首 右側屈", "group": "neck", "mirror": false, "tip": "头向右侧倾", "tip_ja": "頭を右へ傾ける" },
+    "NeckFlexLeft": { "zh": "颈部 左侧屈", "en": "Neck flex left", "ja": "首 左側屈", "group": "neck", "mirror": false, "tip": "头向左侧倾", "tip_ja": "頭を左へ傾ける" }
   }
 }

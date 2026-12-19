@@ -424,15 +424,15 @@ def main():
             })
         })"""))
         print("ROWS:", stats)
-        # 88 个形状里 30 对左右镜像合并成一张卡，剩下 10 个方向性 + 18 个单侧各自一张
-        if stats["rows"] != 58:
-            failures.append(f"行数 {stats['rows']} != 58")
+        # 88 个形状里 29 对左右镜像合并成一张卡（NeckFlex 不合并），剩下 12 个方向性 + 18 个单侧各自一张
+        if stats["rows"] != 59:
+            failures.append(f"行数 {stats['rows']} != 59")
         if stats["groups"] != 9:
             failures.append(f"分组数 {stats['groups']} != 9")
-        if stats["thumbs"] != 116 or stats["icons"] != 58:
+        if stats["thumbs"] != 118 or stats["icons"] != 59:
             failures.append("滑块或曲线图标数量不对")
-        if stats["splits"] != 30:
-            failures.append(f"分离按钮 {stats['splits']} != 30")
+        if stats["splits"] != 29:
+            failures.append(f"分离按钮 {stats['splits']} != 29")
         if any(value > 0 for value in stats["overflow"]):
             failures.append("滑块溢出卡片")
 
@@ -774,8 +774,8 @@ def main():
             mergeBtns: document.querySelectorAll('.cal-split-btn.active').length
         })"""))
         print("SPLIT:", split)
-        if split["rows"] != 59:
-            failures.append(f"分离后行数 {split['rows']} != 59")
+        if split["rows"] != 60:
+            failures.append(f"分离后行数 {split['rows']} != 60")
         if split["mergeBtns"] != 2:
             failures.append(f"分离后应有 2 个合并按钮，实际 {split['mergeBtns']}")
 
@@ -784,8 +784,8 @@ def main():
         time.sleep(0.6)
         back = json.loads(client.evaluate(
             "JSON.stringify({rows: document.querySelectorAll('.cal-row').length})"))
-        if back["rows"] != 58:
-            failures.append(f"合并回来后行数 {back['rows']} != 58")
+        if back["rows"] != 59:
+            failures.append(f"合并回来后行数 {back['rows']} != 59")
     finally:
         process.terminate()
         server.shutdown()

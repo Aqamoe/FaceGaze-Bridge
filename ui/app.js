@@ -264,7 +264,7 @@ function wire() {
   $("v-reset-gain").addEventListener("click", reset_vrss_gain);
   $("v-apply-area").addEventListener("click", apply_vrss_area);
   $("v-area").addEventListener("input", () => sync_vrss_area($("v-area")));
-  $("v-area-number").addEventListener("input", () => sync_vrss_area($("v-area-number")));
+  $("v-area-number").addEventListener("change", () => sync_vrss_area($("v-area-number")));
   for (const id of ["v-enabled", "v-port", "v-rate", "v-auto", "v-auto-start", "v-persist",
                     "v-area", "v-area-number", "v-yinvert", "v-allow-source"]) {
     const node = $(id);
@@ -396,15 +396,26 @@ function wire() {
   }
   $("cal-eyelid-capture").addEventListener("click", () => {
     // 取实时预览里的原始 openness：它正是模块"此刻"报的值。
-    // 闭眼时点一下就是底噪，比让用户猜一个数字靠谱。
+    // 闭眼时点一下就是底噪，比让用户猜一个数字靠谱；双眼平均避免单眼偶发偏低。
     const eye = state.preview && state.preview.eye;
     if (!eye || !eye.valid) {
       show_toast(t("calibration.eye.no_data"));
       return;
     }
-    const value = Math.min(0.5, cal_clamp(Number(eye.open_l) || 0));
+    const samples = [];
+    if (Number.isFinite(Number(eye.open_l))) {
+      samples.push(cal_clamp(Number(eye.open_l)));
+    }
+    if (Number.isFinite(Number(eye.open_r))) {
+      samples.push(cal_clamp(Number(eye.open_r)));
+    }
+    const raw = samples.length
+      ? samples.reduce((a, b) => a + b, 0) / samples.length
+      : 0;
+    const value = Math.min(0.5, cal_clamp(raw));
     $("cal-eyelid-lo").value = value.toFixed(3);
     $("cal-eyelid-lo-v").textContent = value.toFixed(3);
+    paint_range($("cal-eyelid-lo"));
     push_cal_eye();
   });
   $("cal-dot-start").addEventListener("click", () => send({ type: "gaze_calib_start" }));
@@ -483,7 +494,11 @@ function wire() {
     $("u-open").disabled = true;
     state.update_manual = true;
     $("u-status").textContent = t("settings.update.checking");
-    send({ type: "check_updates" });
+    if (!send({ type: "check_updates" })) {
+      state.update_manual = false;
+      show_toast(t("link.failed"), "error");
+      render_update();
+    }
   });
   // Beta 更新通道：页面不自己改真值，发给引擎落盘后由 update 广播回填
   $("u-beta").addEventListener("change", () => {
@@ -523,7 +538,11 @@ function wire() {
   $("diag-export").addEventListener("click", () => {
     $("diag-busy").hidden = false;
     $("diag-export").disabled = true;
-    send({ type: "export_diagnostics", reveal: true });
+    if (!send({ type: "export_diagnostics", reveal: true })) {
+      $("diag-busy").hidden = true;
+      $("diag-export").disabled = false;
+      show_toast(t("link.failed"), "error");
+    }
   });
   $("o-profile-save").addEventListener("click", save_output_profile);
   $("o-profile-apply").addEventListener("click", apply_output_profile);
@@ -655,13 +674,19 @@ function wire() {
     }
   });
   document.addEventListener("keydown", (event) => {
-    if ($("modal").hidden) {
+    if ($("modal").hidden || event.isComposing) {
       return;
     }
     if (event.key === "Escape") {
       event.preventDefault();
       close_modal(false);
     } else if (event.key === "Enter") {
+      // 焦点在取消或其他按钮上时交回浏览器默认触发，避免把取消误按成确认
+      const active = document.activeElement;
+      if (active === $("modal-cancel") ||
+          (active && active.tagName === "BUTTON" && active !== $("modal-ok"))) {
+        return;
+      }
       event.preventDefault();
       close_modal(true);
     }
@@ -726,18 +751,21 @@ function render_update() {
   $("u-latest").textContent = (info && info.latest) || "—";
   const beta = $("u-beta");
   if (beta) {
-    beta.checked = !!(info && info.include_beta);
+    beta.checked = state.update_beta_pending !== null
+      ? !!state.update_beta_pending
+      : !!(info && info.include_beta);
     beta.disabled = !info || stage === "checking" || stage === "downloading" || stage === "installing";
   }
   $("u-busy").hidden = stage !== "checking";
-  $("u-check").disabled = stage === "checking" || stage === "downloading";
+  $("u-check").disabled = stage === "checking" || stage === "downloading" || stage === "installing";
   $("u-progress").hidden = stage !== "downloading";
   if (stage === "downloading" && percent !== null) {
     $("u-progress-fill").style.setProperty("--p", `${percent}%`);
   }
   $("u-install").hidden = stage !== "ready";
-  $("u-skip").hidden = !(info && info.available && stage !== "installing");
-  $("u-open").disabled = !(info && info.url && info.available);
+  const has_update = !!(info && (info.available || stage === "available" || stage === "ready"));
+  $("u-skip").hidden = !(has_update && stage !== "installing");
+  $("u-open").disabled = !(info && info.url && has_update);
 
   let status = "—";
   if (stage === "checking") {

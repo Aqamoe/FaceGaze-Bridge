@@ -571,8 +571,8 @@ function build_cal_row(names, indices, shapes) {
 
   // 合并卡的数值取两侧平均：两边曾经单独调过时，拖一下就会重新对齐
   const avg = (key, fallback) => {
-    const values = indices.map((i) => Number(shapes[i][key]));
-    return values.reduce((a, b) => a + b, 0) / Math.max(1, values.length) || fallback;
+    const values = indices.map((i) => Number(shapes[i][key])).filter((v) => Number.isFinite(v));
+    return values.length ? values.reduce((a, b) => a + b, 0) / values.length : fallback;
   };
 
   const ui = {
@@ -914,9 +914,15 @@ function end_drag(ui, event) {
 }
 
 function nudge_dual_range(ui, which, delta) {
-  if (delta <= -1 || delta >= 1) {
+  if (delta <= -1) {
     if (which === "lo") {
       ui.lo = 0;
+    } else {
+      ui.hi = Math.min(1, ui.lo + CAL_MIN_SPAN);
+    }
+  } else if (delta >= 1) {
+    if (which === "lo") {
+      ui.lo = Math.max(0, ui.hi - CAL_MIN_SPAN);
     } else {
       ui.hi = 1;
     }
@@ -924,6 +930,9 @@ function nudge_dual_range(ui, which, delta) {
     ui.lo = Math.max(0, Math.min(ui.lo + delta, ui.hi - CAL_MIN_SPAN));
   } else {
     ui.hi = Math.min(1, Math.max(ui.hi + delta, ui.lo + CAL_MIN_SPAN));
+  }
+  if (ui.check && !ui.check.checked) {
+    ui.check.checked = true;
   }
   render_dual_range(ui);
   queue_cal_shape(ui);
@@ -1712,25 +1721,60 @@ function reposition_curve_pop() {
   pop.root.style.top = `${top}px`;
 }
 
+// 切语言时同步更新已打开的曲线浮层文案
+function refresh_curve_popover_l10n() {
+  const pop = state.curve_pop;
+  if (!pop) {
+    return;
+  }
+  for (const [id, key] of CAL_CURVE_PRESETS) {
+    const label = pop.grid.querySelector(`.cc-card[data-curve="${id}"] .cc-name`);
+    if (label) {
+      label.textContent = t(key);
+    }
+  }
+  const custom_label = pop.grid.querySelector('.cc-card[data-curve="custom"] .cc-name');
+  if (custom_label) {
+    custom_label.textContent = t("calibration.curve.custom");
+  }
+  const add_btn = pop.root.querySelector("[data-act=add]");
+  const rm_btn = pop.root.querySelector("[data-act=remove]");
+  if (add_btn) add_btn.textContent = t("calibration.curve.add_point");
+  if (rm_btn) rm_btn.textContent = t("calibration.curve.remove_point");
+  if (!pop.root.hidden && pop.row) {
+    const ui = pop.row;
+    pop.title.textContent = ui.paired
+      ? `${paired_label(ui.names[0])} · ${pair_base(ui.names[0])}`
+      : `${shape_label(ui.name)} · ${ui.name}`;
+    refresh_curve_popover();
+  }
+}
+
 // 切到自定义时，用当前曲线的形状做起点：视觉上不跳变，用户只在需要的地方改
 function use_custom_curve(ui) {
   const pop = state.curve_pop;
   let slot = cal_custom_slot(ui.curve);
+  if (slot >= 0) {
+    // 已经是自定义曲线：重复点击不再把控制点重置回 4 点采样
+    refresh_curve_popover();
+    return;
+  }
+  const used = new Set();
+  for (const row of state.cal_rows) {
+    const s = cal_custom_slot(row.curve);
+    if (s >= 0) {
+      used.add(s);
+    }
+  }
+  for (let i = 0; i < 8; i += 1) {
+    if (!used.has(i)) {
+      slot = i;
+      break;
+    }
+  }
   if (slot < 0) {
-    slot = 0;
-    const used = new Set();
-    for (const row of state.cal_rows) {
-      const s = cal_custom_slot(row.curve);
-      if (s >= 0) {
-        used.add(s);
-      }
-    }
-    for (let i = 0; i < 8; i += 1) {
-      if (!used.has(i)) {
-        slot = i;
-        break;
-      }
-    }
+    show_toast(t("calibration.curve.slots_full"), "error");
+    return;
   }
   pop.points = cal_curve_points(row_curve_spec(ui), 4);
   pop.slot = slot;
@@ -1797,8 +1841,11 @@ function bind_custom_canvas(pop) {
       return;
     }
     const rect = pop.canvas.getBoundingClientRect();
-    const x = cal_clamp((event.clientX - rect.left) / Math.max(1, rect.width));
-    const y = cal_clamp(1 - (event.clientY - rect.top) / Math.max(1, rect.height));
+    const span = CC_SIZE - CC_PAD * 2;
+    const sx = (event.clientX - rect.left) / Math.max(1, rect.width) * CC_SIZE;
+    const sy = (event.clientY - rect.top) / Math.max(1, rect.height) * CC_SIZE;
+    const x = cal_clamp((sx - CC_PAD) / span);
+    const y = cal_clamp(1 - (sy - CC_PAD) / span);
     // 中间点只能在自己的邻居之间移动：x 一旦交叉，曲线就不再是函数
     const prev = pop.points[drag - 1];
     const next = pop.points[drag + 1];

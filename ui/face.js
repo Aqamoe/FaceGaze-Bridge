@@ -347,10 +347,25 @@ void main() {
       this.target_y = CAMERA.target_y;
       this.mirror = 1;
       this.running = false;
+      this.disposed = false;
+      this.context_lost = false;
+      this.needs_render = true;
       this.frame = 0;
       this.last_time = 0;
       this.dragging = null;
+      this.listeners = [];
+      this.resize_observer = null;
 
+      this.init_gl();
+      this.attach_controls();
+      this.attach_context_handlers();
+      this.observe_resize();
+      this.resize();
+    }
+
+    init_gl() {
+      const canvas = this.canvas;
+      const model = this.model;
       const gl = canvas.getContext("webgl2", {
         alpha: true,
         antialias: true,
@@ -365,12 +380,18 @@ void main() {
       gl.depthFunc(gl.LEQUAL);
       gl.clearColor(0, 0, 0, 0);
 
+      const vs = compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
+      const fs = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
       const program = gl.createProgram();
-      gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER));
-      gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER));
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
       gl.linkProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-        throw new Error(`着色器链接失败：${gl.getProgramInfoLog(program)}`);
+        const log = gl.getProgramInfoLog(program);
+        gl.deleteProgram(program);
+        throw new Error(`着色器链接失败：${log}`);
       }
       this.program = program;
       this.uniform = {
@@ -381,7 +402,7 @@ void main() {
         eye: gl.getUniformLocation(program, "u_eye"),
         mat_spec: gl.getUniformLocation(program, "u_mat_spec[0]"),
       };
-      this.build_material_table(face_map);
+      this.build_material_table(this.map);
 
       this.vao = gl.createVertexArray();
       gl.bindVertexArray(this.vao);
@@ -421,9 +442,78 @@ void main() {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, model.indices, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
+      this.weights_dirty = true;
+      this.eye_dirty = true;
+      this.normal_dirty = true;
+      this.needs_render = true;
+    }
 
-      this.attach_controls();
-      this.resize();
+    on(target, type, handler, options) {
+      target.addEventListener(type, handler, options);
+      this.listeners.push([target, type, handler, options]);
+    }
+
+    attach_context_handlers() {
+      this.on(this.canvas, "webglcontextlost", (event) => {
+        event.preventDefault();
+        this.context_lost = true;
+        if (this.frame) {
+          cancelAnimationFrame(this.frame);
+          this.frame = 0;
+        }
+      });
+      this.on(this.canvas, "webglcontextrestored", () => {
+        if (this.disposed) {
+          return;
+        }
+        this.context_lost = false;
+        this.init_gl();
+        this.resize();
+        this.request_frame();
+      });
+      this.on(document, "visibilitychange", () => {
+        if (!document.hidden && this.running) {
+          this.request_frame();
+        }
+      });
+    }
+
+    observe_resize() {
+      if (typeof ResizeObserver === "function") {
+        this.resize_observer = new ResizeObserver(() => {
+          this.resize();
+          this.request_frame();
+        });
+        this.resize_observer.observe(this.canvas);
+      } else {
+        this.on(window, "resize", () => {
+          this.resize();
+          this.request_frame();
+        });
+      }
+    }
+
+    dispose() {
+      this.disposed = true;
+      this.stop();
+      if (this.resize_observer) {
+        this.resize_observer.disconnect();
+        this.resize_observer = null;
+      }
+      for (const [target, type, handler, options] of this.listeners) {
+        target.removeEventListener(type, handler, options);
+      }
+      this.listeners = [];
+      const gl = this.gl;
+      if (gl && !this.context_lost) {
+        for (const buf of [this.pos_buffer, this.nrm_buffer, this.reg_buffer,
+                           this.mat_buffer, this.color_buffer, this.ibo]) {
+          if (buf) gl.deleteBuffer(buf);
+        }
+        if (this.vao) gl.deleteVertexArray(this.vao);
+        if (this.program) gl.deleteProgram(this.program);
+      }
+      this.gl = null;
     }
 
     build_eye_rig() {
@@ -592,6 +682,7 @@ void main() {
         this.target[jaw_raise_idx] *= 1 - this.target[jaw_open_idx];
       }
       this.weights_dirty = true;
+      this.request_frame();
     }
 
     set_eye(eye) {
@@ -641,14 +732,17 @@ void main() {
         this.pupil_target = { L: 0, R: 0 };
       }
       this.eye_dirty = true;
+      this.request_frame();
     }
 
     set_highlight(region_names) {
       this.highlight_target = mask_of(region_names, this.regions);
+      this.request_frame();
     }
 
     set_mirror(on) {
       this.mirror = on ? -1 : 1;
+      this.request_frame();
     }
 
     set_view(name) {
@@ -663,45 +757,53 @@ void main() {
         this.pitch = 0.03;
       }
       this.distance = CAMERA.distance;
+      this.request_frame();
     }
 
     reset() {
       this.yaw = CAMERA.yaw;
       this.pitch = CAMERA.pitch;
       this.distance = CAMERA.distance;
+      this.request_frame();
     }
 
     attach_controls() {
       const canvas = this.canvas;
-      canvas.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0) {
+      this.on(canvas, "pointerdown", (event) => {
+        if (event.button !== 0 || this.dragging) {
           return;
         }
         canvas.setPointerCapture(event.pointerId);
-        this.dragging = { x: event.clientX, y: event.clientY };
+        this.dragging = { id: event.pointerId, x: event.clientX, y: event.clientY };
         canvas.classList.add("grabbing");
       });
-      canvas.addEventListener("pointermove", (event) => {
-        if (!this.dragging) {
+      this.on(canvas, "pointermove", (event) => {
+        if (!this.dragging || event.pointerId !== this.dragging.id) {
           return;
         }
         const dx = event.clientX - this.dragging.x;
         const dy = event.clientY - this.dragging.y;
-        this.dragging = { x: event.clientX, y: event.clientY };
+        this.dragging.x = event.clientX;
+        this.dragging.y = event.clientY;
         this.yaw -= dx * 0.009;
         this.pitch = Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, this.pitch + dy * 0.008));
+        this.request_frame();
       });
-      const stop = () => {
+      const stop = (event) => {
+        if (!this.dragging || event.pointerId !== this.dragging.id) {
+          return;
+        }
         this.dragging = null;
         canvas.classList.remove("grabbing");
       };
-      canvas.addEventListener("pointerup", stop);
-      canvas.addEventListener("pointercancel", stop);
-      canvas.addEventListener("wheel", (event) => {
+      this.on(canvas, "pointerup", stop);
+      this.on(canvas, "pointercancel", stop);
+      this.on(canvas, "wheel", (event) => {
         event.preventDefault();
         this.distance = Math.min(6.2, Math.max(2.2, this.distance * Math.exp(event.deltaY * 0.001)));
+        this.request_frame();
       }, { passive: false });
-      canvas.addEventListener("dblclick", () => this.reset());
+      this.on(canvas, "dblclick", () => this.reset());
     }
 
     resize() {
@@ -711,29 +813,47 @@ void main() {
       if (this.canvas.width !== width || this.canvas.height !== height) {
         this.canvas.width = width;
         this.canvas.height = height;
+        this.needs_render = true;
       }
     }
 
+    request_frame() {
+      this.needs_render = true;
+      if (!this.running || this.disposed || this.context_lost || document.hidden || this.frame) {
+        return;
+      }
+      if (!this.loop_fn) {
+        this.loop_fn = (now) => {
+          this.frame = 0;
+          if (!this.running || this.disposed || this.context_lost || document.hidden) {
+            return;
+          }
+          const dt = this.last_time ? Math.min(0.1, (now - this.last_time) / 1000) : 0;
+          this.last_time = now;
+          const animating = this.step(dt);
+          if (this.needs_render || animating) {
+            this.needs_render = false;
+            this.draw();
+            this.frame_counter = (this.frame_counter || 0) + 1;
+          }
+          if (animating || this.needs_render) {
+            this.frame = requestAnimationFrame(this.loop_fn);
+          } else {
+            this.last_time = 0;
+          }
+        };
+      }
+      this.frame = requestAnimationFrame(this.loop_fn);
+    }
+
     start() {
-      if (this.running) {
+      if (this.running || this.disposed) {
         return;
       }
       this.running = true;
       this.last_time = 0;
       this.resize();
-      const loop = (now) => {
-        if (!this.running) {
-          return;
-        }
-        const dt = this.last_time ? Math.min(0.1, (now - this.last_time) / 1000) : 0;
-        this.last_time = now;
-        this.resize();
-        this.step(dt);
-        this.draw();
-        this.frame_counter = (this.frame_counter || 0) + 1;
-        this.frame = requestAnimationFrame(loop);
-      };
-      this.frame = requestAnimationFrame(loop);
+      this.request_frame();
     }
 
     stop() {
@@ -794,13 +914,19 @@ void main() {
         this.normal_dirty = false;
       }
       const want = this.highlight_target !== 0 ? 1 : 0;
-      this.highlight_amt += (want - this.highlight_amt) * k;
-      if (Math.abs(want - this.highlight_amt) < 0.01) {
+      const hl_delta = want - this.highlight_amt;
+      let hl_changed = false;
+      if (Math.abs(hl_delta) >= 0.01) {
+        this.highlight_amt += hl_delta * k;
+        hl_changed = true;
+      } else if (hl_delta !== 0) {
         this.highlight_amt = want;
+        hl_changed = true;
       }
       if (this.highlight_target !== 0) {
         this.highlight_mask = this.highlight_target;
       }
+      return changed || hl_changed || this.normal_dirty || this.weights_dirty || this.eye_dirty;
     }
 
     apply_morphs() {

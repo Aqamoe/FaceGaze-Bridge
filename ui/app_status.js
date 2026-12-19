@@ -318,6 +318,9 @@ function sync_output_form() {
   $("o-vrchat").disabled = !vrchat;
   $("o-params-mode").disabled = !vrchat;
   $("o-eye-mode").disabled = !vrchat;
+  $("o-face-mode").disabled = !vrchat;
+  $("o-eye-endpoints").disabled = !vrchat;
+  $("o-eye-angles").disabled = !vrchat;
   $("o-vmc-target").disabled = !vmc;
   $("o-shm-name").disabled = !shm;
   $("o-ws-port").disabled = !ws;
@@ -589,6 +592,11 @@ function render_vrss() {
     t(`vrss.area_state.${vrss.area_state || "idle"}`) +
     (area_detail ? `（${area_detail}）` : "");
 
+  const calib_note = $("v-calib-note");
+  if (calib_note) {
+    calib_note.hidden = vrss.point_space !== "calibrated";
+  }
+
   if (!state.vrss_dirty) {
     const calibration = vrss.calibration || {};
     $("v-enabled").checked = !!vrss.enabled;
@@ -609,10 +617,6 @@ function render_vrss() {
     sync_slider("v-xoffset", calibration.x_offset ?? 0, 2);
     // 标定生效后这四条仍然生效，但含义变成"显示侧微调"：注尺寸换算由档案负责，
     // 它们只补驱动把区域放偏/放大的那一层。文案在 hint 里说清楚，不做硬性禁用。
-    const calib_note = $("v-calib-note");
-    if (calib_note) {
-      calib_note.hidden = vrss.point_space !== "calibrated";
-    }
     sync_slider("v-yoffset", calibration.y_offset ?? 0, 2);
     sync_slider("v-stereo", calibration.stereo_offset ?? 0, 3);
     $("v-yinvert").checked = !!calibration.y_invert;
@@ -672,7 +676,7 @@ function reset_vrss_gain() {
     $(`${id}-v`).textContent = Number(value).toFixed(id === "v-stereo" ? 3 : 2);
   }
   $("v-yinvert").checked = false;
-  save_vrss(true);
+  save_vrss(false);
 }
 
 function apply_vrss_area() {
@@ -719,7 +723,10 @@ function render_output_profiles() {
     select.appendChild(option);
   }
 
-  if (had_options && (keep === "" || profiles.includes(keep))) {
+  if (state.output_profile_selected_pending && profiles.includes(state.output_profile_selected_pending)) {
+    select.value = state.output_profile_selected_pending;
+    state.output_profile_selected_pending = "";
+  } else if (had_options && (keep === "" || profiles.includes(keep))) {
     select.value = keep;
   } else if (active && profiles.includes(active)) {
     select.value = active;
@@ -957,7 +964,7 @@ function render_status(status) {
   $("o-openvr-unreg").hidden = !ovr_out.driver_registered;
   $("c-source").textContent = display_source_list(status.source);
   $("s-clients").textContent = status.clients || 0;
-  if (state.gaze) {
+  if (state.gaze && state.view === "status") {
     render_gaze(state.gaze);
   }
 
@@ -1180,13 +1187,16 @@ function render_sources(sources) {
   if (!sources.length) {
     list.textContent = "";
     list.dataset.count = "0";
+    list.dataset.sig = "";
     state.source_rows = [];
     list.append(el("div", "muted", t("status.sources.empty")));
     return;
   }
 
-  if (list.dataset.count !== String(sources.length)) {
+  const sig = `${lang}|${sources.map((s) => s.name).join(",")}`;
+  if (list.dataset.sig !== sig) {
     list.textContent = "";
+    list.dataset.sig = sig;
     list.dataset.count = String(sources.length);
     state.source_rows = sources.map((source) => {
       const row = el("div", "source-row");

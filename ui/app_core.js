@@ -52,7 +52,7 @@ let modal_prompt = false; // 当前这层弹窗是不是"要一段文字"，决�
 function ask_confirm({ title, message, confirmText, danger = true }) {
   return new Promise((resolve) => {
     if (modal_resolve) {
-      modal_resolve(false); // 连续触发时先取消上一个，避免 Promise 悬空
+      modal_resolve(modal_prompt ? null : false); // 连续触发时按上一个弹窗类型取消，避免 Promise 悬空
     }
     modal_resolve = resolve;
     modal_prompt = false;
@@ -73,7 +73,7 @@ function ask_confirm({ title, message, confirmText, danger = true }) {
 function ask_prompt({ title, message, placeholder = "", value = "" }) {
   return new Promise((resolve) => {
     if (modal_resolve) {
-      modal_resolve(false);
+      modal_resolve(modal_prompt ? null : false);
     }
     modal_resolve = resolve;
     modal_prompt = true;
@@ -213,11 +213,21 @@ function apply_l10n() {
   if (state.view === "settings") {
     render_steamvr();
   }
+  if (typeof render_gaze_calib === "function") {
+    render_gaze_calib();
+  }
+  if (typeof refresh_curve_popover_l10n === "function") {
+    refresh_curve_popover_l10n();
+  }
   update_face_ui();
   if (state.view === "logs") {
     rerender_logs();
   }
-  set_link(state.connected ? true : null, state.connected ? t("link.connected") : t("link.connecting"));
+  const led = $("link-state").querySelector(".led");
+  const link_up = state.connected ? true : (led.classList.contains("off") ? false : null);
+  const link_key = link_up === true ? "link.connected"
+    : link_up === false ? "link.failed" : "link.connecting";
+  set_link(link_up, t(link_key));
 }
 
 function set_lang(code) {
@@ -657,6 +667,7 @@ function handle(message) {
         }
         if (message.command === "set_vrss") {
           state.pending_vrss_run = false;
+          state.pending_vrss_restart = false;
         }
         if (message.command === "export_diagnostics") {
           $("diag-busy").hidden = true;
@@ -665,6 +676,7 @@ function handle(message) {
         if (message.command === "check_updates") {
           $("u-busy").hidden = true;
           $("u-check").disabled = false;
+          render_update();
         }
         if (message.command === "set_update_beta") {
           // 服务端拒了（例如正在检查/下载）就把勾选退回真值
@@ -709,11 +721,15 @@ function handle(message) {
       } else if (message.command === "save_output_profile") {
         const pending = state.profile_pending;
         state.profile_pending = null;
-        show_toast(t("output.profile.saved", { name: pending ? pending.name : "" }));
-        if (pending && state.output_profiles.profiles.includes(pending.name)) {
-          $("o-profile-select").value = pending.name;
-          refresh_profile_buttons();
+        if (pending && pending.name) {
+          state.output_profile_selected_pending = pending.name;
+          if (state.output_profiles.profiles.includes(pending.name)) {
+            $("o-profile-select").value = pending.name;
+            state.output_profile_selected_pending = "";
+            refresh_profile_buttons();
+          }
         }
+        show_toast(t("output.profile.saved", { name: pending ? pending.name : "" }));
       } else if (message.command === "delete_output_profile") {
         const pending = state.profile_pending;
         state.profile_pending = null;
@@ -751,6 +767,8 @@ function handle(message) {
           show_toast(t(enabled ? "settings.update.beta_enabled_toast"
                                : "settings.update.beta_disabled_toast"));
         }
+      } else if (message.command === "skip_update_version") {
+        // skip_update_version 已在触发时弹出本地化 toast，不再用服务端中文 ack 覆盖
       } else if (message.ok && message.message) {
         show_toast(message.message);
         if (message.command === "import_modules") {

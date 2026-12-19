@@ -175,7 +175,8 @@ function library_chevron() {
 }
 
 function toggle_expanded(card, set, id, event) {
-  if (event.type === "click" && event.target.closest("button, input, a, select, label")) {
+  if ((event.type === "click" || event.type === "keydown") &&
+      event.target.closest("button, input, a, select, label")) {
     return;
   }
   if (event.type === "keydown" && event.key !== "Enter" && event.key !== " ") {
@@ -1041,18 +1042,41 @@ function render_native_library() {
     return !filter || text.includes(filter);
   });
 
-  list.textContent = "";
-  if (!visible.length && !local_visible.length) {
-    list.append(el("div", "empty", items.length || local_only.length
-      ? t("modules.library.no_match") : t("modules.native.empty")));
-    return;
-  }
-  for (const item of visible) {
-    const installed = installed_by_id.get(String(item.id).toLowerCase());
-    list.append(native_library_card(item, installed, registry_status));
-  }
-  for (const item of local_visible) {
-    list.append(native_installed_card(item));
+  const installed_sig = (item) => {
+    const m = installed_by_id.get(String(item.id).toLowerCase());
+    return m ? `${m.version || ""}:${m.broken ? 1 : 0}:${m.enabled ? 1 : 0}` : "-";
+  };
+  const signature = [
+    lang,
+    filter,
+    show_beta ? 1 : 0,
+    registry_status.phase || "",
+    registry_status.install_id || "",
+    visible.map((item) => `${item.id}:${item.latest.version || ""}:${item.compatible ? 1 : 0}:${installed_sig(item)}`).join(","),
+    local_visible.map((item) => `${item.id}:${item.version || ""}:${item.broken ? 1 : 0}:${item.enabled ? 1 : 0}`).join(","),
+  ].join("|");
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    list.textContent = "";
+    if (!visible.length && !local_visible.length) {
+      list.append(el("div", "empty", items.length || local_only.length
+        ? t("modules.library.no_match") : t("modules.native.empty")));
+      return;
+    }
+    for (const item of visible) {
+      const installed = installed_by_id.get(String(item.id).toLowerCase());
+      list.append(native_library_card(item, installed, registry_status));
+    }
+    for (const item of local_visible) {
+      list.append(native_installed_card(item));
+    }
+  } else {
+    for (const item of visible) {
+      const card = list.querySelector(`.lib-card[data-id="${CSS.escape(item.id)}"]`);
+      if (card) {
+        update_library_card_progress(card, registry_status, item.id);
+      }
+    }
   }
 }
 
@@ -1122,7 +1146,11 @@ function render_library() {
   const installed = new Map(((state.modules && state.modules.items) || [])
     .map((m) => [String(m.id).toLowerCase(), m]));
 
-  const signature = items.map((item) => item.id).join(",") + "|" + status.phase + "|" +
+  const installed_sig = items.map((item) => {
+    const m = installed.get(String(item.id).toLowerCase());
+    return m ? `${item.id}:${m.version || ""}:${m.enabled ? 1 : 0}` : item.id;
+  }).join(",");
+  const signature = lang + "|" + installed_sig + "|" + (status.phase || "") + "|" +
     (status.install_id || "") + "|" + filter;
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
