@@ -39,7 +39,36 @@ bool IpcServer::handle_http(const net::ws::HttpHead& head, std::string& body,
     }
 
     if (head.path == "/api/quit" || head.path == "/api/restart") {
-        // 托盘外壳据此实现「停止引擎 / 重启引擎」，不需要理解 WebSocket 协议
+        // 托盘外壳据此实现「停止引擎 / 重启引擎」：仅允许 POST 且拦截跨站来源（防 CSRF / <img> 触发）。
+        if (head.method != "POST") {
+            return false;
+        }
+        if (!head.sec_fetch_site.empty() && head.sec_fetch_site != "same-origin" &&
+            head.sec_fetch_site != "none") {
+            return false;
+        }
+        if (!head.origin.empty()) {
+            const std::string port_text = std::to_string(static_cast<unsigned>(server_.port()));
+            const std::string o1 = "http://127.0.0.1:" + port_text;
+            const std::string o2 = "http://localhost:" + port_text;
+            const std::string o3 = "http://[::1]:" + port_text;
+            auto ieq = [](std::string_view a, std::string_view b) noexcept {
+                if (a.size() != b.size()) {
+                    return false;
+                }
+                for (std::size_t i = 0; i < a.size(); ++i) {
+                    const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+                    const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+                    if (ca != cb) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (!ieq(head.origin, o1) && !ieq(head.origin, o2) && !ieq(head.origin, o3)) {
+                return false;
+            }
+        }
         if (ctx_.quit == nullptr) {
             return false;
         }
@@ -232,7 +261,7 @@ bool IpcServer::serve_module_icon(std::string_view encoded_id, std::string& body
         std::error_code stamp_ec;
         const std::uintmax_t dll_size = std::filesystem::file_size(module->dll, stamp_ec);
         const auto modified = std::filesystem::last_write_time(module->dll, stamp_ec);
-        const std::string stamp = module->dll.string() + "|" + std::to_string(dll_size) + "|" +
+        const std::string stamp = fgb::paths::to_utf8(module->dll) + "|" + std::to_string(dll_size) + "|" +
                                   std::to_string(modified.time_since_epoch().count());
         const auto cached = icon_cache_.find(module->id);
         if (cached != icon_cache_.end() && cached->second.stamp == stamp) {
@@ -281,7 +310,7 @@ bool IpcServer::serve_module_icon(std::string_view encoded_id, std::string& body
         return false;
     }
 
-    std::string extension = target.extension().string();
+    std::string extension = fgb::paths::to_utf8(target.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });

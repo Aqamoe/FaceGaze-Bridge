@@ -360,6 +360,7 @@ IpcServer::~IpcServer() {
 }
 
 bool IpcServer::start(std::uint16_t port, std::string& error) {
+    server_.set_require_same_origin(true);
     if (!server_.listen(port, error)) {
         return false;
     }
@@ -1732,6 +1733,8 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         json::field_string(text, "url", url);
         if (updater_ == nullptr) {
             error = "更新不可用（没有用户数据目录）";
+        } else if (!url.empty() && !update::is_loopback_url(url)) {
+            error = "仅允许本机回环测试地址";
         } else if (updater_->busy()) {
             error = "更新检查或下载正在进行";
         } else {
@@ -2134,20 +2137,14 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
     server_.send_text(conn, reply);
 
     if (update_installing) {
-        // 顺序很重要：先把"正在安装"推出去并真的发一帧，再让引擎退出（退出码 4）。
-        // 反过来的话界面一个字都收不到，用户只会觉得"点了没反应"。
+        // 不在 on_text 回调里重入 server_.poll()（clients_ 扩容/擦除会导致悬空引用）。
+        // 改为记录截止时间，由主循环 pump() 正常刷出广播帧后再置位退出标记（退出码 4）。
         std::string message;
         build_update(message);
         server_.broadcast(message);
-        server_.poll(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        server_.poll(0);
-        if (ctx_.apply_update != nullptr) {
-            ctx_.apply_update->store(true, std::memory_order_release);
-        }
-        if (ctx_.quit != nullptr) {
-            ctx_.quit->store(true, std::memory_order_release);
-        }
+        pending_update_exit_ = true;
+        update_exit_deadline_ =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
         FGB_INFO(kTag, "安装器已启动，引擎退出以覆盖安装");
         return;
     }
@@ -2207,6 +2204,16 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
 
 void IpcServer::pump(int timeout_ms) {
     server_.poll(timeout_ms);
+    if (pending_update_exit_ && std::chrono::steady_clock::now() >= update_exit_deadline_) {
+        pending_update_exit_ = false;
+        if (ctx_.apply_update != nullptr) {
+            ctx_.apply_update->store(true, std::memory_order_release);
+        }
+        if (ctx_.quit != nullptr) {
+            ctx_.quit->store(true, std::memory_order_release);
+        }
+        return;
+    }
     poll_pending_delete();
     flush_logs();
     poll_picker();

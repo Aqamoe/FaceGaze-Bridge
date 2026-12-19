@@ -130,9 +130,9 @@ vr::IVRDriverInput* g_driver_input      = nullptr;
 vr::IVRDriverLog* g_log                 = nullptr;
 
 vr::ITrackedDeviceServerDriver* g_hmd   = nullptr;
-vr::PropertyContainerHandle_t g_hmd_container = vr::k_ulInvalidPropertyContainer;
-vr::VRInputComponentHandle_t g_fgb_handle     = vr::k_ulInvalidInputComponentHandle;
-vr::VRInputComponentHandle_t g_native_handle  = vr::k_ulInvalidInputComponentHandle;
+std::atomic<vr::PropertyContainerHandle_t> g_hmd_container{vr::k_ulInvalidPropertyContainer};
+std::atomic<vr::VRInputComponentHandle_t> g_fgb_handle{vr::k_ulInvalidInputComponentHandle};
+std::atomic<vr::VRInputComponentHandle_t> g_native_handle{vr::k_ulInvalidInputComponentHandle};
 
 TrackedDeviceAddedFn g_orig_tracked_device_added       = nullptr;
 ActivateFn g_orig_hmd_activate                         = nullptr;
@@ -143,6 +143,15 @@ UpdateEyeTrackingFn g_orig_update_eye_tracking         = nullptr;
 HANDLE g_shm_mapping                 = nullptr;
 fgb::openvr_gaze::OpenVrGazeShm* g_shm = nullptr;
 bool g_last_sent_active              = false;
+
+// 卸载同步：Cleanup() 置位后等待在途 hook 返回，避免 UnmapViewOfFile 后 UAF
+std::atomic<bool> g_cleaning_up{false};
+std::atomic<int> g_in_hook{0};
+
+struct HookGuard {
+    HookGuard() noexcept { g_in_hook.fetch_add(1, std::memory_order_acq_rel); }
+    ~HookGuard() noexcept { g_in_hook.fetch_sub(1, std::memory_order_acq_rel); }
+};
 
 // 区分"我们自己在调原函数"还是"原 HMD 驱动在调"，避免把自己的注入误判成原生数据。
 thread_local bool g_in_fgb_call = false;
@@ -196,28 +205,33 @@ vr::EVRInputError hook_create_eye_tracking(vr::IVRDriverInput* self,
                                            vr::PropertyContainerHandle_t container,
                                            const char* name,
                                            vr::VRInputComponentHandle_t* out_handle) noexcept {
-    if (g_in_fgb_call) {
+    HookGuard guard;
+    if (g_in_fgb_call || g_cleaning_up.load(std::memory_order_acquire)) {
         return g_orig_create_eye_tracking(self, container, name, out_handle);
     }
+    const vr::PropertyContainerHandle_t hmd_container =
+        g_hmd_container.load(std::memory_order_acquire);
+    const vr::VRInputComponentHandle_t fgb_handle =
+        g_fgb_handle.load(std::memory_order_acquire);
     // 如果我们的 shim 已经提前在同一个 HMD 容器上创建了 /eyetracking，原 HMD 驱动
     // 后面再创建同名组件会失败；直接把已有句柄递给它，保持原厂驱动正常工作。
-    if (container == g_hmd_container &&
-        g_fgb_handle != vr::k_ulInvalidInputComponentHandle &&
+    if (container == hmd_container &&
+        fgb_handle != vr::k_ulInvalidInputComponentHandle &&
         name != nullptr && std::strcmp(name, kEyeTrackingPath) == 0) {
         if (out_handle != nullptr) {
-            *out_handle = g_fgb_handle;
+            *out_handle = fgb_handle;
         }
-        g_native_handle = g_fgb_handle;
-        if (g_shm != nullptr) {
+        g_native_handle.store(fgb_handle, std::memory_order_release);
+        if (!g_cleaning_up.load(std::memory_order_acquire) && g_shm != nullptr) {
             g_shm->native_declared.store(1, std::memory_order_release);
         }
         return vr::VRInputError_None;
     }
     const vr::EVRInputError err = g_orig_create_eye_tracking(self, container, name, out_handle);
     if (err == vr::VRInputError_None && out_handle != nullptr &&
-        (container == g_hmd_container || g_hmd_container == vr::k_ulInvalidPropertyContainer)) {
-        g_native_handle = *out_handle;
-        if (g_shm != nullptr) {
+        (container == hmd_container || hmd_container == vr::k_ulInvalidPropertyContainer)) {
+        g_native_handle.store(*out_handle, std::memory_order_release);
+        if (!g_cleaning_up.load(std::memory_order_acquire) && g_shm != nullptr) {
             g_shm->native_declared.store(1, std::memory_order_release);
         }
         log_line("[fgb_eye] detected native HMD eye tracking component");
@@ -229,7 +243,8 @@ vr::EVRInputError hook_update_eye_tracking(vr::IVRDriverInput* self,
                                            vr::VRInputComponentHandle_t component,
                                            const vr::VREyeTrackingData_t* data,
                                            double time_offset) noexcept {
-    if (!g_in_fgb_call && data != nullptr) {
+    HookGuard guard;
+    if (!g_in_fgb_call && !g_cleaning_up.load(std::memory_order_acquire) && data != nullptr) {
         if (g_shm != nullptr) {
             g_shm->native_frames.fetch_add(1, std::memory_order_relaxed);
             if (data->bValid && data->bTracked) {
@@ -269,14 +284,14 @@ void attach_hmd_container(vr::PropertyContainerHandle_t container, const char* v
     if (container == vr::k_ulInvalidPropertyContainer || g_props == nullptr) {
         return;
     }
-    g_hmd_container = container;
+    g_hmd_container.store(container, std::memory_order_release);
     vr::CVRPropertyHelpers props_helper(g_props);
     vr::ETrackedPropertyError prop_err = vr::TrackedProp_Success;
     const bool native_prop = props_helper.GetBoolProperty(
-        g_hmd_container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, &prop_err);
+        container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, &prop_err);
     const bool already_supported =
         (prop_err == vr::TrackedProp_Success && native_prop) ||
-        g_native_handle != vr::k_ulInvalidInputComponentHandle;
+        g_native_handle.load(std::memory_order_acquire) != vr::k_ulInvalidInputComponentHandle;
 
     if (g_shm != nullptr) {
         g_shm->hmd_attached.store(1, std::memory_order_release);
@@ -285,12 +300,12 @@ void attach_hmd_container(vr::PropertyContainerHandle_t container, const char* v
         }
     }
 
-    if (g_native_handle == vr::k_ulInvalidInputComponentHandle &&
-        g_fgb_handle == vr::k_ulInvalidInputComponentHandle &&
+    if (g_native_handle.load(std::memory_order_acquire) == vr::k_ulInvalidInputComponentHandle &&
+        g_fgb_handle.load(std::memory_order_acquire) == vr::k_ulInvalidInputComponentHandle &&
         g_driver_input != nullptr && g_orig_create_eye_tracking != nullptr) {
         if (!already_supported) {
             const vr::ETrackedPropertyError set_err = props_helper.SetBoolProperty(
-                g_hmd_container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, true);
+                container, vr::Prop_SupportsXrEyeGazeInteraction_Bool, true);
             if (set_err != vr::TrackedProp_Success) {
                 char msg[128]{};
                 std::snprintf(msg, sizeof(msg),
@@ -299,29 +314,32 @@ void attach_hmd_container(vr::PropertyContainerHandle_t container, const char* v
                 log_line(msg);
             }
         }
+        vr::VRInputComponentHandle_t created = vr::k_ulInvalidInputComponentHandle;
         g_in_fgb_call = true;
         const vr::EVRInputError comp_err = g_orig_create_eye_tracking(
-            g_driver_input, g_hmd_container, kEyeTrackingPath, &g_fgb_handle);
+            g_driver_input, container, kEyeTrackingPath, &created);
         g_in_fgb_call = false;
         if (comp_err == vr::VRInputError_None &&
-            g_fgb_handle != vr::k_ulInvalidInputComponentHandle) {
+            created != vr::k_ulInvalidInputComponentHandle) {
+            g_fgb_handle.store(created, std::memory_order_release);
             if (g_shm != nullptr) {
                 g_shm->fgb_component_ready.store(1, std::memory_order_release);
             }
             char msg[160]{};
             std::snprintf(msg, sizeof(msg),
                           "[fgb_eye] attached /eyetracking via %s (handle=%llu)", via,
-                          static_cast<unsigned long long>(g_fgb_handle));
+                          static_cast<unsigned long long>(created));
             log_line(msg);
         } else {
-            g_fgb_handle = vr::k_ulInvalidInputComponentHandle;
+            g_fgb_handle.store(vr::k_ulInvalidInputComponentHandle, std::memory_order_release);
             char msg[160]{};
             std::snprintf(msg, sizeof(msg),
                           "[fgb_eye] CreateEyeTrackingComponent via %s failed (err=%d)", via,
                           static_cast<int>(comp_err));
             log_line(msg);
         }
-    } else if (g_native_handle != vr::k_ulInvalidInputComponentHandle) {
+    } else if (g_native_handle.load(std::memory_order_acquire) !=
+               vr::k_ulInvalidInputComponentHandle) {
         if (g_shm != nullptr) {
             g_shm->fgb_component_ready.store(1, std::memory_order_release);
         }
@@ -333,7 +351,8 @@ void attach_hmd_container(vr::PropertyContainerHandle_t container, const char* v
 // 导致本驱动 Init() 时 HMD 已经完成了 TrackedDeviceAdded + Activate(0)。
 // 直接探测 k_unTrackedDeviceIndex_Hmd (0) 的容器并接管，不依赖加载顺序。
 void try_attach_existing_hmd(const char* via) noexcept {
-    if (g_hmd_container != vr::k_ulInvalidPropertyContainer || g_props == nullptr) {
+    if (g_hmd_container.load(std::memory_order_acquire) != vr::k_ulInvalidPropertyContainer ||
+        g_props == nullptr) {
         return;
     }
     const vr::PropertyContainerHandle_t container =
@@ -384,21 +403,30 @@ vr::EVRInitError hook_hmd_activate(vr::ITrackedDeviceServerDriver* self,
 }
 
 void hook_hmd_deactivate(vr::ITrackedDeviceServerDriver* self) noexcept {
+    DeactivateFn orig = g_orig_hmd_deactivate;
     if (self == g_hmd) {
-        g_hmd_container = vr::k_ulInvalidPropertyContainer;
-        g_fgb_handle    = vr::k_ulInvalidInputComponentHandle;
-        g_native_handle = vr::k_ulInvalidInputComponentHandle;
+        // 失活时先还原 vtable 并清零原函数指针：否则 Cleanup() 会跳过还原导致卸载后跳转悬空，
+        // 重连新 HMD 驱动类时也会误调旧类的函数指针。
+        restore_vtable_slot(g_hmd, 0, reinterpret_cast<void*>(&hook_hmd_activate),
+                            reinterpret_cast<void*>(g_orig_hmd_activate));
+        restore_vtable_slot(g_hmd, 1, reinterpret_cast<void*>(&hook_hmd_deactivate),
+                            reinterpret_cast<void*>(g_orig_hmd_deactivate));
+        g_hmd_container.store(vr::k_ulInvalidPropertyContainer, std::memory_order_release);
+        g_fgb_handle.store(vr::k_ulInvalidInputComponentHandle, std::memory_order_release);
+        g_native_handle.store(vr::k_ulInvalidInputComponentHandle, std::memory_order_release);
         g_last_sent_active = false;
-        if (g_shm != nullptr) {
+        if (!g_cleaning_up.load(std::memory_order_acquire) && g_shm != nullptr) {
             g_shm->hmd_attached.store(0, std::memory_order_release);
             g_shm->fgb_component_ready.store(0, std::memory_order_release);
             g_shm->native_active.store(0, std::memory_order_release);
             g_shm->native_declared.store(0, std::memory_order_release);
         }
-        g_hmd = nullptr;
+        g_hmd                 = nullptr;
+        g_orig_hmd_activate   = nullptr;
+        g_orig_hmd_deactivate = nullptr;
     }
-    if (g_orig_hmd_deactivate != nullptr) {
-        g_orig_hmd_deactivate(self);
+    if (orig != nullptr) {
+        orig(self);
     }
 }
 
@@ -423,6 +451,7 @@ bool hook_tracked_device_added(vr::IVRServerDriverHost* self, const char* serial
 class FgbEyeProvider final : public vr::IServerTrackedDeviceProvider {
 public:
     vr::EVRInitError Init(vr::IVRDriverContext* pDriverContext) override {
+        g_cleaning_up.store(false, std::memory_order_release);
         g_ctx = pDriverContext;
         if (g_ctx == nullptr) {
             return vr::VRInitError_Driver_Failed;
@@ -456,6 +485,7 @@ public:
     }
 
     void Cleanup() override {
+        g_cleaning_up.store(true, std::memory_order_release);
         if (g_hmd != nullptr) {
             restore_vtable_slot(g_hmd, 0, reinterpret_cast<void*>(&hook_hmd_activate),
                                 reinterpret_cast<void*>(g_orig_hmd_activate));
@@ -474,11 +504,15 @@ public:
             restore_vtable_slot(g_host, 0, reinterpret_cast<void*>(&hook_tracked_device_added),
                                 reinterpret_cast<void*>(g_orig_tracked_device_added));
         }
+        // 等待已在钩子里的 HMD 驱动线程退出，再解除共享内存映射（上限 50 ms）
+        for (int i = 0; i < 50 && g_in_hook.load(std::memory_order_acquire) > 0; ++i) {
+            ::Sleep(1);
+        }
         close_shm();
-        g_hmd                       = nullptr;
-        g_hmd_container             = vr::k_ulInvalidPropertyContainer;
-        g_fgb_handle                = vr::k_ulInvalidInputComponentHandle;
-        g_native_handle             = vr::k_ulInvalidInputComponentHandle;
+        g_hmd = nullptr;
+        g_hmd_container.store(vr::k_ulInvalidPropertyContainer, std::memory_order_release);
+        g_fgb_handle.store(vr::k_ulInvalidInputComponentHandle, std::memory_order_release);
+        g_native_handle.store(vr::k_ulInvalidInputComponentHandle, std::memory_order_release);
         g_orig_tracked_device_added = nullptr;
         g_orig_hmd_activate         = nullptr;
         g_orig_hmd_deactivate       = nullptr;
@@ -501,7 +535,7 @@ public:
         const std::uint64_t now = qpc_now();
         g_shm->heartbeat_qpc.store(now, std::memory_order_release);
 
-        if (g_hmd_container == vr::k_ulInvalidPropertyContainer) {
+        if (g_hmd_container.load(std::memory_order_acquire) == vr::k_ulInvalidPropertyContainer) {
             try_attach_existing_hmd("RunFrame");
         }
 
@@ -513,8 +547,12 @@ public:
             }
         }
 
+        const vr::VRInputComponentHandle_t fgb_handle =
+            g_fgb_handle.load(std::memory_order_acquire);
         const vr::VRInputComponentHandle_t active_handle =
-            g_fgb_handle != vr::k_ulInvalidInputComponentHandle ? g_fgb_handle : g_native_handle;
+            fgb_handle != vr::k_ulInvalidInputComponentHandle
+                ? fgb_handle
+                : g_native_handle.load(std::memory_order_acquire);
         if (active_handle == vr::k_ulInvalidInputComponentHandle ||
             g_driver_input == nullptr || g_orig_update_eye_tracking == nullptr) {
             return;

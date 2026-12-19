@@ -53,6 +53,16 @@ bool is_prerelease_version(std::string_view version) noexcept;
 bool parse_release_json(std::string_view body, ReleaseInfo& out,
                         bool include_prerelease = false) noexcept;
 
+// 严格校验是否为本机回环 HTTP 测试地址（拒绝 http://127.0.0.1.evil.com/ 之类伪造域名）
+bool is_loopback_url(std::string_view url) noexcept;
+
+// 校验更新 API / 校验和 / 安装包下载 URL：仅信任 HTTPS + 官方 GitHub 资产域名；
+// allow_loopback 为 true 时额外放行本机回环 HTTP 地址（供自动化探针联调）。
+bool is_trusted_update_url(std::string_view url, bool allow_loopback) noexcept;
+
+// 校验发布资产文件名不包含路径分隔符、驱动器冒号、NUL 或 ".."（防路径穿越）。
+bool is_safe_asset_name(std::string_view name) noexcept;
+
 // GET + 解析。网络失败时 error 给可显示原因（含 HTTP 状态）。
 bool check_latest(std::string_view api_url, ReleaseInfo& out, std::string& error,
                   bool include_prerelease = false);

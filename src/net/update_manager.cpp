@@ -290,12 +290,16 @@ Manager::Manager(std::filesystem::path data_dir, std::filesystem::path exe_dir,
                 std::error_code ec;
                 const auto size = std::filesystem::file_size(staged, ec);
                 if (!ec && static_cast<std::int64_t>(size) == prefs_.staged_size) {
+                    const bool was_skipped =
+                        !prefs_.skipped_version.empty() &&
+                        compare_versions(prefs_.skipped_version, prefs_.staged_version) == 0;
                     snap_.staged.valid   = true;
                     snap_.staged.version = prefs_.staged_version;
                     snap_.staged.path    = prefs_.staged_path;
                     snap_.staged.sha256  = prefs_.staged_sha256;
                     snap_.staged.size    = static_cast<std::uint64_t>(prefs_.staged_size);
-                    snap_.stage          = Stage::ready;
+                    snap_.stage          = was_skipped ? Stage::available : Stage::ready;
+                    snap_.skipped        = was_skipped;
                     snap_.available      = true;
                     snap_.prerelease     = is_prerelease_version(prefs_.staged_version);
                     snap_.tag            = "v" + prefs_.staged_version;
@@ -483,8 +487,8 @@ void Manager::skip_current_version() {
     FGB_INFO(kTag, "用户忽略了版本 %s", version.c_str());
 }
 
-bool Manager::fetch_checksum(const ReleaseInfo& info, const ReleaseAsset& asset, std::string& hex,
-                             std::string& error) {
+bool Manager::fetch_checksum(const ReleaseInfo& info, const ReleaseAsset& asset,
+                             bool allow_loopback, std::string& hex, std::string& error) {
     hex = digest_hex(asset.digest);
     if (!hex.empty()) {
         return true;
@@ -492,6 +496,10 @@ bool Manager::fetch_checksum(const ReleaseInfo& info, const ReleaseAsset& asset,
     const ReleaseAsset* sums = find_sums_asset(info);
     if (sums == nullptr) {
         error = "发布里没有校验和，已停止自动下载（请用下载页手动安装）";
+        return false;
+    }
+    if (!is_trusted_update_url(sums->url, allow_loopback)) {
+        error = "校验和下载地址不受信任，已停止自动下载";
         return false;
     }
     std::string text;
@@ -507,7 +515,12 @@ bool Manager::fetch_checksum(const ReleaseInfo& info, const ReleaseAsset& asset,
 }
 
 bool Manager::download_verified(const ReleaseAsset& asset, const std::filesystem::path& destination,
-                                const std::string& expected, std::string& error) {
+                                const std::string& expected, bool allow_loopback,
+                                std::string& error) {
+    if (!is_trusted_update_url(asset.url, allow_loopback)) {
+        error = "安装包下载地址不受信任，已停止自动下载";
+        return false;
+    }
     std::error_code ec;
     std::filesystem::create_directories(destination.parent_path(), ec);
 
@@ -579,12 +592,13 @@ void Manager::worker(std::string url, bool manual) {
 
     ReleaseInfo info;
     std::string error;
+    const bool allow_loopback = is_loopback_url(url);
     const bool ok = check_latest(url, info, error, include_beta);
     const std::int64_t now = now_seconds();
 
     // 抖动按数据目录散开：同一台机器每次都落在同一个偏移，不会"每次升级都撞同一分钟"
     const std::int64_t jitter =
-        static_cast<std::int64_t>(std::hash<std::string>{}(data_dir_.string()) % 14400U);
+        static_cast<std::int64_t>(std::hash<std::string>{}(fgb::paths::to_utf8(data_dir_)) % 14400U);
 
     if (!ok) {
         {
@@ -634,6 +648,13 @@ void Manager::worker(std::string url, bool manual) {
         return;
     }
 
+    // 如果远端最新版本已经不是本地旧暂存包那一版，先作废旧 staged，
+    // 防止下面任意早退分支（无资产/无校验/下载失败）留下"新标签 + 旧安装包"错配。
+    if (next.staged.valid && compare_versions(next.staged.version, info.tag) != 0) {
+        next.staged = Staged{};
+        clear_staged(true);
+    }
+
     bool skipped = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -668,7 +689,7 @@ void Manager::worker(std::string url, bool manual) {
     }
 
     std::string expected;
-    if (!fetch_checksum(info, *asset, expected, error)) {
+    if (!fetch_checksum(info, *asset, allow_loopback, expected, error)) {
         next.stage = Stage::available;
         next.error = error;
         publish(next);
@@ -683,11 +704,25 @@ void Manager::worker(std::string url, bool manual) {
     publish(next);
     FGB_INFO(kTag, "开始下载更新包：%s", asset->name.c_str());
 
+    if (!is_safe_asset_name(asset->name)) {
+        publish_error(Stage::failed, "安装包文件名非法，已停止自动下载");
+        running_.store(false, std::memory_order_release);
+        return;
+    }
     const std::filesystem::path destination =
         data_dir_ / "updates" / utf8_to_wide(asset->name);
-    if (!download_verified(*asset, destination, expected, error)) {
+    if (!download_verified(*asset, destination, expected, allow_loopback, error)) {
         publish_error(Stage::failed, error);
         FGB_WARN(kTag, "下载更新包失败：%s", error.c_str());
+        running_.store(false, std::memory_order_release);
+        return;
+    }
+
+    std::error_code sz_ec;
+    const auto final_size = std::filesystem::file_size(destination, sz_ec);
+    if (sz_ec) {
+        publish_error(Stage::failed, "安装包读取失败，请重新下载");
+        FGB_WARN(kTag, "读取更新包大小失败：%s", fgb::paths::ec_to_utf8(sz_ec).c_str());
         running_.store(false, std::memory_order_release);
         return;
     }
@@ -697,7 +732,7 @@ void Manager::worker(std::string url, bool manual) {
     next.staged.version = std::string{trim_tag(info.tag)};
     next.staged.path   = wide_to_utf8(destination.wstring());
     next.staged.sha256 = expected;
-    next.staged.size   = static_cast<std::uint64_t>(std::filesystem::file_size(destination));
+    next.staged.size   = static_cast<std::uint64_t>(final_size);
     next.stage         = Stage::ready;
     next.received      = next.staged.size;
     next.total         = next.staged.size;
@@ -705,6 +740,13 @@ void Manager::worker(std::string url, bool manual) {
     publish(next);
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!prefs_.staged_path.empty()) {
+            const std::filesystem::path old_setup{utf8_to_wide(prefs_.staged_path)};
+            if (old_setup != destination) {
+                std::error_code rm_ec;
+                std::filesystem::remove(old_setup, rm_ec);
+            }
+        }
         prefs_.staged_version = next.staged.version;
         prefs_.staged_path    = next.staged.path;
         prefs_.staged_sha256  = next.staged.sha256;
@@ -717,6 +759,10 @@ void Manager::worker(std::string url, bool manual) {
 }
 
 bool Manager::start_install(std::string& error) {
+    if (running_.load(std::memory_order_acquire)) {
+        error = "更新检查或下载正在进行，请稍候";
+        return false;
+    }
     const Snapshot current = snapshot();
     if (current.stage == Stage::installing) {
         error = "正在安装，请稍候";
@@ -743,6 +789,25 @@ bool Manager::start_install(std::string& error) {
                static_cast<std::uint64_t>(size) != current.staged.size)) {
         error = "安装包不完整，请重新下载";
         return false;
+    }
+    // 启动前复验 SHA-256：防止文件在下载后、点击安装前被篡改或损坏
+    if (!current.staged.sha256.empty()) {
+        const std::string actual = hash::sha256_file(setup);
+        bool match               = actual.size() == current.staged.sha256.size();
+        for (std::size_t i = 0; match && i < actual.size(); ++i) {
+            const char a = (actual[i] >= 'A' && actual[i] <= 'Z')
+                               ? static_cast<char>(actual[i] - 'A' + 'a')
+                               : actual[i];
+            const char b = (current.staged.sha256[i] >= 'A' && current.staged.sha256[i] <= 'Z')
+                               ? static_cast<char>(current.staged.sha256[i] - 'A' + 'a')
+                               : current.staged.sha256[i];
+            match = (a == b);
+        }
+        if (!match) {
+            clear_staged(true);
+            error = "安装包校验失败，请重新下载";
+            return false;
+        }
     }
     if (!launch_installer(setup, error)) {
         return false;

@@ -1,5 +1,6 @@
 #include "config/osc_map.hpp"
 
+#include "base/paths.hpp"
 #include "config/ini.hpp"
 
 #include <cmath>
@@ -249,7 +250,7 @@ bool load_osc_map(const std::filesystem::path& path, OscMapOptions& out, std::st
     });
 
     if (!opened) {
-        error = "无法读取 OSC 映射表: " + path.string();
+        error = "无法读取 OSC 映射表: " + fgb::paths::to_utf8(path);
         return false;
     }
     if (!parse_error.empty()) {
@@ -298,7 +299,9 @@ bool save_osc_map(const std::filesystem::path& path, const OscMapOptions& option
     writer.close();
 
     if (std::filesystem::is_regular_file(path, ec)) {
-        std::filesystem::copy_file(path, path.string() + ".bak",
+        std::filesystem::path backup = path;
+        backup += L".bak";
+        std::filesystem::copy_file(path, backup,
                                    std::filesystem::copy_options::overwrite_existing, ec);
     }
 

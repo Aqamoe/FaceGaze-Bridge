@@ -220,3 +220,48 @@ FGB_TEST(vrcft_apply_skips_invalid_fields) {
     FGB_CHECK_NEAR(frame.eyes.left.openness, before, 1e-6);
     FGB_CHECK(!frame.hasHeadPose);
 }
+
+FGB_TEST(vrcft_apply_expression_only_and_per_eye_validity) {
+    auto make_all_invalid = []() {
+        auto body = make_update_body();
+        std::byte* p = body.data() + 4;
+        for (int i = 0; i < 16; ++i) {
+            put_f32(p + i * 4, 4294967296.0f);
+        }
+        for (std::size_t i = 0; i < kExpressionCount; ++i) {
+            put_f32(p + 64 + i * 4, 4294967296.0f);
+        }
+        return body;
+    };
+
+    // 1. 纯表情模块（无眼追/无头姿）必须返回 true 且双眼 valid=false
+    {
+        auto body = make_all_invalid();
+        put_f32(body.data() + 4 + 64 + static_cast<std::size_t>(Shape::JawOpen) * 4, 0.7f);
+        UpdateData data{};
+        FGB_CHECK(decode_update(body, data));
+        FaceFrame frame = FaceFrame::neutral();
+        ConvertOptions options;
+        FGB_CHECK(apply_to_frame(data, options, frame));
+        FGB_CHECK(!frame.eyes.left.valid);
+        FGB_CHECK(!frame.eyes.right.valid);
+        FGB_CHECK(frame.shapeValid[static_cast<std::size_t>(Shape::JawOpen)] == 1);
+        FGB_CHECK_NEAR(frame.shapes[static_cast<std::size_t>(Shape::JawOpen)], 0.7, 1e-5);
+    }
+
+    // 2. 仅左眼睁闭眼有效：右眼不得被污染为 valid，左眼 gazeValid/pupilValid 必须为 false
+    {
+        auto body = make_all_invalid();
+        put_f32(body.data() + 4 + 5 * 4, 0.6f); // left_openness
+        UpdateData data{};
+        FGB_CHECK(decode_update(body, data));
+        FaceFrame frame = FaceFrame::neutral();
+        ConvertOptions options;
+        FGB_CHECK(apply_to_frame(data, options, frame));
+        FGB_CHECK(frame.eyes.left.valid);
+        FGB_CHECK(frame.eyes.left.opennessValid);
+        FGB_CHECK(!frame.eyes.left.gazeValid);
+        FGB_CHECK(!frame.eyes.left.pupilValid);
+        FGB_CHECK(!frame.eyes.right.valid);
+    }
+}

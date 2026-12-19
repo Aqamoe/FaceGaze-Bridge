@@ -1,6 +1,6 @@
 # 15 · 全栈代码审计、问题清单与分批优化方案（v2）
 
-- 状态：**进行中（Batch 1 实施中）**
+- 状态：**进行中（Batch 1 已完成，待推进 Batch 2）**
 - 审计基线：HEAD `723e0a8`（已同步云端 `origin/main` `8b4c311` / tag `v1.4.6`，工作区干净）
 - 关联文档：[10-security-review.md](10-security-review.md)、[11-regression-2026-10-30.md](11-regression-2026-10-30.md)、[14-audit-and-optimization-plan.md](14-audit-and-optimization-plan.md)
 
@@ -45,7 +45,7 @@
 - **`SourceMerger` 属性模式缺陷**（`src/engine/source_merger.cpp:89-93, 250-258, 501-530`）：`out.valid` 补齐 `|| out.gazeValid`；置信度改按 `count` 求均值（修复恒为 `1.0`）；空候选列表不阻塞 `fallback_index`。
 - **`GazeCalibrator` 与 `GazeNormalizer`**（`src/core/process/gaze_calibrator.cpp:107-158`、`gaze_normalizer.cpp:44-49`）：投影与 NaN 清理同步更新 `gaze.point2d_valid`；单眼映射时不再把未映射眼误标为 `calibrated`；方向过期后同步清零 `gaze.valid`。
 - **投影与坐标数学**：
-  - `src/core/model/gaze_projection.hpp:73-85`：核对并统一非对称垂直 FOV 投影公式（与 `src/sinks/vrss_gaze_sink.cpp:162-167` 的符号一致，修复 `direction_to_ndc` 的 `+` 符号错误）。
+  - `src/core/model/gaze_projection.hpp:73-85`：核对并统一非对称垂直 FOV 投影公式（`src/sinks/vrss_gaze_sink.cpp:166` 与 OpenVR `GetProjectionRaw`（`t < 0` 上、`b > 0` 下）一致，`gaze_projection.hpp:73, 85` 用 `(p[3] - ny)` 颠倒了非对称上下边界，应改为 `(-p[2] - ny)`）。
   - `src/openvr/overlay.cpp:232-234`：13 点标定圆点 Y 坐标补齐 `/ std::cos(yaw)`，避免外圈对角点系统性偏低。
   - `src/sources/vmc_source.cpp:109`、`src/sinks/vmc_sink.cpp:178`、`src/vrcft/update_data.cpp:42`：Unity LH ↔ OpenXR RH 四元数换算改为 `(-qx, -qy, +qz, +qw)`。
 - **参数缩放与路由**：
@@ -97,6 +97,6 @@
 
 | 批次 | 状态 | 备注 |
 |---|---|---|
-| **Batch 1** | 实施中 | 目标：Debug + Release 零告警全绿、`probe_update.py` 与 `probe_calibration_profiles.py` 通过 |
+| **Batch 1** | **已完成** | Debug + Release 零告警（`/WX`），`fgb-tests.exe` 双配置全绿（`423 个用例，0 个失败用例，0 处断言失败`；Release 五路扇出 14.7 µs），`node --check ui/*.js`、`probe_update.py`、`probe_calibration_profiles.py` 全部通过 |
 | **Batch 2** | 待开始 | Batch 1 验收提交后推进 |
 | **Batch 3** | 待开始 | Batch 2 验收提交后推进 |

@@ -640,3 +640,27 @@ FGB_TEST(gaze_calibrator_resets_saturation_when_profile_changes) {
     FGB_CHECK(!after_switch.saturated);
     FGB_CHECK_NEAR(after_switch.left_point_2d.x, 0.85f, 1e-6f);
 }
+
+FGB_TEST(gaze_calibrator_preserves_string_metadata_outside_seqlock) {
+    GazeCalibrator calibrator;
+    GazeProfile profile;
+    profile.version      = 2;
+    profile.source_kind  = GazeSourceKind::points;
+    profile.created_utc  = "2026-12-19T12:34:56Z";
+    profile.hmd_identity = "hmd_long_identity_string_exceeding_sso_buffer";
+    profile.eyes[0].active = true;
+    profile.eyes[1].active = true;
+    calibrator.set_profile(profile);
+
+    const GazeProfile read_back = calibrator.profile();
+    FGB_CHECK(read_back.created_utc == profile.created_utc);
+    FGB_CHECK(read_back.hmd_identity == profile.hmd_identity);
+
+    GazeState gaze;
+    gaze.left_point_valid  = true;
+    gaze.right_point_valid = true;
+    gaze.left_point_2d     = {0.5f, 0.5f};
+    gaze.right_point_2d    = {0.5f, 0.5f};
+    calibrator.apply(gaze);
+    FGB_CHECK(gaze.space == GazeSpace::calibrated);
+}

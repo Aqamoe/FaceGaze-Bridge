@@ -127,10 +127,10 @@ public:
 
 private:
     void worker(std::string url, bool manual);
-    bool fetch_checksum(const ReleaseInfo& info, const ReleaseAsset& asset, std::string& hex,
-                        std::string& error);
+    bool fetch_checksum(const ReleaseInfo& info, const ReleaseAsset& asset, bool allow_loopback,
+                        std::string& hex, std::string& error);
     bool download_verified(const ReleaseAsset& asset, const std::filesystem::path& destination,
-                           const std::string& expected, std::string& error);
+                           const std::string& expected, bool allow_loopback, std::string& error);
     void publish(Snapshot next);
     void publish_error(Stage stage, std::string error);
     // 丢掉暂存记录（装完/已有更新版本时）：内存、update.ini、磁盘上的安装包一起清

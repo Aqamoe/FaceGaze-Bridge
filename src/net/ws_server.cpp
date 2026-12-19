@@ -44,6 +44,59 @@ bool set_nonblocking(NativeSocket s) noexcept {
 }
 #else
 bool ensure_wsa() noexcept { return true; }
+#endif
+
+char lower_ascii(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (lower_ascii(a[i]) != lower_ascii(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_valid_loopback_host(std::string_view host, std::uint16_t port) noexcept {
+    if (host.empty()) {
+        return true; // 极简 HTTP/1.0 本机探针可能不带 Host 头
+    }
+    const std::string port_text = std::to_string(static_cast<unsigned>(port));
+    auto match_host = [&](std::string_view base) {
+        if (iequals_ascii(host, base)) {
+            return true;
+        }
+        if (host.size() == base.size() + 1 + port_text.size() &&
+            iequals_ascii(host.substr(0, base.size()), base) &&
+            host[base.size()] == ':' &&
+            host.substr(base.size() + 1) == port_text) {
+            return true;
+        }
+        return false;
+    };
+    return match_host("127.0.0.1") || match_host("localhost") || match_host("[::1]");
+}
+
+bool is_same_origin(std::string_view origin, std::uint16_t port) noexcept {
+    if (origin.empty()) {
+        return true; // 非浏览器本机脚本/探针通常不带 Origin
+    }
+    const std::string port_text = std::to_string(static_cast<unsigned>(port));
+    auto match_origin = [&](std::string_view prefix) {
+        return origin.size() == prefix.size() + port_text.size() &&
+               iequals_ascii(origin.substr(0, prefix.size()), prefix) &&
+               origin.substr(prefix.size()) == port_text;
+    };
+    return match_origin("http://127.0.0.1:") || match_origin("http://localhost:") ||
+           match_origin("http://[::1]:");
+}
+
+#ifndef _WIN32
 void close_socket(NativeSocket s) noexcept {
     if (s != kInvalidSocket) {
         ::close(s);
@@ -139,7 +192,7 @@ void WsServer::close() {
 std::size_t WsServer::ready_count() const noexcept {
     std::size_t count = 0;
     for (const Client& client : clients_) {
-        if (client.upgraded) {
+        if (client.upgraded && !client.dead) {
             ++count;
         }
     }
@@ -280,7 +333,22 @@ void WsServer::process(Client& client) {
                 return;
             }
 
+            if (require_same_origin_ && !is_valid_loopback_host(head.host, port_)) {
+                const std::string body = R"({"ok":false,"error":"forbidden host"})";
+                client.in.erase(0, head.head_bytes);
+                client.close_after_send = true;
+                send_raw(client, ws::http_response(403, "application/json", body));
+                return;
+            }
+
             if (head.upgrade == "websocket") {
+                if (require_same_origin_ && !is_same_origin(head.origin, port_)) {
+                    const std::string body = R"({"ok":false,"error":"forbidden origin"})";
+                    client.in.erase(0, head.head_bytes);
+                    client.close_after_send = true;
+                    send_raw(client, ws::http_response(403, "application/json", body));
+                    return;
+                }
                 if (head.ws_key.empty()) {
                     const std::string body = R"({"ok":false,"error":"missing Sec-WebSocket-Key"})";
                     client.in.erase(0, head.head_bytes);
@@ -406,6 +474,9 @@ bool WsServer::poll(int timeout_ms) {
     if (handle_ < 0) {
         return false;
     }
+
+    // 先清理上一轮 broadcast()/send_text() 标记为 dead 的连接，避免空闲时永久泄漏与误判 ready_count()
+    sweep();
 
     const NativeSocket listener = native(handle_);
 #ifdef _WIN32

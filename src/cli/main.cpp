@@ -389,8 +389,9 @@ int cmd_run(int argc, char** argv) {
     const std::filesystem::path settings_path = fgb::config::default_settings_path();
     {
         std::string settings_error;
+        std::error_code exists_ec;
         if (!fgb::config::load_settings(settings_path, settings, settings_error) &&
-            std::filesystem::exists(settings_path)) {
+            std::filesystem::exists(settings_path, exists_ec)) {
             std::fprintf(stderr, "设置文件不可用：%s\n", settings_error.c_str());
         }
     }
@@ -488,8 +489,9 @@ int cmd_run(int argc, char** argv) {
     std::string outputs_error;
     const bool outputs_loaded =
         !outputs_path.empty() && fgb::config::load_outputs(outputs_path, saved_outputs, outputs_error);
+    std::error_code outputs_exists_ec;
     if (!outputs_loaded && !outputs_error.empty() && !outputs_path.empty() &&
-        std::filesystem::exists(outputs_path)) {
+        std::filesystem::exists(outputs_path, outputs_exists_ec)) {
         FGB_WARN("cli", "输出设置读取失败（%s），本次使用默认值", outputs_error.c_str());
     }
     if (apply_saved_outputs && outputs_loaded) {
@@ -1536,12 +1538,13 @@ int cmd_run(int argc, char** argv) {
         fgb::GazeProfile gaze_profile;
         std::string profile_error;
         const std::filesystem::path profile_path = fgb::params::default_gaze_profile_path();
+        std::error_code gaze_exists_ec;
         if (fgb::params::load_gaze_profile(profile_path, gaze_profile, profile_error)) {
             engine.set_gaze_profile(gaze_profile);
             FGB_INFO("gaze", "注视标定档案 v%u（%s，残差 %.4f）已加载", gaze_profile.version,
                      fgb::gaze_source_kind_name(gaze_profile.source_kind),
                      static_cast<double>(gaze_profile.residual_p95));
-        } else if (std::filesystem::exists(profile_path)) {
+        } else if (std::filesystem::exists(profile_path, gaze_exists_ec)) {
             FGB_WARN("gaze", "注视标定档案不可用：%s", profile_error.c_str());
         }
     }
@@ -1564,11 +1567,12 @@ int cmd_run(int argc, char** argv) {
     // 控制面先于引擎启动：这样"引擎启动 / 头像绑定 / 模块握手"这几行日志也能进 UI 的日志页。
     // 反过来的话，界面连上时这些事都已经发生过一遍，日志页永远是空的——
     // 而用户最先想知道的就是"刚才为什么没数据"。
-    std::unique_ptr<fgb::web::IpcServer> ipc;
+    // 顺序很关键：ipc 持有指向以下对象的裸指针，必须后声明、先析构。
     std::unique_ptr<fgb::vrss::Workflow> vrss_workflow;
     fgb::overlay::Dots calib_dots; // 标定用的白点（探针自己的点由 Probe 持有）
     std::unique_ptr<fgb::gaze_calib::Session> gaze_session;
     std::unique_ptr<fgb::gaze_calib::Probe> gaze_probe;
+    std::unique_ptr<fgb::web::IpcServer> ipc;
     if (panel_port != 0) {
         if (ui_dir.empty()) {
             ui_dir = default_ui_dir();
@@ -1614,7 +1618,7 @@ int cmd_run(int argc, char** argv) {
         // 注视标定：overlay 与会话跟着引擎生命周期走（关窗继续、退出即销毁）。
         // 它没有自己的线程，由控制面每帧推进状态机。
         gaze_session = std::make_unique<fgb::gaze_calib::Session>();
-        gaze_session->configure(fgb::params::default_gaze_profile_path().string(),
+        gaze_session->configure(fgb::paths::to_utf8(fgb::params::default_gaze_profile_path()),
                                 gaze_identity);
         gaze_session->set_projection(engine.gaze_projection());
         // 几何热更新：点「开始标定」时再取一次，别死在控制面镜像的半个周期里。

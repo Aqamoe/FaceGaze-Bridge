@@ -12,6 +12,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -23,7 +24,7 @@ inline constexpr std::size_t kExpressionCount  = 89;
 inline constexpr std::size_t kUpdateStructSize = (16 + kExpressionCount) * 4; // 420
 
 inline bool is_invalid(float v) noexcept {
-    return std::bit_cast<std::uint32_t>(v) == 0x4F800000u;
+    return !std::isfinite(v) || std::bit_cast<std::uint32_t>(v) == 0x4F800000u;
 }
 
 struct UpdateData {
@@ -61,7 +62,7 @@ struct ConvertOptions {
 };
 
 // 把 UpdateData 写进 FaceFrame。无效字段保持原值不动（便于多源融合）。
-// 返回是否写入了任何眼睛数据。
+// 返回是否写入了任何有效数据（眼睛 / 头姿 / 表情）。
 bool apply_to_frame(const UpdateData& data, const ConvertOptions& options, FaceFrame& frame) noexcept;
 
 } // namespace fgb::vrcft

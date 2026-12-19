@@ -673,8 +673,9 @@ function handle(message) {
         }
         state.profile_pending = null;
         state.cal_profile_pending = null;
-        if (message.command === "apply_calibration_profile") {
-          // 应用失败时页面里的校准没变：下拉要跟着退回上一个存档，不能停在失败的那个
+        if (message.command === "apply_calibration_profile" ||
+            message.command === "reload_calibration") {
+          // 应用/重载失败时页面里的校准没变：下拉要跟着退回上一个存档，不能停在失败的那个
           state.cal_selected = state.cal_selected_prev || "";
           render_cal_archive();
         }

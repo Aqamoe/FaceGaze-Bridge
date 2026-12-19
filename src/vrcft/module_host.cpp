@@ -71,14 +71,14 @@ bool ModuleHost::alive() const noexcept {
     if (process_ == 0) {
         return false;
     }
-    DWORD code = 0;
-    if (!::GetExitCodeProcess(reinterpret_cast<HANDLE>(process_), &code)) {
-        return false;
-    }
-    if (code == STILL_ACTIVE) {
+    const DWORD wait = ::WaitForSingleObject(reinterpret_cast<HANDLE>(process_), 0);
+    if (wait == WAIT_TIMEOUT) {
         return true;
     }
-    const_cast<ModuleHost*>(this)->exit_code_ = static_cast<std::int32_t>(code);
+    DWORD code = 0;
+    if (::GetExitCodeProcess(reinterpret_cast<HANDLE>(process_), &code)) {
+        const_cast<ModuleHost*>(this)->exit_code_ = static_cast<std::int32_t>(code);
+    }
     return false;
 }
 
@@ -98,6 +98,10 @@ bool ModuleHost::wait_exit(std::int32_t timeout_ms) noexcept {
 }
 
 void ModuleHost::kill() noexcept {
+    if (job_ != 0) {
+        // 先终止 Job，连同子孙进程一起结束，避免删除/更新模块时 DLL 仍被锁住
+        ::TerminateJobObject(reinterpret_cast<HANDLE>(job_), 1);
+    }
     if (process_ != 0) {
         ::TerminateProcess(reinterpret_cast<HANDLE>(process_), 1);
         wait_exit(2000);

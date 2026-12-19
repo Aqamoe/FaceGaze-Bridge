@@ -340,4 +340,100 @@ FGB_TEST(ws_server_enforces_fragment_state_machine) {
 
     server.close();
 }
+
+FGB_TEST(ws_server_enforces_same_origin_and_host) {
+    fgb::net::WsServer server;
+    server.set_require_same_origin(true);
+    std::string error;
+    FGB_CHECK(server.listen(0, error));
+
+    const std::uint16_t port = server.port();
+    const auto send_hs = [&](const std::string& req) {
+        SOCKET sock = connect_loopback(port);
+        FGB_CHECK(sock != INVALID_SOCKET);
+        FGB_CHECK(send_all_sock(sock, req));
+        std::string resp;
+        char buf[512];
+        for (int i = 0; i < 20; ++i) {
+            server.poll(10);
+            u_long nb = 1;
+            ::ioctlsocket(sock, FIONBIO, &nb);
+            const int n = ::recv(sock, buf, sizeof(buf), 0);
+            if (n > 0) {
+                resp.append(buf, static_cast<std::size_t>(n));
+                if (resp.find("\r\n\r\n") != std::string::npos) {
+                    break;
+                }
+            }
+        }
+        ::closesocket(sock);
+        server.poll(0);
+        return resp;
+    };
+
+    // 1. 跨站 Origin 必须 403 拒绝
+    const std::string evil_origin =
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
+        "\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\n"
+        "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    FGB_CHECK(send_hs(evil_origin).rfind("HTTP/1.1 403", 0) == 0);
+    FGB_CHECK(server.ready_count() == 0);
+
+    // 2. 非回环 Host（DNS rebinding）必须 403 拒绝
+    const std::string evil_host =
+        "GET /healthz HTTP/1.1\r\nHost: attacker.example:" + std::to_string(port) + "\r\n\r\n";
+    FGB_CHECK(send_hs(evil_host).rfind("HTTP/1.1 403", 0) == 0);
+
+    // 3. 同源 Origin 与空 Origin 允许升级
+    const std::string ok_origin =
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
+        "\r\nOrigin: http://127.0.0.1:" + std::to_string(port) +
+        "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    FGB_CHECK(send_hs(ok_origin).rfind("HTTP/1.1 101", 0) == 0);
+
+    const std::string empty_origin =
+        "GET /ws HTTP/1.1\r\nHost: localhost:" + std::to_string(port) +
+        "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    FGB_CHECK(send_hs(empty_origin).rfind("HTTP/1.1 101", 0) == 0);
+
+    server.close();
+}
+
+FGB_TEST(ws_server_sweeps_dead_client_when_idle) {
+    fgb::net::WsServer server;
+    std::string error;
+    FGB_CHECK(server.listen(0, error));
+
+    int closes = 0;
+    server.on_close = [&](fgb::net::WsServer::ConnId) { ++closes; };
+
+    SOCKET client = connect_loopback(server.port());
+    FGB_CHECK(client != INVALID_SOCKET);
+    const std::string hs =
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+        "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    FGB_CHECK(send_all_sock(client, hs));
+    for (int i = 0; i < 10 && server.ready_count() == 0; ++i) {
+        server.poll(10);
+    }
+    FGB_CHECK(server.ready_count() == 1);
+
+    // RST 断开后连续发送以触发 send_text/broadcast 标 dead；随后空闲 poll(0) 也必须立即 sweep
+    LINGER lg{1, 0};
+    ::setsockopt(client, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&lg), sizeof(lg));
+    ::closesocket(client);
+    for (int i = 0; i < 8 && server.ready_count() > 0; ++i) {
+        server.broadcast("ping");
+        server.poll(5);
+    }
+    FGB_CHECK(server.ready_count() == 0);
+    FGB_CHECK(closes == 1);
+    server.close();
+}
 #endif

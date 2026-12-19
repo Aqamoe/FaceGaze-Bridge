@@ -667,15 +667,10 @@ function wire() {
     }
   });
 
-  window.addEventListener("beforeunload", () => {
-    if (state.socket) {
-      state.socket.close();
-    }
-  });
-
-  // 关窗/收进托盘时 WebView2 会被整套释放（ADR-0052），页面随即消失：趁还能发消息
-  // 先落盘一次（ADR-0055）。visibilitychange 与 pagehide 都挂——不同 WebView2 版本
-  // 触发顺序不一样，多挂一个只是可能多发一条 autosave，服务端会按"没改动"跳过。
+  // 关窗/收进托盘时 WebView2 会被整套释放（ADR-0052），页面随即消失：趁连接还开着
+  // 先发自动保存（ADR-0055），不要在 beforeunload 里提前 close() 把自己的保存帧掐断。
+  // visibilitychange / pagehide / beforeunload 都挂上，服务端会按"没改动"跳过重复请求。
+  window.addEventListener("beforeunload", autosave_calibration);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
       autosave_calibration();

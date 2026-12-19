@@ -24,10 +24,23 @@ bool project_eye(Vec3 dir_local, const EyeProjection& eye, Vec2& out) noexcept {
 } // namespace
 
 void GazeCalibrator::set_profile(const GazeProfile& profile) noexcept {
-    // 仅发布快照：绝不直接写 engine_copy_，既避免跨线程数据竞争，
-    // 也保证 apply() 能感知新老档案切换（即便新旧 version 同为 2）并重置饱和历史。
+    // 字符串元数据与数值热快照分离：热路径 apply() 绝不触碰 mutex 或 std::string。
+    {
+        std::lock_guard<std::mutex> lock(meta_mutex_);
+        full_profile_ = profile;
+    }
     const std::uint64_t epoch = profile_epoch_.fetch_add(1, std::memory_order_relaxed) + 1;
-    profile_snapshot_.publish(ProfileSnapshot{epoch, profile});
+    HotProfile hot{};
+    hot.epoch        = epoch;
+    hot.version      = profile.version;
+    hot.source_kind  = profile.source_kind;
+    hot.eyes         = profile.eyes;
+    hot.residual_p95 = profile.residual_p95;
+    hot.input_bounds = profile.input_bounds;
+    hot.have_bounds  = profile.have_bounds;
+    hot.trim         = profile.trim;
+    hot.have_trim    = profile.have_trim;
+    profile_snapshot_.publish(hot);
 }
 
 void GazeCalibrator::set_projection(const GazeProjection& projection) noexcept {
@@ -35,26 +48,25 @@ void GazeCalibrator::set_projection(const GazeProjection& projection) noexcept {
 }
 
 GazeProfile GazeCalibrator::profile() const noexcept {
-    ProfileSnapshot copy;
-    if (!profile_snapshot_.read(copy)) {
-        return GazeProfile{};
-    }
-    return copy.profile;
+    std::lock_guard<std::mutex> lock(meta_mutex_);
+    return full_profile_;
 }
 
 void GazeCalibrator::apply(GazeState& gaze) noexcept {
-    // 快照读失败说明控制线程正在替换档案（几百纳秒）；沿用上一帧比"这帧不标定"平滑。
-    ProfileSnapshot fresh;
-    if (profile_snapshot_.read(fresh)) {
-        // 换档案 = 换映射：饱和历史（上一帧原始值、连续帧计数）必须跟着作废，
-        // 否则新档案的前几帧会拿旧档案的原始值去比"值有没有变"。
-        if (fresh.epoch != engine_epoch_) {
-            reset_saturation_state();
-            engine_epoch_ = fresh.epoch;
+    // 稳态版本号未变时零拷贝返回；控制线程正在替换时沿用上一帧，避免抖动。
+    const std::uint64_t seq = profile_snapshot_.version();
+    if (seq != engine_seq_) {
+        HotProfile fresh;
+        if (profile_snapshot_.read(fresh)) {
+            if (fresh.epoch != engine_epoch_) {
+                reset_saturation_state();
+                engine_epoch_ = fresh.epoch;
+            }
+            engine_copy_ = fresh;
+            engine_seq_  = seq;
         }
-        engine_copy_ = fresh.profile;
     }
-    const GazeProfile& profile = engine_copy_;
+    const HotProfile& profile = engine_copy_;
     // 几何可能在这一帧之前被自动检测线程换掉：整块取一次，后面的判断都用同一份，
     // 避免"检查 valid 时是新的、投影却用旧的"这种同一帧两套几何。
     const GazeProjection projection = projection_.load(std::memory_order_acquire);

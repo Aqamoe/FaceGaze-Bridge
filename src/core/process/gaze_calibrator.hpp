@@ -16,6 +16,7 @@
 #include "core/model/gaze_projection.hpp"
 
 #include <atomic>
+#include <mutex>
 
 namespace fgb {
 
@@ -57,14 +58,34 @@ private:
         have_env_  = false;
     }
 
-    struct ProfileSnapshot {
-        std::uint64_t epoch = 0;
-        GazeProfile profile{};
+    // 只放可平凡拷贝的数值字段进 SeqLock（created_utc/hmd_identity 等 std::string 留在 meta_mutex_ 下），
+    // 消除跨线程非平凡拷贝 UB 与 120 Hz 热路径逐帧堆分配。
+    struct HotProfile {
+        std::uint64_t epoch                 = 0;
+        std::uint32_t version               = 0;
+        GazeSourceKind source_kind          = GazeSourceKind::none;
+        std::array<GazeEyeMap, 2> eyes{};
+        float residual_p95                  = -1.0f;
+        std::array<std::array<float, 4>, 2> input_bounds{};
+        bool have_bounds                    = false;
+        EyeAngleTrim trim{};
+        bool have_trim                      = false;
+
+        bool ready() const noexcept {
+            return version != 0 && source_kind != GazeSourceKind::none &&
+                   (eyes[0].active || eyes[1].active);
+        }
+        const GazeEyeMap& eye(std::size_t index) const noexcept {
+            return eyes[index == 0 ? 0 : 1];
+        }
     };
 
-    SeqLock<ProfileSnapshot> profile_snapshot_{};
+    SeqLock<HotProfile> profile_snapshot_{};
     std::atomic<std::uint64_t> profile_epoch_{0};
-    GazeProfile engine_copy_{};   // 只由引擎线程读写：读快照失败时沿用上一帧
+    mutable std::mutex meta_mutex_;
+    GazeProfile full_profile_{};  // 仅控制面 set_profile()/profile() 访问，apply() 绝不触碰
+    HotProfile engine_copy_{};    // 只由引擎线程读写：版本未变零拷贝
+    std::uint64_t engine_seq_   = 0;
     std::uint64_t engine_epoch_ = 0;
     // 几何会被自动检测线程热更新（换头显 / 调 IPD 不用重启引擎），
     // 读侧每帧 load 一次，整块值语义，不需要 seqlock 的重试与"读到半截"风险。

@@ -63,6 +63,9 @@ struct HttpHead {
     std::string method;
     std::string path;  // 不含查询串
     std::string query; // '?' 之后
+    std::string host;           // Host 头（防御 DNS rebinding）
+    std::string origin;         // Origin 头（防御跨站 WebSocket / CSRF）
+    std::string sec_fetch_site; // 小写化后的 Sec-Fetch-Site 头
     std::string upgrade;      // 小写化后的 Upgrade 头
     std::string ws_key;       // Sec-WebSocket-Key
     std::string ws_version;   // Sec-WebSocket-Version

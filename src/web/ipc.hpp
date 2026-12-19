@@ -354,6 +354,10 @@ private:
     std::unique_ptr<update::Manager> updater_;
     std::chrono::steady_clock::time_point auto_update_due_{};
     bool auto_update_kicked_ = false;
+    // install_update 不在 on_text 回调里重入 server_.poll()，改为延迟在 pump() 退出，
+    // 让"正在安装"广播帧安全刷出，避免 Clients vector 扩容/擦除引发悬空引用。
+    bool pending_update_exit_ = false;
+    std::chrono::steady_clock::time_point update_exit_deadline_{};
 
     // DLL 内嵌图标提取一次就够：按 DLL 路径/大小/修改时间做戳，模块升级后自动失效
     struct IconCacheEntry {

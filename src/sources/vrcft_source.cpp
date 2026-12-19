@@ -56,6 +56,11 @@ bool VrcftSource::start() {
     if (running_.load(std::memory_order_acquire)) {
         return true;
     }
+    // 上一轮 run_loop() 重试耗尽退出后 thread_ 仍 joinable，直接重赋值会 std::terminate
+    if (thread_.joinable()) {
+        thread_.join();
+    }
+    server_.close();
     std::error_code ec;
     if (!std::filesystem::exists(config_.module_process_exe, ec)) {
         set_last_error("找不到 VRCFaceTracking.ModuleProcess.exe");
@@ -84,7 +89,7 @@ bool VrcftSource::start() {
     }
 
     FGB_INFO(kTag, "沙箱监听 127.0.0.1:%u，模块 %s", static_cast<unsigned>(server_.port()),
-             config_.module_dll.filename().string().c_str());
+             fgb::paths::to_utf8(config_.module_dll.filename()).c_str());
 
     running_.store(true, std::memory_order_release);
     thread_ = std::thread([this] { run_loop(); });
@@ -369,6 +374,11 @@ bool VrcftSource::run_session() noexcept {
         set_last_error("无法启动 ModuleProcess");
         return false;
     }
+    // 任意早退路径（握手超时/无硬件数据等）都必须终止旧宿主进程，避免退避期间或放弃后残留孤儿进程
+    struct HostGuard {
+        ModuleHost& host;
+        ~HostGuard() { host.kill(); }
+    } host_guard{host_};
     server_.clear_peer();
     reset_split(); // 新会话从零开始攒片，别把上一轮的残片带进来
 

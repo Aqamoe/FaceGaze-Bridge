@@ -187,10 +187,15 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
         return false;
     }
 
-    const std::filesystem::path staging =
-        std::filesystem::temp_directory_path() /
-        ("fgb-diag-" + std::to_string(::GetCurrentProcessId()) + "-" + timestamp_compact());
     std::error_code ec;
+    const std::filesystem::path temp_root = std::filesystem::temp_directory_path(ec);
+    if (ec || temp_root.empty()) {
+        error = "临时目录不可用：" + fgb::paths::ec_to_utf8(ec);
+        return false;
+    }
+    const std::filesystem::path staging =
+        temp_root /
+        ("fgb-diag-" + std::to_string(::GetCurrentProcessId()) + "-" + timestamp_compact());
     std::filesystem::create_directories(staging, ec);
     if (ec) {
         error = "无法创建临时目录：" + fgb::paths::ec_to_utf8(ec);
@@ -205,22 +210,27 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
     const std::filesystem::path local = local_appdata() / "FaceGazeBridge";
     copy_if_exists(local / "engine.log", staging / "engine.log");
     copy_if_exists(local / "engine.log.1", staging / "engine.log.1");
-    // 跨进程原生模块宿主日志：按修改时间取最近 10 份，避免诊断包漏掉独立宿主报错
-    if (std::filesystem::is_directory(local, ec)) {
+    // 跨进程原生模块宿主日志：主路径在 logs\native-host-*.log，同时兼容根目录 fgb-host-*.log 兜底。
+    auto collect_host_logs = [&](const std::filesystem::path& dir, std::string_view prefix) {
+        std::error_code dec;
+        if (!std::filesystem::is_directory(dir, dec)) {
+            return;
+        }
         struct HostLogItem {
             std::filesystem::path path;
             std::filesystem::file_time_type mtime{};
         };
         std::vector<HostLogItem> host_logs;
-        for (const auto& entry : std::filesystem::directory_iterator(local, ec)) {
-            if (ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir, dec)) {
+            if (dec) {
                 break;
             }
-            if (!entry.is_regular_file(ec)) {
+            std::error_code fec;
+            if (!entry.is_regular_file(fec) || fec) {
                 continue;
             }
             const std::string fname = fgb::paths::to_utf8(entry.path().filename());
-            if (fname.rfind("fgb-host-", 0) == 0 &&
+            if (fname.rfind(prefix, 0) == 0 &&
                 (entry.path().extension() == ".log" || fname.ends_with(".log.1"))) {
                 std::error_code tec;
                 host_logs.push_back(HostLogItem{entry.path(), entry.last_write_time(tec)});
@@ -228,12 +238,14 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
         }
         std::sort(host_logs.begin(), host_logs.end(),
                   [](const HostLogItem& a, const HostLogItem& b) { return a.mtime > b.mtime; });
-        const std::size_t limit = std::min<std::size_t>(host_logs.size(), 10);
+        const std::size_t limit = std::min<std::size_t>(host_logs.size(), 6);
         for (std::size_t i = 0; i < limit; ++i) {
             copy_if_exists(host_logs[i].path,
                            staging / "host-logs" / host_logs[i].path.filename());
         }
-    }
+    };
+    collect_host_logs(local / "logs", "native-host-");
+    collect_host_logs(local, "fgb-host-");
     copy_if_exists(local / "calibration.ini", staging / "calibration.ini");
     // 「默认存档」自己的那份（ADR-0054）：排查"改了默认存档却好像没生效"要看它，
     // 只看启动镜像 calibration.ini 会以为用户什么都没改
@@ -250,7 +262,8 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
             if (ec) {
                 break;
             }
-            if (entry.is_regular_file() && entry.path().extension() == ".ini") {
+            std::error_code fec;
+            if (entry.is_regular_file(fec) && !fec && entry.path().extension() == ".ini") {
                 copy_if_exists(entry.path(), staging / "outputs-profiles" / entry.path().filename());
             }
         }
@@ -263,7 +276,8 @@ bool build_bundle(const BundleRequest& request, std::string& error) {
             if (ec || copied >= 5) {
                 break;
             }
-            if (entry.is_regular_file() &&
+            std::error_code fec;
+            if (entry.is_regular_file(fec) && !fec &&
                 (entry.path().extension() == ".dmp" || entry.path().extension() == ".txt")) {
                 copy_if_exists(entry.path(), staging / "crashes" / entry.path().filename());
                 if (entry.path().extension() == ".dmp") {

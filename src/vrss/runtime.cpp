@@ -114,7 +114,7 @@ bool run_capture(const std::filesystem::path& exe, const std::string& arguments,
     CloseHandle(write_pipe);
     if (!created) {
         CloseHandle(read_pipe);
-        output = "无法启动 " + exe.filename().string() + "（错误码 " +
+        output = "无法启动 " + fgb::paths::to_utf8(exe.filename()) + "（错误码 " +
                  std::to_string(GetLastError()) + "）";
         return false;
     }
@@ -347,7 +347,7 @@ bool Runtime::exporter_installed(std::string& error) const {
 bool Runtime::installed(std::string& error) const {
     error.clear();
     if (!std::filesystem::is_regular_file(provider_exe())) {
-        error = "缺少 " + provider_exe().string();
+        error = "缺少 " + fgb::paths::to_utf8(provider_exe());
         return false;
     }
     return true;
@@ -584,16 +584,17 @@ bool Runtime::check_driver(DriverInfo& out, std::string& error) {
             }
             int cached_code = 0;
             std::string cached_output;
+            const std::string cached_path = fgb::paths::to_utf8(entry.path());
             const std::string arguments =
-                "--driver-check-only 1 --experimental-contract \"" + entry.path().string() + "\"";
+                "--driver-check-only 1 --experimental-contract \"" + cached_path + "\"";
             if (check_with(arguments, cached_code, cached_output) && cached_code == 0 &&
                 contains(cached_output, "DRIVER_CHECK_PASS")) {
-                contract_      = entry.path().string();
+                contract_      = cached_path;
                 out.supported  = true;
                 out.experimental = true;
                 out.contract   = "experimental";
                 out.version    = field_value(cached_output, "driverTarget");
-                out.message    = "复用已探测合同：" + entry.path().filename().string();
+                out.message    = "复用已探测合同：" + fgb::paths::to_utf8(entry.path().filename());
                 return true;
             }
         }
@@ -605,7 +606,7 @@ bool Runtime::check_driver(DriverInfo& out, std::string& error) {
         contracts_dir() / ("candidate-" + std::to_string(GetCurrentProcessId()) + ".txt");
     std::filesystem::remove(candidate);
     const std::string audit_arguments =
-        "--driver-audit 1 --contract-out \"" + candidate.string() + "\"";
+        "--driver-audit 1 --contract-out \"" + fgb::paths::to_utf8(candidate) + "\"";
     int audit_code = 0;
     std::string audit_output;
     if (!run_capture(provider_exe(), audit_arguments, 30000, audit_code, audit_output) ||
@@ -688,12 +689,12 @@ bool Runtime::start_provider(int port, const std::string& contract, float area_p
     std::filesystem::remove(run_dir() / "stop.request", ignored);
     write_lease();
 
-    std::string arguments = "--geometry \"" + geometry.string() + "\"" +
-                            " --config \"" + calibration.string() + "\"" +
-                            " --output \"" + run_dir().string() + "\"" +
+    std::string arguments = "--geometry \"" + fgb::paths::to_utf8(geometry) + "\"" +
+                            " --config \"" + fgb::paths::to_utf8(calibration) + "\"" +
+                            " --output \"" + fgb::paths::to_utf8(run_dir()) + "\"" +
                             " --source udp --port " + std::to_string(port) +
                             " --allow-reconnect 1 --seconds 86400" +
-                            " --lease \"" + (data_dir() / "lease.txt").string() + "\" --csv 0" +
+                            " --lease \"" + fgb::paths::to_utf8(data_dir() / "lease.txt") + "\" --csv 0" +
                             " --vrss-area " + std::to_string(area_percent);
     if (!contract.empty()) {
         arguments += " --experimental-contract \"" + contract + "\"";
@@ -707,7 +708,7 @@ bool Runtime::start_provider(int port, const std::string& contract, float area_p
     const std::wstring working_dir   = runtime_dir().wstring();
     const std::wstring wide_args     = to_wide(arguments);
     if (!std::filesystem::is_regular_file(provider_exe())) {
-        error = "找不到 " + provider_exe().string() + "（VRSS 组件未安装或被杀软隔离）";
+        error = "找不到 " + fgb::paths::to_utf8(provider_exe()) + "（VRSS 组件未安装或被杀软隔离）";
         return false;
     }
 
@@ -725,7 +726,7 @@ bool Runtime::start_provider(int port, const std::string& contract, float area_p
         error = code == ERROR_CANCELLED
                     ? "需要管理员权限（UAC 已取消）"
                     : "启动 provider 失败（错误码 " + std::to_string(code) + "，路径 " +
-                          provider_exe().string() + "）";
+                          fgb::paths::to_utf8(provider_exe()) + "）";
         return false;
     }
     if (info.hProcess) {
@@ -793,7 +794,8 @@ bool Runtime::set_area(float percent, std::string& error) {
     std::error_code ignored;
     std::filesystem::remove(run_dir() / "vrss-area.txt", ignored);
     const std::string arguments =
-        "--set-vrss-area " + std::to_string(percent) + " --output \"" + run_dir().string() + "\"";
+        "--set-vrss-area " + std::to_string(percent) + " --output \"" +
+        fgb::paths::to_utf8(run_dir()) + "\"";
 
     // 同 start_provider：路径字符串必须活到 ShellExecuteExW 返回之后。
     const std::wstring provider_path = provider_exe().wstring();
@@ -813,7 +815,7 @@ bool Runtime::set_area(float percent, std::string& error) {
         error = code == ERROR_CANCELLED
                     ? "需要管理员权限（UAC 已取消）"
                     : "无法启动 VRSS 设置助手（错误码 " + std::to_string(code) + "，路径 " +
-                          provider_exe().string() + "）";
+                          fgb::paths::to_utf8(provider_exe()) + "）";
         return false;
     }
     if (info.hProcess == nullptr) {
@@ -873,7 +875,7 @@ bool Runtime::get_area(float& percent, bool& found, std::string& error) {
     int code = 0;
     std::string output;
     const std::string arguments =
-        "--get-vrss-area 1 --output \"" + run_dir().string() + "\"";
+        "--get-vrss-area 1 --output \"" + fgb::paths::to_utf8(run_dir()) + "\"";
     if (!run_capture(provider_exe(), arguments, 10000, code, output) || code != 0) {
         error = output.empty() ? "读取 NVIDIA profile 失败" : output;
         return false;
@@ -1013,7 +1015,7 @@ std::vector<std::filesystem::path> steam_library_paths() {
                 unescaped.push_back(value[i]);
             }
         }
-        paths.emplace_back(unescaped);
+        paths.push_back(fgb::paths::from_utf8(unescaped));
         at = last + 1;
     }
     return paths;

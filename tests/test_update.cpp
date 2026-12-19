@@ -429,3 +429,88 @@ FGB_TEST(update_manager_beta_toggle_and_drop_staged) {
 
     std::filesystem::remove_all(dir, ec);
 }
+
+FGB_TEST(update_security_urls_assets_and_tampered_install) {
+    // 1. 回环与受信任域名白名单不得被前缀伪造绕过
+    FGB_CHECK(update::is_loopback_url("http://127.0.0.1:8791/release"));
+    FGB_CHECK(update::is_loopback_url("http://localhost:8080/releases"));
+    FGB_CHECK(!update::is_loopback_url("http://127.0.0.1.evil.com/release"));
+    FGB_CHECK(!update::is_loopback_url("http://localhost.evil.com/release"));
+    FGB_CHECK(!update::is_loopback_url("https://127.0.0.1:8791/release"));
+
+    FGB_CHECK(update::is_trusted_update_url(
+        "https://api.github.com/repos/Aqamoe/FaceGaze-Bridge/releases/latest", false));
+    FGB_CHECK(update::is_trusted_update_url(
+        "https://objects.githubusercontent.com/some/asset", false));
+    FGB_CHECK(!update::is_trusted_update_url("https://github.com.evil.com/a.exe", false));
+    FGB_CHECK(!update::is_trusted_update_url("http://github.com/a.exe", false));
+    FGB_CHECK(!update::is_trusted_update_url("http://127.0.0.1:8791/a.exe", false));
+    FGB_CHECK(update::is_trusted_update_url("http://127.0.0.1:8791/a.exe", true));
+
+    // 2. 资产文件名拒绝路径穿越
+    FGB_CHECK(update::is_safe_asset_name("FaceGazeBridge-Setup-1.5.0.exe"));
+    FGB_CHECK(!update::is_safe_asset_name("FaceGazeBridge-Setup-..\\evil.exe"));
+    FGB_CHECK(!update::is_safe_asset_name("FaceGazeBridge-Setup-1/evil.exe"));
+    FGB_CHECK(!update::is_safe_asset_name("FaceGazeBridge-Setup-C:evil.exe"));
+
+    update::ReleaseInfo info;
+    info.tag = "v1.5.0";
+    info.assets.push_back({"FaceGazeBridge-Setup-..\\evil.exe", "https://github.com/x.exe", "", 1});
+    FGB_CHECK(update::find_installer_asset(info) == nullptr);
+
+    // 3. start_install 启动前必须复验 SHA-256（同大小被篡改必须拒绝并清除）
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "fgb-test-update-tamper";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    const std::filesystem::path setup = dir / "FaceGazeBridge-Setup-9.9.9.exe";
+    {
+        std::FILE* file = std::fopen(setup.string().c_str(), "wb");
+        FGB_CHECK(file != nullptr);
+        if (file != nullptr) {
+            std::fputs("hello", file);
+            std::fclose(file);
+        }
+    }
+    {
+        update::Preferences prefs;
+        prefs.checked_version = "1.4.6";
+        prefs.staged_version  = "9.9.9";
+        prefs.staged_path     = setup.string();
+        prefs.staged_sha256   = std::string(64, 'a'); // 与 "hello" 的真实哈希不符
+        prefs.staged_size     = 5;
+        FGB_CHECK(update::save_preferences(dir / "update.ini", prefs));
+
+        update::Manager manager(dir, dir, "1.4.6", true);
+        std::string error;
+        FGB_CHECK(!manager.start_install(error));
+        FGB_CHECK(!error.empty());
+        FGB_CHECK(!manager.snapshot().staged.valid);
+    }
+
+    // 4. 已跳过的暂存版本重启后不得恢复成 Stage::ready
+    {
+        std::FILE* file = std::fopen(setup.string().c_str(), "wb");
+        FGB_CHECK(file != nullptr);
+        if (file != nullptr) {
+            std::fputs("hello", file);
+            std::fclose(file);
+        }
+        update::Preferences prefs;
+        prefs.checked_version = "1.4.6";
+        prefs.skipped_version = "9.9.9";
+        prefs.staged_version  = "9.9.9";
+        prefs.staged_path     = setup.string();
+        prefs.staged_sha256   = std::string(64, 'a');
+        prefs.staged_size     = 5;
+        FGB_CHECK(update::save_preferences(dir / "update.ini", prefs));
+
+        update::Manager manager(dir, dir, "1.4.6", true);
+        FGB_CHECK(manager.snapshot().stage == update::Stage::available);
+        FGB_CHECK(manager.snapshot().skipped);
+    }
+
+    std::filesystem::remove_all(dir, ec);
+}

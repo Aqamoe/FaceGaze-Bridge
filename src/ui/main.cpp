@@ -114,6 +114,9 @@ struct Host {
     std::uint16_t port = 8787;
     bool navigated_ok       = false;
     bool navigating         = false; // 有导航在飞：重试不能打断它
+    // 引擎本轮启动是否至少应答过一次 /healthz 或导航成功；未就绪就非零退出走"启动失败"分支，
+    // 而不是误走崩溃自动重启（那样托盘 VMC 回退与失败弹窗永远到不了）。
+    bool engine_ready_once  = false;
     // 导航失败会每 250 ms 重试一次：只记第一笔，否则日志被同一行刷满
     bool nav_error_logged   = false;
     bool engine_owned       = false;
@@ -803,7 +806,8 @@ void on_controller_ready(unsigned epoch, HRESULT result, ICoreWebView2Controller
                 args->get_IsSuccess(&ok);
                 g_host.navigating = false;
                 if (ok) {
-                    g_host.navigated_ok = true;
+                    g_host.navigated_ok      = true;
+                    g_host.engine_ready_once = true;
                     g_host.nav_error_logged = false;
                     set_title(L"");
                     KillTimer(g_host.hwnd, kRetryTimer);
@@ -933,7 +937,7 @@ bool engine_present(std::uint16_t port) {
 
     bool found = false;
     if (connected) {
-        const char request[] = "GET /healthz HTTP/1.0\r\nConnection: close\r\n\r\n";
+        const char request[] = "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
         ::send(socket_handle, request, static_cast<int>(sizeof(request) - 1), 0);
 
         std::string response;
@@ -987,7 +991,9 @@ bool http_control(std::uint16_t port, const char* path) {
 
     std::string request{"POST "};
     request.append(path);
-    request.append(" HTTP/1.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    request.append(" HTTP/1.0\r\nHost: 127.0.0.1:");
+    request.append(std::to_string(static_cast<unsigned>(port)));
+    request.append("\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     const bool sent =
         ::send(socket_handle, request.data(), static_cast<int>(request.size()), 0) > 0;
 
@@ -1206,12 +1212,17 @@ bool spawn_engine(const std::wstring& source) {
         ::OutputDebugStringW(L"FaceGaze Bridge: AssignProcessToJobObject failed\n");
     }
 
+    clear_engine_wait();
+    if (g_host.engine_process != nullptr) {
+        ::CloseHandle(g_host.engine_process);
+        g_host.engine_process = nullptr;
+    }
     g_host.engine_process    = process.hProcess;
     g_host.engine_owned      = true;
     g_host.engine_alive      = true;
+    g_host.engine_ready_once = false;
     g_host.stop_requested    = false;
     g_host.engine_started_ms = ::GetTickCount64();
-    clear_engine_wait();
     if (g_host.hwnd != nullptr) {
         ::RegisterWaitForSingleObject(&g_host.engine_wait, g_host.engine_process,
                                       &on_engine_process_signaled, g_host.hwnd, INFINITE,
@@ -1306,7 +1317,12 @@ void on_engine_exit(DWORD exit_code) {
 
     // 崩溃：先按退避自动拉起。用户此刻多半正盯着页面，留一块连不上引擎的死窗口
     // 比"多跑一次进程"糟糕得多（ADR-0051）。
-    if (!intentional_stop && exit_code != 0 && g_host.engine_owned && !g_host.quitting) {
+    // 只有引擎曾正常就绪过（或运行超过 3 s）才按崩溃重启处理；首次启动秒退落入下方启动失败回退分支。
+    const bool was_ready = g_host.engine_ready_once || g_host.navigated_ok ||
+                           (g_host.engine_started_ms != 0 &&
+                            ::GetTickCount64() - g_host.engine_started_ms > 3000);
+    if (!intentional_stop && exit_code != 0 && g_host.engine_owned && !g_host.quitting &&
+        was_ready) {
         const ULONGLONG now = ::GetTickCount64();
         if (g_host.crash_window_start == 0 || now - g_host.crash_window_start > kCrashWindowMs) {
             g_host.crash_window_start = now;
@@ -1425,6 +1441,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 return 0;
             }
             if (present) {
+                g_host.engine_ready_once = true;
                 do_navigate_now();
             } else {
                 set_title(L"等待引擎…");
@@ -1445,6 +1462,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             }
         } else if (reason == kProbeRestart) {
             if (present) {
+                g_host.engine_ready_once = true;
                 set_title(L"");
                 KillTimer(hwnd, kRestartTimer);
             }
@@ -1888,6 +1906,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     remove_tray_icon();
 
     clear_engine_wait();
+    // 托盘「退出」先通知引擎正常收尾（落盘校准 ADR-0055、停模块与 VRSS），
+    // 超时再由关闭 Job 句柄兜底强杀，避免静默丢掉未落盘的校准改动。
+    if (g_host.engine_owned && g_host.engine_alive && g_host.engine_process != nullptr && wsa_ok) {
+        (void)http_control(g_host.port, "/api/quit");
+        ::WaitForSingleObject(g_host.engine_process, 2500);
+    }
     // Job 句柄一关，自己拉起的引擎（及其模块子进程）随之结束
     if (g_host.engine_job != nullptr) {
         ::CloseHandle(g_host.engine_job);

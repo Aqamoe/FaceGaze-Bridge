@@ -288,6 +288,72 @@ bool parse_release_json(std::string_view body, ReleaseInfo& out,
     return false;
 }
 
+namespace {
+
+bool starts_with_ci(std::string_view text, std::string_view prefix) noexcept {
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        const char a = (text[i] >= 'A' && text[i] <= 'Z') ? static_cast<char>(text[i] - 'A' + 'a') : text[i];
+        const char b = (prefix[i] >= 'A' && prefix[i] <= 'Z') ? static_cast<char>(prefix[i] - 'A' + 'a') : prefix[i];
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool match_authority_host(std::string_view rest, std::string_view host) noexcept {
+    if (!starts_with_ci(rest, host)) {
+        return false;
+    }
+    if (rest.size() == host.size()) {
+        return true;
+    }
+    const char next = rest[host.size()];
+    return next == '/' || next == ':' || next == '?';
+}
+
+} // namespace
+
+bool is_loopback_url(std::string_view url) noexcept {
+    constexpr std::string_view kHttp = "http://";
+    if (!starts_with_ci(url, kHttp)) {
+        return false;
+    }
+    const std::string_view rest = url.substr(kHttp.size());
+    return match_authority_host(rest, "127.0.0.1") || match_authority_host(rest, "localhost");
+}
+
+bool is_trusted_update_url(std::string_view url, bool allow_loopback) noexcept {
+    if (allow_loopback && is_loopback_url(url)) {
+        return true;
+    }
+    constexpr std::string_view kHttps = "https://";
+    if (!starts_with_ci(url, kHttps)) {
+        return false;
+    }
+    const std::string_view rest = url.substr(kHttps.size());
+    return match_authority_host(rest, "api.github.com") ||
+           match_authority_host(rest, "github.com") ||
+           match_authority_host(rest, "objects.githubusercontent.com") ||
+           match_authority_host(rest, "release-assets.githubusercontent.com") ||
+           match_authority_host(rest, "github-releases.githubusercontent.com");
+}
+
+bool is_safe_asset_name(std::string_view name) noexcept {
+    if (name.empty() || name == "." || name == "..") {
+        return false;
+    }
+    for (const char c : name) {
+        if (c == '/' || c == '\\' || c == ':' || c == '\0') {
+            return false;
+        }
+    }
+    return name.find("..") == std::string_view::npos;
+}
+
 bool check_latest(std::string_view api_url, ReleaseInfo& out, std::string& error,
                   bool include_prerelease) {
     out = ReleaseInfo{};
@@ -296,10 +362,13 @@ bool check_latest(std::string_view api_url, ReleaseInfo& out, std::string& error
         error = "更新地址为空";
         return false;
     }
+    if (!is_trusted_update_url(api_url, true)) {
+        error = "更新地址不在受信任范围内";
+        return false;
+    }
     std::string body;
     // 本机地址（探针）收紧超时并绕过代理；公网地址按系统代理（ADR-0039）
-    const bool local = api_url.find("127.0.0.1") != std::string_view::npos ||
-                       api_url.find("localhost") != std::string_view::npos;
+    const bool local = is_loopback_url(api_url);
     if (!net::http_get(std::string{api_url}, body, error, net::kDefaultTextLimit,
                        local ? 1500 : 0)) {
         return false;
@@ -320,6 +389,9 @@ const ReleaseAsset* find_installer_asset(const ReleaseInfo& info) noexcept {
 
     const ReleaseAsset* fallback = nullptr;
     for (const ReleaseAsset& asset : info.assets) {
+        if (!is_safe_asset_name(asset.name)) {
+            continue;
+        }
         if (!ends_with_ci(asset.name, ".exe")) {
             continue;
         }

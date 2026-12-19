@@ -38,6 +38,10 @@ public:
     bool listen(std::uint16_t port, std::string& error, bool exclusive = false);
     void close();
 
+    // 控制面启用同源与回环 Host 校验（防 DNS rebinding 与跨站 WebSocket 劫持）。
+    // 流式输出（WsJsonSink）按需保持默认关闭。
+    void set_require_same_origin(bool enable) noexcept { require_same_origin_ = enable; }
+
     bool is_open() const noexcept { return handle_ >= 0; }
     std::uint16_t port() const noexcept { return port_; }
 
@@ -79,6 +83,7 @@ private:
 
     std::intptr_t handle_ = -1;
     std::uint16_t port_   = 0;
+    bool require_same_origin_ = false;
     std::vector<Client> clients_;
 };
 

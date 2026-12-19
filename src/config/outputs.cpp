@@ -521,7 +521,9 @@ bool save_outputs(const std::filesystem::path& path, const OutputOptions& option
 
     // 保存前留一份 .bak：手改坏了还能找回上一版
     if (std::filesystem::is_regular_file(path, ec)) {
-        std::filesystem::copy_file(path, path.string() + ".bak",
+        std::filesystem::path backup = path;
+        backup += L".bak";
+        std::filesystem::copy_file(path, backup,
                                    std::filesystem::copy_options::overwrite_existing, ec);
     }
 
@@ -599,7 +601,7 @@ bool load_output_profile(const std::filesystem::path& file, OutputOptions& out, 
         return false;
     }
     if (name.empty()) {
-        name = file.stem().string(); // 手写的预设没有 [profile]：用文件名兜底
+        name = fgb::paths::to_utf8(file.stem()); // 手写的预设没有 [profile]：用文件名兜底
     }
     if (!validate_outputs(out, error)) {
         out = OutputOptions{};
@@ -623,7 +625,7 @@ bool list_output_profiles(const std::filesystem::path& dir, std::vector<OutputPr
     }
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
         if (ec) {
-            error = "读取预设目录失败：" + ec.message();
+            error = "读取预设目录失败：" + fgb::paths::ec_to_utf8(ec);
             return false;
         }
         if (!entry.is_regular_file() || entry.path().extension() != ".ini") {
@@ -657,7 +659,7 @@ bool save_output_profile(const std::filesystem::path& dir, std::string_view name
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) {
-        error = "无法创建预设目录：" + ec.message();
+        error = "无法创建预设目录：" + fgb::paths::ec_to_utf8(ec);
         return false;
     }
 
@@ -712,7 +714,7 @@ bool delete_output_profile(const std::filesystem::path& dir, std::string_view na
     }
     std::error_code ec;
     if (!std::filesystem::remove(target, ec) || ec) {
-        error = "删除预设失败：" + ec.message();
+        error = "删除预设失败：" + fgb::paths::ec_to_utf8(ec);
         return false;
     }
     return true;

@@ -12,11 +12,14 @@
 #include <atomic>
 #include <cstdint>
 #include <thread>
+#include <type_traits>
 
 namespace fgb {
 
 template <typename T>
 class SeqLock {
+    static_assert(std::is_trivially_copyable_v<T>, "SeqLock<T> requires trivially copyable T");
+
 public:
     // 仅写者线程调用
     void publish(const T& value) noexcept {

@@ -184,7 +184,7 @@ void VmcSink::submit(const FaceFrame& frame, const GazeState&, std::uint64_t now
         if (changed) {
             if (!room_for(kHeadPoseOverhead) && !send_chunk()) {
                 ok = false;
-            } else if (writer.begin_message(kHeadAddress, ",sffffff") &&
+            } else if (writer.begin_message(kHeadAddress, ",sfffffff") &&
                        writer.add_string("HMD") && writer.add_float(head[0]) &&
                        writer.add_float(head[1]) && writer.add_float(head[2]) &&
                        writer.add_float(head[3]) && writer.add_float(head[4]) &&

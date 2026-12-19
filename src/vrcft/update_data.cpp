@@ -101,13 +101,20 @@ bool decode_update(std::span<const std::byte> body, UpdateData& out) noexcept {
 
 bool apply_to_frame(const UpdateData& data, const ConvertOptions& options, FaceFrame& frame) noexcept {
     const float scale = options.eye_full_scale_deg > 1e-3f ? options.eye_full_scale_deg : 30.0f;
-    bool wrote_eye    = false;
+    bool wrote_any    = false;
+
+    const bool has_dilation_range = !is_invalid(data.min_dilation) &&
+                                    !is_invalid(data.max_dilation) &&
+                                    data.max_dilation > data.min_dilation + 1e-4f;
 
     auto apply_eye = [&](EyeState& eye, float gaze_x, float gaze_y, float pupil_mm, float openness) {
+        bool has_open  = false;
+        bool has_gaze  = false;
+        bool has_pupil = false;
         if (!is_invalid(openness)) {
             eye.openness     = clamp01(openness);
             eye.opennessConf = 1.0f;
-            wrote_eye        = true;
+            has_open         = true;
         }
         if (!is_invalid(gaze_x) && !is_invalid(gaze_y)) {
             // VRCFT 的 Gaze 是归一化方向：x 右正，y 上正
@@ -116,13 +123,22 @@ bool apply_to_frame(const UpdateData& data, const ConvertOptions& options, FaceF
             eye.gazePitchYawDeg   = {pitch_deg, yaw_deg};
             eye.gazeDirLocal      = pitch_yaw_deg_to_dir(pitch_deg, yaw_deg);
             eye.gazeConf          = 1.0f;
-            wrote_eye             = true;
+            has_gaze              = true;
         }
         if (!is_invalid(pupil_mm) && pupil_mm > 0.0f) {
             eye.pupilDiameterMm = pupil_mm;
+            if (has_dilation_range) {
+                eye.pupilDilation =
+                    clamp01((pupil_mm - data.min_dilation) / (data.max_dilation - data.min_dilation));
+            }
+            has_pupil = true;
         }
-        if (wrote_eye) {
-            eye.valid = true;
+        eye.opennessValid = has_open;
+        eye.gazeValid     = has_gaze;
+        eye.pupilValid    = has_pupil;
+        eye.valid         = has_open || has_gaze || has_pupil;
+        if (eye.valid) {
+            wrote_any = true;
         }
     };
 
@@ -134,10 +150,12 @@ bool apply_to_frame(const UpdateData& data, const ConvertOptions& options, FaceF
     if (!is_invalid(data.head_yaw) && !is_invalid(data.head_pitch) && !is_invalid(data.head_roll)) {
         frame.hasHeadPose  = true;
         frame.headRotLocal = euler_deg_to_quat(data.head_yaw, data.head_pitch, data.head_roll);
+        wrote_any          = true;
     }
     if (!is_invalid(data.head_pos_x) && !is_invalid(data.head_pos_y) && !is_invalid(data.head_pos_z)) {
         // Unity (x, y, z) -> OpenXR (x, y, -z)
         frame.headPosLocal = {data.head_pos_x, data.head_pos_y, -data.head_pos_z};
+        wrote_any          = true;
     }
 
     for (std::size_t i = 0; i < kShapeCount; ++i) {
@@ -145,10 +163,11 @@ bool apply_to_frame(const UpdateData& data, const ConvertOptions& options, FaceF
         if (is_invalid(v)) {
             continue;
         }
-        frame.shapes[i]    = clamp01(v);
+        frame.shapes[i]     = clamp01(v);
         frame.shapeValid[i] = 1;
+        wrote_any           = true;
     }
-    return wrote_eye;
+    return wrote_any;
 }
 
 } // namespace fgb::vrcft

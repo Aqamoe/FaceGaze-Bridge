@@ -170,3 +170,50 @@ FGB_TEST(vmc_sink_throttles_and_skips_unchanged) {
     sink.submit(frame, GazeState{}, 1'200'000'000ULL);
     FGB_CHECK(sink.stats().messages == before);
 }
+
+FGB_TEST(vmc_sink_head_pose_uses_seven_float_type_tag) {
+    net::UdpSocket receiver;
+    FGB_CHECK(receiver.open_receiver(kTestPort));
+    receiver.set_nonblocking(true);
+
+    VmcSinkConfig config;
+    config.host            = "127.0.0.1";
+    config.port            = kTestPort;
+    config.min_interval_ns = 0;
+    config.send_head_pose  = true;
+
+    VmcSink sink{config};
+    FGB_CHECK(sink.start());
+
+    FaceFrame frame = FaceFrame::neutral();
+    frame.hasHeadPose  = true;
+    frame.headPosLocal = {0.1f, 0.2f, 0.3f};
+    frame.headRotLocal = {0.0f, 0.0f, 0.0f, 1.0f};
+    frame.add_channel(channel::kHead);
+
+    sink.submit(frame, GazeState{}, 1'000'000'000ULL);
+
+    bool got_head = false;
+    std::byte buf[1500];
+    std::string from;
+    std::uint16_t port = 0;
+    for (int round = 0; round < 40 && !got_head; ++round) {
+        const int n = receiver.recv_from(buf, from, port);
+        if (n <= 0) {
+            clock::sleep_for_ns(5'000'000);
+            continue;
+        }
+        osc::for_each_message(
+            std::span<const std::byte>{buf, static_cast<std::size_t>(n)},
+            [&](const osc::MessageView& msg) {
+                if (msg.address() == "/VMC/Ext/Root/Pos") {
+                    got_head = true;
+                    FGB_CHECK(msg.type_tags() == ",sfffffff");
+                    float v = 0.0f;
+                    FGB_CHECK(msg.get_float(7, v));
+                    FGB_CHECK_NEAR(v, 1.0, 1e-5);
+                }
+            });
+    }
+    FGB_CHECK(got_head);
+}

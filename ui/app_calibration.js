@@ -481,6 +481,16 @@ function can_pair(name) {
 }
 
 function build_cal_rows(shapes) {
+  // 重建列表前清理旧定时器与曲线浮层，避免旧 row 定时器或 detached 浮层在切换/重载后误写
+  close_curve_popover();
+  if (Array.isArray(state.cal_rows)) {
+    for (const old of state.cal_rows) {
+      if (old.timer) {
+        clearTimeout(old.timer);
+        old.timer = null;
+      }
+    }
+  }
   const list = $("cal-list");
   list.textContent = "";
   state.cal_rows = [];
@@ -1179,10 +1189,36 @@ async function delete_selected_cal_archive() {
   send({ type: "delete_calibration_profile", name });
 }
 
+function flush_pending_cal_edits() {
+  if (Array.isArray(state.cal_rows)) {
+    for (const ui of state.cal_rows) {
+      if (ui.timer) {
+        clearTimeout(ui.timer);
+        ui.timer = null;
+        push_cal_shape(ui);
+      }
+    }
+  }
+  if (cal_eye_timer) {
+    clearTimeout(cal_eye_timer);
+    cal_eye_timer = null;
+    push_cal_eye();
+  }
+  const pop = state.curve_pop;
+  if (pop && pop.timer) {
+    clearTimeout(pop.timer);
+    pop.timer = null;
+    if (pop.slot >= 0 && pop.row) {
+      commit_custom_curve(pop);
+    }
+  }
+}
+
 function save_calibration_page() {
   if (!(state.calibration && state.calibration.available)) {
     return;
   }
+  flush_pending_cal_edits();
   const name = state.cal_selected || "";
   state.cal_profile_pending = { action: "save", name };
   // 选中命名存档时让保存写回那份文件；「默认存档」仍是原来的 save_calibration
@@ -1196,6 +1232,7 @@ function export_calibration_page() {
   if (!(state.calibration && state.calibration.available)) {
     return;
   }
+  flush_pending_cal_edits();
   send({ type: "export_calibration", profile: state.cal_selected || "" });
 }
 
@@ -1212,6 +1249,7 @@ function autosave_calibration() {
   if (!(state.calibration && state.calibration.available)) {
     return;
   }
+  flush_pending_cal_edits();
   send({ type: "autosave_calibration", profile: state.cal_selected || "" });
 }
 
@@ -1219,11 +1257,13 @@ function reload_calibration_page() {
   // 自动保存之后磁盘就是内存那套，重新加载只剩一个用途：读入用户在外部手改过的文件。
   // 所以不再问"会丢弃未保存的改动"——那种情况已经不存在了
   const name = state.cal_selected || "";
+  state.cal_selected_prev = name;
   if (name) {
     // 命名存档没有单独的"重读"命令：应用就是把它读出来并写成启动档案
     state.cal_profile_pending = { action: "reload", name };
     send({ type: "apply_calibration_profile", name });
   } else {
+    state.cal_profile_pending = { action: "reload", name: "" };
     send({ type: "reload_calibration" });
   }
 }
@@ -1597,6 +1637,13 @@ function close_curve_popover() {
   if (!pop) {
     return;
   }
+  if (pop.timer) {
+    clearTimeout(pop.timer);
+    pop.timer = null;
+    if (pop.slot >= 0 && pop.row) {
+      commit_custom_curve(pop);
+    }
+  }
   pop.root.hidden = true;
   pop.row = null;
   pop.anchor = null;
@@ -1769,6 +1816,10 @@ function bind_custom_canvas(pop) {
     }
     drag = null;
     pop.canvas.releasePointerCapture?.(event.pointerId);
+    if (pop.timer) {
+      clearTimeout(pop.timer);
+      pop.timer = null;
+    }
     commit_custom_curve(pop);
   };
   pop.canvas.addEventListener("pointerup", stop);
@@ -1896,6 +1947,10 @@ function set_cal_preview(on) {
 }
 
 function push_cal_eye() {
+  if (cal_eye_timer) {
+    clearTimeout(cal_eye_timer);
+    cal_eye_timer = null;
+  }
   send({
     type: "set_calibration_eye",
     active: $("cal-eye-active").checked,

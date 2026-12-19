@@ -55,8 +55,12 @@ std::string_view reason_phrase(int status) noexcept {
         return "OK";
     case 400:
         return "Bad Request";
+    case 403:
+        return "Forbidden";
     case 404:
         return "Not Found";
+    case 405:
+        return "Method Not Allowed";
     case 500:
         return "Internal Server Error";
     default:
@@ -308,6 +312,12 @@ HttpParse parse_http_head(std::string_view raw, HttpHead& out) {
             const std::string_view value = trim(line.substr(colon + 1));
             if (iequals(name, "Upgrade")) {
                 out.upgrade = to_lower(value);
+            } else if (iequals(name, "Host")) {
+                out.host = std::string{value};
+            } else if (iequals(name, "Origin")) {
+                out.origin = std::string{value};
+            } else if (iequals(name, "Sec-Fetch-Site")) {
+                out.sec_fetch_site = to_lower(value);
             } else if (iequals(name, "Sec-WebSocket-Key")) {
                 out.ws_key = std::string{value};
             } else if (iequals(name, "Sec-WebSocket-Version")) {

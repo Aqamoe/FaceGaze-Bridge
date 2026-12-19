@@ -1,5 +1,6 @@
 #include "config/settings.hpp"
 
+#include "base/paths.hpp"
 #include "config/ini.hpp"
 
 #include <algorithm>
@@ -116,11 +117,11 @@ bool load_settings(const std::filesystem::path& path, EngineSettings& out, std::
     });
 
     if (!opened) {
-        error = "读不到设置文件：" + path.string();
+        error = "读不到设置文件：" + fgb::paths::to_utf8(path);
         return false;
     }
     if (!saw_any) {
-        error = "设置文件是空的：" + path.string();
+        error = "设置文件是空的：" + fgb::paths::to_utf8(path);
         return false;
     }
     return true;
@@ -175,7 +176,9 @@ bool save_settings(const std::filesystem::path& path, const EngineSettings& sett
     writer.close();
 
     if (std::filesystem::is_regular_file(path, ec)) {
-        std::filesystem::copy_file(path, path.string() + ".bak",
+        std::filesystem::path backup = path;
+        backup += L".bak";
+        std::filesystem::copy_file(path, backup,
                                    std::filesystem::copy_options::overwrite_existing, ec);
     }
     return commit_temp(path, temp, error);
