@@ -41,6 +41,9 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
+; SteamVR (vrserver.exe) 会持续加载眼追驱动 DLL，不让 RestartManager 扫描它；
+; 覆盖逻辑改由 [Code] 中的 MoveLockedDriverAside 原地改名处理。
+CloseApplicationsFilterExcludes=driver_fgb_eye.dll
 RestartApplications=no
 MinVersion=10.0.17763
 
@@ -52,8 +55,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "runtime\openvr-driver\bin\win64\driver_fgb_eye.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
-; SteamVR 运行中可能锁住驱动 DLL，允许延迟替换避免静默自动更新整包回滚
-Source: "{#DistDir}\runtime\openvr-driver\bin\win64\driver_fgb_eye.dll"; DestDir: "{app}\runtime\openvr-driver\bin\win64"; Flags: ignoreversion restartreplace
+; SteamVR 运行中可能锁住驱动 DLL：不用 restartreplace（需管理员写 HKLM 且会被
+; RestartManager 拦住导致整包回滚），改为 BeforeInstall 原地改名、AfterInstall 清理。
+Source: "{#DistDir}\runtime\openvr-driver\bin\win64\driver_fgb_eye.dll"; DestDir: "{app}\runtime\openvr-driver\bin\win64"; Flags: ignoreversion; BeforeInstall: MoveLockedDriverAside; AfterInstall: CleanupStaleDriverFiles
 
 [Icons]
 Name: "{autoprograms}\FaceGaze Bridge"; Filename: "{app}\FaceGaze Bridge.exe"
@@ -70,6 +74,10 @@ Filename: "{app}\FaceGaze Bridge.exe"; Description: "{cm:LaunchProgram,FaceGaze 
 ; 先解掉 SteamVR 启动项与眼追驱动；SteamVR 没运行时启动项移除会失败，但不阻塞卸载
 Filename: "{app}\fgb-cli.exe"; Parameters: "steamvr remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveSteamVR"
 Filename: "{app}\fgb-cli.exe"; Parameters: "steamvr remove-driver"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveSteamVREyeDriver"
+
+[UninstallDelete]
+Type: files; Name: "{app}\runtime\openvr-driver\bin\win64\driver_fgb_eye.dll.old*"
+Type: files; Name: "{app}\runtime\openvr-driver\bin\win64\is-*.tmp"
 
 [Code]
 const
@@ -124,6 +132,65 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM VRCFaceTracking.ModuleProcess.exe', '',
        SW_HIDE, ewWaitUntilTerminated, code);
   Sleep(500);
+end;
+
+procedure CleanupStaleDriverFiles;
+var
+  Dir: String;
+  FindRec: TFindRec;
+begin
+  Dir := ExpandConstant('{app}\runtime\openvr-driver\bin\win64');
+  if FindFirst(Dir + '\driver_fgb_eye.dll.old*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+          DeleteFile(Dir + '\' + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  if FindFirst(Dir + '\is-*.tmp', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+          DeleteFile(Dir + '\' + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+// Windows 允许在不重启、无管理员权限的情况下把已被 vrserver.exe 加载的 DLL
+// 原地改名，随后即可把新版本写入原路径，重启 SteamVR 后自动生效。
+procedure MoveLockedDriverAside;
+var
+  DllPath, BackupPath: String;
+  i: Integer;
+begin
+  CleanupStaleDriverFiles;
+  DllPath := ExpandConstant('{app}\runtime\openvr-driver\bin\win64\driver_fgb_eye.dll');
+  if not FileExists(DllPath) then
+    Exit;
+  BackupPath := DllPath + '.old';
+  if FileExists(BackupPath) and (not DeleteFile(BackupPath)) then
+  begin
+    for i := 1 to 32 do
+    begin
+      BackupPath := DllPath + '.old.' + IntToStr(i);
+      if (not FileExists(BackupPath)) or DeleteFile(BackupPath) then
+        Break;
+    end;
+    if FileExists(BackupPath) then
+      BackupPath := DllPath + '.old.' + GetDateTimeString('yyyymmddhhnnss', '', '');
+  end;
+  if not RenameFile(DllPath, BackupPath) then
+    Log('Rename driver_fgb_eye.dll to backup failed: ' + BackupPath)
+  else
+    Log('Moved previous driver_fgb_eye.dll to ' + BackupPath);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

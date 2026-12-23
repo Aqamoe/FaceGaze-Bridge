@@ -84,10 +84,12 @@ std::wstring normalize_dir(const std::filesystem::path& dir) {
 
 // 安装器把 RELAUNCH 当"装完把程序拉起来"的开关；不给这个参数时（手动静默安装）
 // 保持原来的行为，免得 CI 里装完弹一个窗口。
-bool launch_installer(const std::filesystem::path& setup, std::string& error) {
+bool launch_installer(const std::filesystem::path& setup,
+                      const std::filesystem::path& log_path, std::string& error) {
     std::wstring command = L"\"" + setup.wstring() +
                            L"\" /SILENT /CLOSEAPPLICATIONS /NORESTART /SUPPRESSMSGBOXES"
-                           L" /RELAUNCH=1";
+                           L" /RELAUNCH=1 /LOG=\"" +
+                           log_path.wstring() + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -104,7 +106,8 @@ bool launch_installer(const std::filesystem::path& setup, std::string& error) {
     }
     ::CloseHandle(process.hThread);
     ::CloseHandle(process.hProcess);
-    FGB_INFO(kTag, "已启动安装器（脱离外壳 Job）");
+    FGB_INFO(kTag, "已启动安装器（脱离外壳 Job，日志：%s）",
+             fgb::paths::to_utf8(log_path).c_str());
     return true;
 }
 #endif
@@ -809,7 +812,8 @@ bool Manager::start_install(std::string& error) {
             return false;
         }
     }
-    if (!launch_installer(setup, error)) {
+    const std::filesystem::path log_path = data_dir_ / "update-setup.log";
+    if (!launch_installer(setup, log_path, error)) {
         return false;
     }
     Snapshot next = current;
