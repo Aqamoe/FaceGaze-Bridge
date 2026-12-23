@@ -167,7 +167,6 @@ bool OpenVrGazeSink::start() {
     interval_ns_ = 1'000'000'000ull / static_cast<std::uint64_t>(config_.rate_hz);
     throttle_.reset();
     enabled_flag_.store(config_.enabled, std::memory_order_release);
-    submitting_flag_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         started_        = true;
@@ -196,7 +195,6 @@ void OpenVrGazeSink::stop() noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
         started_ = false;
     }
-    submitting_flag_.store(false, std::memory_order_release);
     steamvr_quit_seen_.store(false, std::memory_order_release);
     write_disabled_shm();
     close_shm();
@@ -222,7 +220,6 @@ void OpenVrGazeSink::set_config(const OpenVrSinkConfig& config) noexcept {
     enabled_flag_.store(config.enabled, std::memory_order_release);
     if (!config.enabled) {
         disabled_shm_dirty_.store(true, std::memory_order_release);
-        submitting_flag_.store(false, std::memory_order_release);
     } else {
         disabled_shm_dirty_.store(true, std::memory_order_release);
     }
@@ -258,7 +255,8 @@ OpenVrSinkStatus OpenVrGazeSink::status() const noexcept {
                                      shm_->hmd_attached.load(std::memory_order_acquire) != 0;
             out.native_gaze        = (out.driver_loaded &&
                                       shm_->native_active.load(std::memory_order_acquire) != 0) ||
-                                     client_native_gaze_.load(std::memory_order_acquire);
+                                     (!out.driver_loaded &&
+                                      client_native_gaze_.load(std::memory_order_acquire));
             out.driver_submitted   = shm_->submitted_frames.load(std::memory_order_relaxed);
         }
     }
@@ -345,9 +343,12 @@ void OpenVrGazeSink::monitor_loop() {
                     (hb != 0 && qpc_elapsed_ms(hb, qpc_now()) <= kDriverHeartbeatMs);
             }
 
-            // 防止自激振荡：只有"驱动尚未开始注入"时，才把 OpenVR 客户端测到的注视中心
-            // 当成外部原生眼追；一旦开始注入，是否退让由驱动侧对 !g_in_fgb_call 的拦截裁定。
-            if (!driver_loaded || !submitting_flag_.load(std::memory_order_acquire)) {
+            // 防止自激振荡：驱动已加载时由 vrserver.exe 内的 !g_in_fgb_call 拦截裁定
+            // 是否有原生眼追；不再回退参考只读的 GetEyeTrackedFoveationCenter()，避免
+            // 短暂无数据/停发后误读自身残留注视点。仅在驱动未加载时用客户端探测兜底。
+            if (driver_loaded) {
+                client_native_gaze_.store(false, std::memory_order_release);
+            } else {
                 client_native_gaze_.store(probe.foveation_active, std::memory_order_release);
             }
 
@@ -369,13 +370,26 @@ void OpenVrGazeSink::monitor_loop() {
             }
 
             const bool shm_native =
-                shm_ != nullptr && shm_->native_active.load(std::memory_order_acquire) != 0;
-            const bool now_native =
-                shm_native || client_native_gaze_.load(std::memory_order_acquire);
+                driver_loaded && shm_ != nullptr &&
+                shm_->native_active.load(std::memory_order_acquire) != 0;
+            const bool client_native =
+                !driver_loaded && client_native_gaze_.load(std::memory_order_acquire);
+            const bool now_native = shm_native || client_native;
             if (now_native != was_native_gaze) {
                 was_native_gaze = now_native;
                 if (now_native) {
-                    FGB_INFO(kTag, "检测到 SteamVR 已有注视点数据，自动暂停 OpenVR 输出以避免冲突");
+                    const bool shm_ok =
+                        shm_ != nullptr && openvr_gaze::shm_header_valid(*shm_);
+                    const std::uint64_t native_frames =
+                        shm_ok ? shm_->native_frames.load(std::memory_order_relaxed) : 0;
+                    const std::uint64_t submitted_frames =
+                        shm_ok ? shm_->submitted_frames.load(std::memory_order_relaxed) : 0;
+                    FGB_INFO(kTag,
+                             "检测到 SteamVR 已有注视点数据（来源=%s，driver_loaded=%d，native_frames=%llu，submitted_frames=%llu），自动暂停 OpenVR 输出以避免冲突",
+                             shm_native ? "驱动侧原生眼追" : "客户端只读探测",
+                             driver_loaded ? 1 : 0,
+                             static_cast<unsigned long long>(native_frames),
+                             static_cast<unsigned long long>(submitted_frames));
                 } else {
                     FGB_INFO(kTag, "SteamVR 原生注视点已停止，恢复 OpenVR 输出资格");
                 }
@@ -402,7 +416,9 @@ OpenVrNoData OpenVrGazeSink::evaluate_gate(const OpenVrGateInputs& inputs) noexc
     if (!inputs.steamvr_running) {
         return OpenVrNoData::SteamVrNotRunning;
     }
-    if (inputs.driver_native_active || inputs.client_foveation_native) {
+    // 驱动已加载时以驱动侧 !g_in_fgb_call 拦截结果为准，忽略客户端只读探测，避免自激误判。
+    if (inputs.driver_native_active ||
+        (!inputs.driver_loaded && inputs.client_foveation_native)) {
         return OpenVrNoData::NativeGazePresent;
     }
     if (!inputs.driver_loaded) {
@@ -507,7 +523,6 @@ void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::
     // 默认关闭时的 120 Hz 热路径零锁快返：仅在首次切入关闭态时同步一次 SHM 与状态。
     if (!started_ || !enabled_flag_.load(std::memory_order_acquire)) {
         if (disabled_shm_dirty_.exchange(false, std::memory_order_acq_rel)) {
-            submitting_flag_.store(false, std::memory_order_release);
             write_disabled_shm();
             std::lock_guard<std::mutex> lock(mutex_);
             status_.enabled = config_.enabled;
@@ -561,7 +576,6 @@ void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::
 
     const OpenVrNoData gate_reason = evaluate_gate(gate);
     if (gate_reason != OpenVrNoData::None) {
-        submitting_flag_.store(false, std::memory_order_release);
         write_disabled_shm();
         std::lock_guard<std::mutex> lock(mutex_);
         status_.enabled           = cfg.enabled;
@@ -570,7 +584,8 @@ void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::
         status_.driver_registered = gate.driver_registered;
         status_.driver_loaded     = gate.driver_loaded;
         status_.hmd_attached      = gate.hmd_attached;
-        status_.native_gaze       = gate.driver_native_active || gate.client_foveation_native;
+        status_.native_gaze       = gate.driver_native_active ||
+                                    (!gate.driver_loaded && gate.client_foveation_native);
         status_.driver_submitted  = driver_sent;
         status_.reason            = gate_reason;
         return;
@@ -586,7 +601,6 @@ void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::
     openvr_gaze::EngineToDriver payload{};
     OpenVrNoData data_reason = OpenVrNoData::NoGaze;
     if (!build_payload(gaze, now_ns, cfg, payload, data_reason)) {
-        submitting_flag_.store(false, std::memory_order_release);
         write_disabled_shm();
         std::lock_guard<std::mutex> lock(mutex_);
         status_.enabled           = cfg.enabled;
@@ -604,7 +618,6 @@ void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::
     payload.publish_qpc = now_qpc;
     if (shm_ != nullptr) {
         openvr_gaze::write_engine(*shm_, payload);
-        submitting_flag_.store(true, std::memory_order_release);
         std::lock_guard<std::mutex> lock(mutex_);
         ++stats_.messages;
         stats_.bytes += sizeof(payload);
@@ -619,7 +632,6 @@ void OpenVrGazeSink::submit(const FaceFrame& frame, const GazeState& gaze, std::
         status_.driver_submitted  = driver_sent;
         status_.reason            = OpenVrNoData::None;
     } else {
-        submitting_flag_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> lock(mutex_);
         ++stats_.errors;
         status_.errors = stats_.errors;

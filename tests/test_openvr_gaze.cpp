@@ -74,6 +74,15 @@ FGB_TEST(openvr_gaze_gate_states) {
 
     g.hmd_attached = true;
     FGB_CHECK(OpenVrGazeSink::evaluate_gate(g) == OpenVrNoData::None);
+
+    // 驱动已加载时忽略客户端只读 foveation 探测，避免停发/短暂无数据后自激误判
+    g.driver_native_active    = false;
+    g.client_foveation_native = true;
+    FGB_CHECK(OpenVrGazeSink::evaluate_gate(g) == OpenVrNoData::None);
+
+    // 驱动已加载且驱动侧拦截到原生帧时仍然退让
+    g.driver_native_active = true;
+    FGB_CHECK(OpenVrGazeSink::evaluate_gate(g) == OpenVrNoData::NativeGazePresent);
 }
 
 FGB_TEST(openvr_gaze_build_payload_direction_and_stale) {
