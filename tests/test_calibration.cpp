@@ -917,6 +917,7 @@ FGB_TEST(calibration_linkages_default_off_and_roundtrip) {
     CalibrationProfile modified = profile;
     modified.link_puff_no_jaw_open = true;
     modified.link_blink_no_wide    = true;
+    modified.link_open_to_wide     = true;
     FGB_CHECK(modified != profile);
 
     const std::string path = temp_path("unit_calib_linkages.ini");
@@ -926,6 +927,7 @@ FGB_TEST(calibration_linkages_default_off_and_roundtrip) {
     FGB_CHECK(loaded == modified);
     FGB_CHECK(loaded.link_puff_no_jaw_open);
     FGB_CHECK(loaded.link_blink_no_wide);
+    FGB_CHECK(loaded.link_open_to_wide);
     FGB_CHECK(!loaded.link_press_no_jaw_open);
     FGB_CHECK(!loaded.link_jaw_open_no_closed);
     FGB_CHECK(!loaded.link_pucker_no_smile);
@@ -1001,6 +1003,48 @@ FGB_TEST(calibration_linkages_suppress_and_couple_as_expected) {
         FGB_CHECK_NEAR(frame.shapes[index_of(Shape::JawOpen)], 0.36f, 1e-5f);
         FGB_CHECK_NEAR(frame.shapes[index_of(Shape::EyeWideLeft)], 0.0f, 1e-5f);
         FGB_CHECK_NEAR(frame.shapes[index_of(Shape::EyeWideRight)], 0.6f, 1e-5f);
+    }
+
+    // 4. 睁眼联动睁大眼（open_to_wide）：openness <= 0.75 不动，> 0.75 补足，且与 blink_no_wide 互不干扰
+    {
+        CalibrationProfile profile;
+        profile.link_blink_no_wide = true;
+        profile.link_open_to_wide  = true;
+        CalibrationApplier applier(profile);
+
+        FaceFrame low = FaceFrame::neutral();
+        low.eyes.left.valid     = true;
+        low.eyes.left.openness  = 0.75f;
+        low.eyes.right.valid    = true;
+        low.eyes.right.openness = 0.0f;
+        low.shapes[index_of(Shape::EyeWideRight)] = 0.5f;
+        applier.process(low);
+        FGB_CHECK_NEAR(low.shapes[index_of(Shape::EyeWideLeft)], 0.0f, 1e-5f);
+        FGB_CHECK_NEAR(low.shapes[index_of(Shape::EyeWideRight)], 0.0f, 1e-5f);
+
+        FaceFrame mid = FaceFrame::neutral();
+        mid.eyes.left.valid     = true;
+        mid.eyes.left.openness  = 0.875f;
+        mid.eyes.right.valid    = true;
+        mid.eyes.right.openness = 1.0f;
+        applier.process(mid);
+        FGB_CHECK(mid.has_channel(channel::kExpression));
+        FGB_CHECK(mid.shapeValid[index_of(Shape::EyeWideLeft)] == 1);
+        FGB_CHECK(mid.shapeValid[index_of(Shape::EyeWideRight)] == 1);
+        FGB_CHECK_NEAR(mid.shapes[index_of(Shape::EyeWideLeft)], 0.5f, 1e-5f);
+        FGB_CHECK_NEAR(mid.shapes[index_of(Shape::EyeWideRight)], 1.0f, 1e-5f);
+        // 验证 v2/EyeLid = openness * 0.75 + EyeWide * 0.25 达到满量程 1.0
+        const float lid_r = mid.eyes.right.openness * 0.75f +
+                            mid.shapes[index_of(Shape::EyeWideRight)] * 0.25f;
+        FGB_CHECK_NEAR(lid_r, 1.0f, 1e-5f);
+
+        // 已有更高的真实 EyeWide 时保留原值，不被压低
+        FaceFrame real_wide = FaceFrame::neutral();
+        real_wide.eyes.left.valid    = true;
+        real_wide.eyes.left.openness = 0.80f; // derived = 0.2
+        real_wide.set_shape(Shape::EyeWideLeft, 0.9f);
+        applier.process(real_wide);
+        FGB_CHECK_NEAR(real_wide.shapes[index_of(Shape::EyeWideLeft)], 0.9f, 1e-5f);
     }
 }
 

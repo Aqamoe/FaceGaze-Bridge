@@ -987,3 +987,138 @@ FGB_TEST(merge_empty_attribute_source_list_falls_back) {
     FGB_CHECK(merged.eyes.left.opennessValid);
     FGB_CHECK_NEAR(merged.eyes.left.openness, 0.35, 1e-5);
 }
+
+FGB_TEST(merge_explicit_upper_face_overrides_zero_filled_lip_source) {
+    // 模拟 HTC 小方块（SRanipal Lip）+ Vive Pro Eye：
+    // 下脸源声明 kExpression 且把 shapes[0..11] 全填 0.0f 并置 shapeValid=1；
+    // 眼追源带 EyeWide/EyeSquint/Brow* 与 eyes。
+    FakeSource lip{"lip"};
+    FakeSource eye{"eye"};
+
+    SourceMerger merger;
+    MergePolicy policy;
+    policy.expression_source       = "lip";
+    policy.upper_expression_source = "eye";
+    policy.eye_source              = "eye";
+    merger.set_policy(policy);
+    merger.add(&lip);
+    merger.add(&eye);
+
+    FaceFrame lip_frame = FaceFrame::neutral();
+    for (std::size_t i = 0; i < kUpperFaceShapeCount; ++i) {
+        lip_frame.shapes[i]     = 0.0f;
+        lip_frame.shapeValid[i] = 1;
+    }
+    lip_frame.set_shape(Shape::JawOpen, 0.72f);
+    lip_frame.add_channel(channel::kExpression);
+    lip_frame.captureTsNs = 1000;
+
+    FaceFrame eye_frame = eyes_pair_frame(0.85f, 0.90f, 5.0f, 5.0f);
+    eye_frame.set_shape(Shape::EyeWideLeft, 0.65f);
+    eye_frame.set_shape(Shape::EyeSquintRight, 0.40f);
+    eye_frame.set_shape(Shape::BrowInnerUpLeft, 0.55f);
+    eye_frame.captureTsNs = 2000;
+
+    lip.push(lip_frame);
+    eye.push(eye_frame);
+
+    FaceFrame merged;
+    FGB_CHECK(merger.poll(10'000'000ULL, merged));
+    FGB_CHECK(merged.has_channel(channel::kExpression));
+    FGB_CHECK(merged.has_channel(channel::kEyes));
+    FGB_CHECK_NEAR(merged.shape(Shape::JawOpen), 0.72, 1e-5);
+    FGB_CHECK_NEAR(merged.shape(Shape::EyeWideLeft), 0.65, 1e-5);
+    FGB_CHECK_NEAR(merged.shape(Shape::EyeSquintRight), 0.40, 1e-5);
+    FGB_CHECK_NEAR(merged.shape(Shape::BrowInnerUpLeft), 0.55, 1e-5);
+    FGB_CHECK_NEAR(merged.eyes.left.openness, 0.85, 1e-5);
+    // 混合来源：整通道 source 记为未知，时间戳取两者最大值
+    FGB_CHECK(merged.channelStamps[channel::index(channel::kExpression)].source == kInvalidSource);
+    FGB_CHECK(merged.channelStamps[channel::index(channel::kExpression)].captureTsNs == 2000);
+
+    const auto reports = merger.report(10'000'000ULL);
+    FGB_CHECK(reports.size() == 2);
+    FGB_CHECK(reports[0].used_expression);
+    FGB_CHECK(!reports[0].used_upper_expression);
+    FGB_CHECK(!reports[1].used_expression);
+    FGB_CHECK(reports[1].used_upper_expression);
+    FGB_CHECK(reports[1].provides_upper_expression);
+}
+
+FGB_TEST(merge_auto_fills_upper_face_from_eye_source_when_missing) {
+    // 下脸源只填 shapes[12..87]（shapeValid[0..11]==0）；
+    // 眼追源不声明 kExpression，但带有有效的 shapes[0..11]。
+    FakeSource lip{"lip"};
+    FakeSource eye{"eye"};
+
+    SourceMerger merger;
+    merger.add(&lip);
+    merger.add(&eye);
+
+    FaceFrame lip_frame = FaceFrame::neutral();
+    lip_frame.set_shape(Shape::JawOpen, 0.5f);
+    lip_frame.add_channel(channel::kExpression);
+    lip_frame.captureTsNs = 1500;
+
+    FaceFrame eye_frame = eyes_pair_frame(0.95f, 0.95f, 0.0f, 0.0f);
+    eye_frame.set_shape(Shape::EyeWideRight, 0.8f);
+    eye_frame.set_shape(Shape::BrowOuterUpRight, 0.3f);
+    eye_frame.channelStamps[channel::index(channel::kExpression)].captureTsNs = 2500;
+    // 模拟 FGB_CAP_EYES 附带上半脸：不置 kExpression
+    lip.push(lip_frame);
+    eye.push(eye_frame);
+
+    FaceFrame merged;
+    FGB_CHECK(merger.poll(10'000'000ULL, merged));
+    FGB_CHECK(merged.has_channel(channel::kExpression));
+    FGB_CHECK_NEAR(merged.shape(Shape::JawOpen), 0.5, 1e-5);
+    FGB_CHECK_NEAR(merged.shape(Shape::EyeWideRight), 0.8, 1e-5);
+    FGB_CHECK_NEAR(merged.shape(Shape::BrowOuterUpRight), 0.3, 1e-5);
+    FGB_CHECK(merged.channelStamps[channel::index(channel::kExpression)].captureTsNs == 2500);
+}
+
+FGB_TEST(merge_auto_keeps_expression_upper_face_for_compatibility) {
+    // 自动模式下，若主表情源自身带有效上半脸，仍完全以主表情源为准（兼容 VMC+VRCFT）。
+    FakeSource vmc{"vmc"};
+    FakeSource eye{"eye"};
+
+    SourceMerger merger;
+    merger.add(&vmc);
+    merger.add(&eye);
+
+    FaceFrame vmc_frame = FaceFrame::neutral();
+    vmc_frame.set_shape(Shape::JawOpen, 0.4f);
+    vmc_frame.set_shape(Shape::BrowInnerUpLeft, 0.7f);
+    vmc_frame.add_channel(channel::kExpression);
+
+    FaceFrame eye_frame = eyes_pair_frame(0.9f, 0.9f, 0.0f, 0.0f);
+    eye_frame.set_shape(Shape::BrowInnerUpLeft, 0.1f);
+    eye_frame.add_channel(channel::kExpression);
+
+    vmc.push(vmc_frame);
+    eye.push(eye_frame);
+
+    FaceFrame merged;
+    FGB_CHECK(merger.poll(10'000'000ULL, merged));
+    FGB_CHECK_NEAR(merged.shape(Shape::BrowInnerUpLeft), 0.7, 1e-5);
+    FGB_CHECK_NEAR(merged.shape(Shape::JawOpen), 0.4, 1e-5);
+}
+
+FGB_TEST(merge_upper_face_alone_enables_expression_channel) {
+    // 无下脸源时，仅眼追源提供上半脸形状也要置 kExpression 并输出 shapes[0..11]。
+    FakeSource eye{"eye"};
+
+    SourceMerger merger;
+    merger.add(&eye);
+
+    FaceFrame eye_frame = eyes_pair_frame(0.9f, 0.9f, 0.0f, 0.0f);
+    eye_frame.set_shape(Shape::EyeWideLeft, 0.6f);
+    eye_frame.captureTsNs = 3000;
+    eye.push(eye_frame);
+
+    FaceFrame merged;
+    FGB_CHECK(merger.poll(10'000'000ULL, merged));
+    FGB_CHECK(merged.has_channel(channel::kExpression));
+    FGB_CHECK_NEAR(merged.shape(Shape::EyeWideLeft), 0.6, 1e-5);
+    FGB_CHECK(merged.shapeValid[index_of(Shape::EyeWideLeft)] == 1);
+    FGB_CHECK(merged.shapeValid[index_of(Shape::JawOpen)] == 0);
+}

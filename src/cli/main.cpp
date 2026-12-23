@@ -122,6 +122,7 @@ void print_usage() {
                  "                          left/right-gaze、vergence\n"
                  "  --attr-fuse              属性列表里有多个新鲜源时按置信度加权平均\n"
                  "  --expression-source <名> 指定表情来自哪个源（默认自动）\n"
+                 "  --upper-expression-source <名> 上半脸（眼周/眉）表情来源（默认自动）\n"
                  "  --head-source <名>      指定头姿来自哪个源（默认自动）\n"
                  "  --stale-ms <毫秒>       同时设置所有通道的过期阈值\n"
                  "  --expression-stale-ms <毫秒> 表情过期阈值 (默认 500)\n"
@@ -440,6 +441,7 @@ int cmd_run(int argc, char** argv) {
     // --module-id 同样可重复，按 vrcft 出现的顺序配对（两个模块各喂一路时用）
     std::vector<std::string> module_ids;
     std::string merge_expression_source;
+    std::string merge_upper_expression_source;
     std::string merge_eye_source;
     std::string merge_eye_left_source;
     std::string merge_eye_right_source;
@@ -613,6 +615,8 @@ int cmd_run(int argc, char** argv) {
             }
         } else if (arg == "--expression-source") {
             merge_expression_source = std::string{next_value(arg)};
+        } else if (arg == "--upper-expression-source") {
+            merge_upper_expression_source = std::string{next_value(arg)};
         } else if (arg == "--head-source") {
             merge_head_source = std::string{next_value(arg)};
         } else if (arg == "--stale-ms") {
@@ -1389,6 +1393,10 @@ int cmd_run(int argc, char** argv) {
             if (merge_expression_source.empty()) {
                 merge_expression_source = resolve_role(module_registry->roles().expression);
             }
+            if (merge_upper_expression_source.empty()) {
+                merge_upper_expression_source =
+                    resolve_role(module_registry->roles().upper_expression);
+            }
             if (merge_eye_source.empty()) {
                 merge_eye_source = resolve_role(module_registry->roles().eyes);
             }
@@ -1401,8 +1409,9 @@ int cmd_run(int argc, char** argv) {
         }
 
         fgb::MergePolicy merge_policy;
-        merge_policy.expression_source = merge_expression_source;
-        merge_policy.eye_source        = merge_eye_source;
+        merge_policy.expression_source       = merge_expression_source;
+        merge_policy.upper_expression_source = merge_upper_expression_source;
+        merge_policy.eye_source              = merge_eye_source;
         merge_policy.eye_left_source   = merge_eye_left_source;
         merge_policy.eye_right_source  = merge_eye_right_source;
         merge_policy.gaze_source       = merge_gaze_source;
@@ -1431,13 +1440,13 @@ int cmd_run(int argc, char** argv) {
         const std::string gaze_right_name = name_or_auto(
             merge_gaze_right_source.empty() ? merge_gaze_source : merge_gaze_right_source);
         FGB_INFO("cli",
-                 "输入源：%s（表情=%s 眼追=%s/%s 注视=%s/%s 头姿=%s，头像注视=%s，"
+                 "输入源：%s（表情=%s 上半脸=%s 眼追=%s/%s 注视=%s/%s 头姿=%s，头像注视=%s，"
                  "过期 %d/%d/%d/%d ms）",
                  join_names(source_names).c_str(), name_or_auto(merge_expression_source).c_str(),
-                 eye_left_name.c_str(), eye_right_name.c_str(), gaze_left_name.c_str(),
-                 gaze_right_name.c_str(), name_or_auto(merge_head_source).c_str(),
-                 avatar_eye_from_gaze ? "gaze" : "eyes", expression_stale_ms, eye_stale_ms,
-                 gaze_stale_ms, head_stale_ms);
+                 name_or_auto(merge_upper_expression_source).c_str(), eye_left_name.c_str(),
+                 eye_right_name.c_str(), gaze_left_name.c_str(), gaze_right_name.c_str(),
+                 name_or_auto(merge_head_source).c_str(), avatar_eye_from_gaze ? "gaze" : "eyes",
+                 expression_stale_ms, eye_stale_ms, gaze_stale_ms, head_stale_ms);
         if (!attribute_sources.empty()) {
             FGB_INFO("cli", "逐属性源：%zu 组（%s，见 --attr-source）", attribute_sources.size(),
                      attr_fuse ? "多源加权" : "首个可用");

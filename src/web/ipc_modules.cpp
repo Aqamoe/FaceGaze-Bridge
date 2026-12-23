@@ -130,6 +130,7 @@ void IpcServer::build_modules(std::string& out) {
     writer.key("roles").obj_begin();
     const vrcft::ModuleRoles roles = registry != nullptr ? registry->roles() : vrcft::ModuleRoles{};
     writer.key("expression").str(roles.expression);
+    writer.key("upper_expression").str(roles.upper_expression);
     writer.key("eyes").str(roles.eyes);
     writer.key("gaze").str(roles.gaze);
     writer.key("head").str(roles.head);

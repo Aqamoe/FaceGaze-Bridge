@@ -201,6 +201,10 @@ const FgbModule* fgb_module_query_v2(uint32_t host_abi_version) {
 > **眼睛拆开给是合法的**。只给 openness（PICO 互联那类独立眼动链路）就声明
 > `EYES` 并只置 `FGB_ATTR_*_OPENNESS`，不会驱动渲染注视；只给注视点就声明 `GAZE`，
 > 不会碰头像的睁眼度。这正是 v2 相对 v1 的核心差别（v1 的 `EYE` 要求整眼原子）。
+>
+> 此外，仅声明 `FGB_CAP_EYES` 的眼追模块允许通过 `FGB_ATTR_EXPRESSION` 附带上半脸
+> 形状（`EyeSquint*` / `EyeWide*` / `Brow*`，索引 `0..11`）而无需声明 `FGB_CAP_EXPRESSION`；
+> 宿主会读取这些上半脸形状供合并器与下半脸面捕模块拼接，且不会让它抢占主 `Expression` 通道。
 
 ## 6. 眼睛与注视怎么填
 

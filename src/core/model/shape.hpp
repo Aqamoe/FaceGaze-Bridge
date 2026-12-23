@@ -149,6 +149,13 @@ inline constexpr const char* kShapeNames[kShapeCount] = {
 
 constexpr std::size_t index_of(Shape s) noexcept { return static_cast<std::size_t>(s); }
 
+// 上半脸形状区间：[0, kUpperFaceShapeCount) —— 4 个眼型（EyeSquint/EyeWide）+ 8 个眉毛（Brow*）。
+inline constexpr std::size_t kUpperFaceShapeCount = index_of(Shape::BrowOuterUpLeft) + 1;
+static_assert(kUpperFaceShapeCount == 12, "上半脸形状区必须是 4 个眼型 + 8 个眉毛");
+constexpr bool is_upper_face_shape(std::size_t index) noexcept {
+    return index < kUpperFaceShapeCount;
+}
+
 constexpr bool is_valid(Shape s) noexcept { return index_of(s) < kShapeCount; }
 
 inline std::string_view shape_name(Shape s) noexcept {

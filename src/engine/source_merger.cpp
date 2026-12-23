@@ -63,8 +63,9 @@ void SourceMerger::rebuild_plan() {
         return out;
     };
 
-    explicit_expr_ = collect_name(policy_.expression_source);
-    explicit_eye_  = collect_name(policy_.eye_source);
+    explicit_expr_       = collect_name(policy_.expression_source);
+    explicit_upper_expr_ = collect_name(policy_.upper_expression_source);
+    explicit_eye_        = collect_name(policy_.eye_source);
     explicit_eye_left_ =
         collect_name(policy_.eye_left_source.empty() ? policy_.eye_source : policy_.eye_left_source);
     explicit_eye_right_ = collect_name(
@@ -132,6 +133,18 @@ bool SourceMerger::provides_expression(const Slot& slot) const noexcept {
     return slot.last.has_channel(channel::kExpression);
 }
 
+bool SourceMerger::provides_upper_expression(const Slot& slot) const noexcept {
+    if (!slot.has_frame) {
+        return false;
+    }
+    for (std::size_t i = 0; i < kUpperFaceShapeCount; ++i) {
+        if (slot.last.shapeValid[i] != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool SourceMerger::provides_eyes(const Slot& slot) const noexcept {
     return slot.last.has_channel(channel::kEyes);
 }
@@ -192,6 +205,53 @@ int SourceMerger::pick_for(int channel, const IndexList& explicit_slots,
             continue;
         }
         if (fresh(slot, now_ns, stale_ns) && provides(slot)) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+int SourceMerger::pick_upper_expression(int expr_idx, int eye_left, int eye_right,
+                                        std::uint64_t now_ns) const noexcept {
+    const std::uint64_t stale_ns = policy_.expression_stale_ns;
+
+    // 1. 显式指定优先：即使下脸源把 shapes[0..11] 填成 0 且 shapeValid=1，也能干净覆盖上半脸
+    for (std::size_t k = 0; k < explicit_upper_expr_.count; ++k) {
+        const int idx = explicit_upper_expr_.items[k];
+        if (idx < 0 || static_cast<std::size_t>(idx) >= slots_.size()) {
+            continue;
+        }
+        const Slot& slot = slots_[static_cast<std::size_t>(idx)];
+        if (slot.source != nullptr && fresh(slot, now_ns, stale_ns) &&
+            provides_upper_expression(slot)) {
+            return idx;
+        }
+    }
+
+    // 2. 自动模式下，若表情源自身带有效上半脸则继续用表情源（兼容 VMC+VRCFT 等现有组合）
+    if (expr_idx >= 0 && static_cast<std::size_t>(expr_idx) < slots_.size() &&
+        provides_upper_expression(slots_[static_cast<std::size_t>(expr_idx)])) {
+        return expr_idx;
+    }
+
+    // 3. 表情源没有上半脸时，优先从当前选中的眼追源补齐
+    for (const int idx : {eye_left, eye_right}) {
+        if (idx >= 0 && static_cast<std::size_t>(idx) < slots_.size()) {
+            const Slot& slot = slots_[static_cast<std::size_t>(idx)];
+            if (slot.source != nullptr && fresh(slot, now_ns, stale_ns) &&
+                provides_upper_expression(slot)) {
+                return idx;
+            }
+        }
+    }
+
+    // 4. 再按注册顺序回退到第一个新鲜且提供上半脸形状的源
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        const Slot& slot = slots_[i];
+        if (slot.source == nullptr) {
+            continue;
+        }
+        if (fresh(slot, now_ns, stale_ns) && provides_upper_expression(slot)) {
             return static_cast<int>(i);
         }
     }
@@ -284,17 +344,20 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
         return false;
     }
 
-    const int expr = pick(kExpression, now_ns);
-    const int eye_left  = pick_eye_side(false, now_ns);
-    const int eye_right = pick_eye_side(true, now_ns);
+    const int expr       = pick(kExpression, now_ns);
+    const int eye_left   = pick_eye_side(false, now_ns);
+    const int eye_right  = pick_eye_side(true, now_ns);
     const int gaze_left  = pick_gaze_side(false, now_ns);
     const int gaze_right = pick_gaze_side(true, now_ns);
-    const int head = pick(kHead, now_ns);
-    const int eyes = eye_left >= 0 ? eye_left : eye_right;
-    const int gaze = gaze_left >= 0 ? gaze_left : gaze_right;
+    const int head       = pick(kHead, now_ns);
+    const int upper_expr = pick_upper_expression(expr, eye_left, eye_right, now_ns);
+    const int eyes       = eye_left >= 0 ? eye_left : eye_right;
+    const int gaze       = gaze_left >= 0 ? gaze_left : gaze_right;
 
     // 以"提供表情的源"为基底：它通常字段最全（含时间戳、置信度）
-    const int base   = expr >= 0 ? expr : (eyes >= 0 ? eyes : (gaze >= 0 ? gaze : head));
+    const int base = expr >= 0 ? expr
+                               : (upper_expr >= 0 ? upper_expr
+                                                  : (eyes >= 0 ? eyes : (gaze >= 0 ? gaze : head)));
     FaceFrame merged = base >= 0 ? slots_[static_cast<std::size_t>(base)].last
                                  : FaceFrame::neutral();
 
@@ -305,21 +368,61 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
         }
     };
 
+    // 逐通道记录"谁供的、什么时候捕获的"。gaze 允许带自己的捕获时间，
+    // 它通常比整帧时间戳更接近设备出数据的时刻。
+    auto capture_ts_of = [this](int index, int channel) -> std::uint64_t {
+        if (index < 0) {
+            return 0;
+        }
+        const FaceFrame& frame = slots_[static_cast<std::size_t>(index)].last;
+        if (channel == kGaze && frame.gaze.captureTsNs != 0) {
+            return frame.gaze.captureTsNs;
+        }
+        // v2 模块按属性/通道给了时间戳时保留它；v1 帧没有就回到整帧时间戳。
+        const auto& stamp = frame.channelStamps[static_cast<std::size_t>(channel)];
+        return stamp.captureTsNs != 0 ? stamp.captureTsNs : frame.captureTsNs;
+    };
+
     // 通道声明也跟着通道走：清掉某一路时，channels 位必须一起清，
     // 否则下游（以及下一级合并）会以为这一帧还带着它
     merged.channels = 0;
     merged.channelStamps.fill(ChannelStamp{});
 
-    if (expr >= 0) {
-        mark(expr);
-        if (expr != base) {
-            merged.shapes     = slots_[static_cast<std::size_t>(expr)].last.shapes;
-            merged.shapeValid = slots_[static_cast<std::size_t>(expr)].last.shapeValid;
+    merged.shapes.fill(0.0f);
+    merged.shapeValid.fill(0);
+    if (expr >= 0 || upper_expr >= 0) {
+        SourceId expr_source  = kInvalidSource;
+        std::uint64_t expr_ts = 0;
+        if (expr >= 0) {
+            mark(expr);
+            const FaceFrame& src = slots_[static_cast<std::size_t>(expr)].last;
+            for (std::size_t i = kUpperFaceShapeCount; i < kShapeCount; ++i) {
+                merged.shapes[i]     = src.shapes[i];
+                merged.shapeValid[i] = src.shapeValid[i];
+            }
+            expr_ts     = std::max(expr_ts, capture_ts_of(expr, kExpression));
+            expr_source = static_cast<SourceId>(expr + 1);
         }
+        if (upper_expr >= 0) {
+            mark(upper_expr);
+            const FaceFrame& src = slots_[static_cast<std::size_t>(upper_expr)].last;
+            for (std::size_t i = 0; i < kUpperFaceShapeCount; ++i) {
+                merged.shapes[i]     = src.shapes[i];
+                merged.shapeValid[i] = src.shapeValid[i];
+            }
+            expr_ts                     = std::max(expr_ts, capture_ts_of(upper_expr, kExpression));
+            const SourceId upper_source = static_cast<SourceId>(upper_expr + 1);
+            if (expr_source == kInvalidSource) {
+                expr_source = upper_source;
+            } else if (expr_source != upper_source) {
+                expr_source = kInvalidSource; // 上下半脸来自不同源：混合来源
+            }
+        }
+        ChannelStamp& expr_stamp = merged.channelStamps[channel::index(channel::kExpression)];
+        expr_stamp.source        = expr_source;
+        expr_stamp.captureTsNs   = expr_ts;
         merged.add_channel(channel::kExpression);
     } else {
-        merged.shapes.fill(0.0f);
-        merged.shapeValid.fill(0);
         merged.clear_channel(channel::kExpression);
     }
 
@@ -722,27 +825,12 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
         merged.clear_channel(channel::kHead);
     }
 
-    // 逐通道记录"谁供的、什么时候捕获的"。gaze 允许带自己的捕获时间，
-    // 它通常比整帧时间戳更接近设备出数据的时刻。
-    auto capture_ts_of = [this](int index, int channel) -> std::uint64_t {
-        if (index < 0) {
-            return 0;
-        }
-        const FaceFrame& frame = slots_[static_cast<std::size_t>(index)].last;
-        if (channel == kGaze && frame.gaze.captureTsNs != 0) {
-            return frame.gaze.captureTsNs;
-        }
-        // v2 模块按属性/通道给了时间戳时保留它；v1 帧没有就回到整帧时间戳。
-        const auto& stamp = frame.channelStamps[static_cast<std::size_t>(channel)];
-        return stamp.captureTsNs != 0 ? stamp.captureTsNs : frame.captureTsNs;
-    };
     auto stamp = [&merged, &capture_ts_of](int index, std::uint8_t mask, int channel) {
         ChannelStamp& entry      = merged.channelStamps[channel::index(mask)];
         entry.source             = index >= 0 ? static_cast<SourceId>(index + 1) : kInvalidSource;
         entry.captureTsNs        = capture_ts_of(index, channel);
     };
-    stamp(expr, channel::kExpression, kExpression);
-    // eyes/gaze 的通道级时间戳已经按左右侧取最大值，不能再被单侧覆盖。
+    // expression/eyes/gaze 的通道级时间戳和来源已按分片/左右侧处理完毕，这里只补 head。
     stamp(head, channel::kHead, kHead);
 
     std::uint64_t capture_ts = 0;
@@ -758,14 +846,15 @@ bool SourceMerger::poll(std::uint64_t now_ns, FaceFrame& out) {
 }
 
 std::vector<SourceReport> SourceMerger::report(std::uint64_t now_ns) const {
-    const int expr = pick(kExpression, now_ns);
-    const int eyes = pick(kEyes, now_ns);
-    const int gaze = pick(kGaze, now_ns);
-    const int head = pick(kHead, now_ns);
+    const int expr       = pick(kExpression, now_ns);
+    const int eyes       = pick(kEyes, now_ns);
+    const int gaze       = pick(kGaze, now_ns);
+    const int head       = pick(kHead, now_ns);
     const int eye_left   = pick_eye_side(false, now_ns);
     const int eye_right  = pick_eye_side(true, now_ns);
     const int gaze_left  = pick_gaze_side(false, now_ns);
     const int gaze_right = pick_gaze_side(true, now_ns);
+    const int upper_expr = pick_upper_expression(expr, eye_left, eye_right, now_ns);
 
     std::vector<SourceReport> out;
     out.reserve(slots_.size());
@@ -776,19 +865,21 @@ std::vector<SourceReport> SourceMerger::report(std::uint64_t now_ns) const {
         report.frames    = slot.frames;
         report.age_ns    = slot.has_frame && now_ns >= slot.updated_ns ? now_ns - slot.updated_ns : 0;
         // fresh 是"该源当前能不能用"，取最宽松的面捕阈值；逐通道的新鲜度由 used_* 体现。
-        report.fresh               = fresh(slot, now_ns, policy_.expression_stale_ns);
-        report.provides_expression = slot.has_frame && provides_expression(slot);
-        report.provides_eyes       = slot.has_frame && provides_eyes(slot);
-        report.provides_gaze       = slot.has_frame && provides_gaze(slot);
-        report.provides_head       = slot.has_frame && provides_head(slot);
-        report.used_expression     = expr == static_cast<int>(i);
-        report.used_eyes           = eyes == static_cast<int>(i);
-        report.used_gaze           = gaze == static_cast<int>(i);
-        report.used_head           = head == static_cast<int>(i);
-        report.used_eyes_left      = eye_left == static_cast<int>(i);
-        report.used_eyes_right     = eye_right == static_cast<int>(i);
-        report.used_gaze_left      = gaze_left == static_cast<int>(i);
-        report.used_gaze_right     = gaze_right == static_cast<int>(i);
+        report.fresh                     = fresh(slot, now_ns, policy_.expression_stale_ns);
+        report.provides_expression       = slot.has_frame && provides_expression(slot);
+        report.provides_upper_expression = slot.has_frame && provides_upper_expression(slot);
+        report.provides_eyes             = slot.has_frame && provides_eyes(slot);
+        report.provides_gaze             = slot.has_frame && provides_gaze(slot);
+        report.provides_head             = slot.has_frame && provides_head(slot);
+        report.used_expression           = expr == static_cast<int>(i);
+        report.used_upper_expression     = upper_expr == static_cast<int>(i);
+        report.used_eyes                 = eyes == static_cast<int>(i);
+        report.used_gaze                 = gaze == static_cast<int>(i);
+        report.used_head                 = head == static_cast<int>(i);
+        report.used_eyes_left            = eye_left == static_cast<int>(i);
+        report.used_eyes_right           = eye_right == static_cast<int>(i);
+        report.used_gaze_left            = gaze_left == static_cast<int>(i);
+        report.used_gaze_right           = gaze_right == static_cast<int>(i);
         out.push_back(std::move(report));
     }
     return out;

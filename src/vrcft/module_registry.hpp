@@ -74,6 +74,7 @@ struct ModuleInstance {
 
 struct ModuleRoles {
     std::string expression;
+    std::string upper_expression;
     std::string eyes;
     std::string gaze;
     std::string head;

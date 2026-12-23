@@ -20,8 +20,10 @@ const CAP_EXPRESSION = 0x2;
 const CAP_HEAD = 0x4;
 const CAP_GAZE = 0x8;
 const ROLE_KEYS = ["expression", "eyes", "gaze", "head"];
+const ROLE_SELECT_KEYS = ["expression", "upper_expression", "eyes", "gaze", "head"];
 const ROLE_CAPS = {
   expression: CAP_EXPRESSION,
+  upper_expression: CAP_EXPRESSION | CAP_EYES,
   eyes: CAP_EYES,
   gaze: CAP_GAZE,
   head: CAP_HEAD,
@@ -1361,7 +1363,7 @@ function render_instance_section(data) {
 
   const roles = data.roles || {};
   grid.textContent = "";
-  for (const role of ROLE_KEYS) {
+  for (const role of ROLE_SELECT_KEYS) {
     const row = el("div", "role-row");
     row.append(el("span", "role-label", t(`role.${role}`)));
     const select = document.createElement("select");
@@ -1369,7 +1371,9 @@ function render_instance_section(data) {
     select.dataset.role = role;
     const auto = document.createElement("option");
     auto.value = "";
-    auto.textContent = t("modules.roles.auto");
+    auto.textContent = role === "upper_expression"
+      ? t("modules.roles.auto_upper")
+      : t("modules.roles.auto");
     select.append(auto);
 
     const values = role_options(role);
@@ -1390,7 +1394,7 @@ function render_instance_section(data) {
     select.value = saved;
     select.addEventListener("change", () => {
       const payload = { type: "set_module_roles" };
-      for (const key of ROLE_KEYS) {
+      for (const key of ROLE_SELECT_KEYS) {
         const node = grid.querySelector(`.role-select[data-role="${key}"]`);
         payload[key] = node ? node.value : "";
       }

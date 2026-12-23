@@ -1442,10 +1442,15 @@ function update_eyelid_live(eye, out) {
   const in_l = cal_clamp(mid + half);
   const in_r = cal_clamp(mid - half);
 
-  const wide_l = wide_at(state.cal_wide_index);
-  const wide_r = wide_at(state.cal_wide_index_r);
+  let wide_l = wide_at(state.cal_wide_index);
+  let wide_r = wide_at(state.cal_wide_index_r);
   const norm_l = norm(in_l);
   const norm_r = norm(in_r);
+  const open_to_wide = $("cal-link-open-to-wide");
+  if (open_to_wide && open_to_wide.checked) {
+    wide_l = Math.max(wide_l, cal_clamp((norm_l - 0.75) / 0.25));
+    wide_r = Math.max(wide_r, cal_clamp((norm_r - 0.75) / 0.25));
+  }
   const lid_l = cal_clamp(norm_l * 0.75 + wide_l * 0.25);
   const lid_r = cal_clamp(norm_r * 0.75 + wide_r * 0.25);
   // 合并参数就是后端 v2 的 EyeLid：左右各半。wink 时它必然落在中间，
@@ -2085,6 +2090,9 @@ function push_cal_linkages() {
     payload[box.dataset.linkage] = box.checked;
   }
   send(payload);
+  if (state.preview) {
+    update_eyelid_live(state.preview.eye || {}, state.preview.out || []);
+  }
 }
 
 let cal_eye_timer = null;

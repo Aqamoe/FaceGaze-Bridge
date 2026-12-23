@@ -123,6 +123,9 @@ struct CalibrationProfile {
     bool link_pucker_no_smile    = false;
     bool link_tongue_open_jaw    = false;
     bool link_blink_no_wide      = false;
+    // 纯眼追兜底：openness > 0.75 时按 (openness - 0.75) / 0.25 补足同侧 EyeWide，
+    // 解除 v2/EyeLid = openness*0.75 + EyeWide*0.25 在无 EyeWide 设备上锁死 0.75 的上限。
+    bool link_open_to_wide       = false;
 
     std::size_t active_shape_count() const noexcept;
 };

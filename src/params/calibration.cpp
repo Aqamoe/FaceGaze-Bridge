@@ -48,6 +48,7 @@ constexpr LinkageSpec kLinkageSpecs[] = {
     {"pucker_no_smile", &CalibrationProfile::link_pucker_no_smile},
     {"tongue_open_jaw", &CalibrationProfile::link_tongue_open_jaw},
     {"blink_no_wide", &CalibrationProfile::link_blink_no_wide},
+    {"open_to_wide", &CalibrationProfile::link_open_to_wide},
 };
 
 void apply_linkages(const CalibrationProfile& profile, FaceFrame& frame) noexcept {
@@ -143,6 +144,23 @@ void apply_linkages(const CalibrationProfile& profile, FaceFrame& frame) noexcep
         if (frame.eyes.right.valid) {
             scale_shape(Shape::EyeWideRight, clamp01(frame.eyes.right.openness / 0.5f));
         }
+    }
+
+    if (profile.link_open_to_wide) {
+        auto derive_wide = [&](const EyeState& eye, Shape target) noexcept {
+            if (!eye.valid) {
+                return;
+            }
+            const float derived = clamp01((eye.openness - 0.75f) / 0.25f);
+            if (derived > 0.0f) {
+                float& dst = frame.shapes[index_of(target)];
+                dst        = std::max(dst, derived);
+                frame.shapeValid[index_of(target)] = 1;
+                frame.add_channel(channel::kExpression);
+            }
+        };
+        derive_wide(frame.eyes.left, Shape::EyeWideLeft);
+        derive_wide(frame.eyes.right, Shape::EyeWideRight);
     }
 }
 

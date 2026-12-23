@@ -1287,10 +1287,12 @@ function render_sources(sources) {
         row,
         meta,
         expression: chip("expression"),
+        upper_expression: chip("upper_expression"),
         eyes: chip("eyes"),
         gaze: chip("gaze"),
         head: chip("head"),
       };
+      made.upper_expression.hidden = true;
       row.append(name, meta, chips);
       list.append(row);
       return made;
@@ -1311,6 +1313,10 @@ function render_sources(sources) {
       chip.classList.toggle("on", !!source[key]);
       chip.classList.toggle("has", !source[key] && !!source[`has_${key}`]);
     }
+    // 仅当该源只承担上半脸（未同时承担主表情通道）时显示「上半脸」芯片，保持单源视图简洁
+    const upper_only = !!source.upper_expression && !source.expression;
+    row.upper_expression.hidden = !upper_only;
+    row.upper_expression.classList.toggle("on", upper_only);
   });
 }
 

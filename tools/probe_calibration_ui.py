@@ -71,6 +71,7 @@ def build_calibration():
             "pucker_no_smile": False,
             "tongue_open_jaw": False,
             "blink_no_wide": False,
+            "open_to_wide": False,
         },
     }
 
@@ -455,7 +456,7 @@ def main():
         if stats["stepBadges"] != 2:
             failures.append(f"步骤序号 {stats['stepBadges']} != 2")
         linkages = stats.get("linkages") or []
-        if len(linkages) != 6 or any(item["checked"] or item["disabled"] for item in linkages):
+        if len(linkages) != 7 or any(item["checked"] or item["disabled"] for item in linkages):
             failures.append(f"参数联动开关数量或默认状态不对：{linkages}")
         RECEIVED.clear()
         client.evaluate("document.querySelector('#cal-link-puff-no-jaw').click()")

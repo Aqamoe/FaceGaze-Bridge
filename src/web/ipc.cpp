@@ -1418,6 +1418,7 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         } else {
             vrcft::ModuleRoles roles;
             json::field_string(text, "expression", roles.expression);
+            json::field_string(text, "upper_expression", roles.upper_expression);
             json::field_string(text, "eyes", roles.eyes);
             json::field_string(text, "gaze", roles.gaze);
             json::field_string(text, "head", roles.head);
@@ -1449,9 +1450,10 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                     }
                     return {};
                 };
-                MergePolicy policy = ctx_.engine->merge_policy();
-                policy.expression_source = resolve(saved.expression);
-                policy.eye_source        = resolve(saved.eyes);
+                MergePolicy policy             = ctx_.engine->merge_policy();
+                policy.expression_source       = resolve(saved.expression);
+                policy.upper_expression_source = resolve(saved.upper_expression);
+                policy.eye_source              = resolve(saved.eyes);
                 policy.gaze_source       = resolve(saved.gaze);
                 policy.head_source       = resolve(saved.head);
                 ctx_.engine->set_merge_policy(policy);

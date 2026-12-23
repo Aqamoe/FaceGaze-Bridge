@@ -346,6 +346,7 @@ void IpcServer::build_metrics(std::string& out) {
             writer.key("age_ms").num(static_cast<double>(report.age_ns) / 1'000'000.0);
             writer.key("fresh").boolean(report.fresh);
             writer.key("expression").boolean(report.used_expression);
+            writer.key("upper_expression").boolean(report.used_upper_expression);
             writer.key("eyes").boolean(report.used_eyes);
             writer.key("gaze").boolean(report.used_gaze);
             writer.key("head").boolean(report.used_head);
@@ -354,6 +355,7 @@ void IpcServer::build_metrics(std::string& out) {
             writer.key("gaze_left").boolean(report.used_gaze_left);
             writer.key("gaze_right").boolean(report.used_gaze_right);
             writer.key("has_expression").boolean(report.provides_expression);
+            writer.key("has_upper_expression").boolean(report.provides_upper_expression);
             writer.key("has_eyes").boolean(report.provides_eyes);
             writer.key("has_gaze").boolean(report.provides_gaze);
             writer.key("has_head").boolean(report.provides_head);

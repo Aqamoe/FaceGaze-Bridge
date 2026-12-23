@@ -885,8 +885,8 @@ def main():
     elif running.get("names") != running.get("expected_names"):
         print(f"FAIL 运行实例名字和 status.modules 对不上：{running}")
         ok = False
-    if roles.get("selects") != 4 or roles.get("roles") != ["expression", "eyes", "gaze", "head"]:
-        print(f"FAIL 角色来源没有渲染完整的四个下拉：{roles}")
+    if roles.get("selects") != 5 or roles.get("roles") != ["expression", "upper_expression", "eyes", "gaze", "head"]:
+        print(f"FAIL 角色来源没有渲染完整的五个下拉：{roles}")
         ok = False
     if any(count < 1 for count in roles.get("options", [])):
         print(f"FAIL 角色下拉没有选项（至少要有“自动”）：{roles}")

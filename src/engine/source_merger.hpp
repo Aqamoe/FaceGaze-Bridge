@@ -41,6 +41,9 @@ struct AttributeSourceList {
 struct MergePolicy {
     // 空串 = 按注册顺序自动选
     std::string expression_source;
+    // 上半脸（眼周 EyeSquint/EyeWide + 眉毛 Brow*）独立选源；空 = 自动（优先表情源自身上半脸，
+    // 否则回退到当前选中的 eye_left/eye_right 源，再按注册顺序找）。
+    std::string upper_expression_source;
     std::string eye_source;
     std::string gaze_source;
     std::string head_source;
@@ -72,14 +75,16 @@ struct SourceReport {
     std::uint64_t frames      = 0;
     std::uint64_t age_ns      = 0;
     bool fresh                = false;
-    bool provides_expression  = false;
-    bool provides_eyes        = false;
-    bool provides_gaze        = false;
-    bool provides_head        = false;
-    bool used_expression      = false;
-    bool used_eyes            = false;
-    bool used_gaze            = false;
-    bool used_head            = false;
+    bool provides_expression       = false;
+    bool provides_upper_expression = false;
+    bool provides_eyes             = false;
+    bool provides_gaze             = false;
+    bool provides_head             = false;
+    bool used_expression           = false;
+    bool used_upper_expression     = false;
+    bool used_eyes                 = false;
+    bool used_gaze                 = false;
+    bool used_head                 = false;
     bool used_eyes_left       = false;
     bool used_eyes_right      = false;
     bool used_gaze_left       = false;
@@ -149,12 +154,15 @@ private:
     void rebuild_plan();
     bool fresh(const Slot& slot, std::uint64_t now_ns, std::uint64_t stale_ns) const noexcept;
     bool provides_expression(const Slot& slot) const noexcept;
+    bool provides_upper_expression(const Slot& slot) const noexcept;
     bool provides_eyes(const Slot& slot) const noexcept;
     bool provides_gaze(const Slot& slot) const noexcept;
     bool provides_head(const Slot& slot) const noexcept;
     std::uint64_t stale_for(int channel) const noexcept;
     // 返回槽位下标，-1 表示没有可用来源
     int pick(int channel, std::uint64_t now_ns) const noexcept;
+    int pick_upper_expression(int expr_idx, int eye_left, int eye_right,
+                              std::uint64_t now_ns) const noexcept;
     int pick_for(int channel, const IndexList& explicit_slots,
                  std::uint64_t now_ns) const noexcept;
     int pick_eye_side(bool right, std::uint64_t now_ns) const noexcept;
@@ -167,6 +175,7 @@ private:
     MergePolicy policy_;
     std::vector<Slot> slots_;
     IndexList explicit_expr_{};
+    IndexList explicit_upper_expr_{};
     IndexList explicit_eye_{};
     IndexList explicit_eye_left_{};
     IndexList explicit_eye_right_{};

@@ -61,7 +61,7 @@ private:
     // 把闸门里过期的折叠小结补出来（每 tick 一次，见 ADR-0046）
     void drain_folded_logs(std::uint64_t now_ns);
     // 模块写了自己没声明的能力位时告警一次（不改数据）。
-    void check_capabilities(std::uint64_t attributes);
+    void check_capabilities(const FgbFrameSlot& slot);
     // 注视数据的两个"看着不像真的"指纹，各告警一次（不改数据）。
     void check_gaze_diagnostics(const FaceFrame& frame);
     void warn_once(bool suspicious, int& frames, bool& warned, const std::string& text);

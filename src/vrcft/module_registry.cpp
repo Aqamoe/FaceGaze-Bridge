@@ -719,6 +719,8 @@ void ModuleRegistry::load_state() {
             const std::string key = lower(entry.key);
             if (key == "expression") {
                 roles_.expression = entry.value;
+            } else if (key == "upper_expression") {
+                roles_.upper_expression = entry.value;
             } else if (key == "eyes" || key == "eye") {
                 roles_.eyes = entry.value;
             } else if (key == "gaze") {
@@ -789,10 +791,11 @@ void ModuleRegistry::save_state() const {
             }
         }
     }
-    if (!roles_.expression.empty() || !roles_.eyes.empty() || !roles_.gaze.empty() ||
-        !roles_.head.empty()) {
+    if (!roles_.expression.empty() || !roles_.upper_expression.empty() || !roles_.eyes.empty() ||
+        !roles_.gaze.empty() || !roles_.head.empty()) {
         writer.section("roles");
         writer.kv("expression", roles_.expression);
+        writer.kv("upper_expression", roles_.upper_expression);
         writer.kv("eyes", roles_.eyes);
         writer.kv("gaze", roles_.gaze);
         writer.kv("head", roles_.head);
@@ -1092,10 +1095,11 @@ bool ModuleRegistry::set_roles(const ModuleRoles& roles) {
         const ModuleInfo* module = find(value);
         return module != nullptr ? module->id : value;
     };
-    roles_.expression = normalize(roles.expression);
-    roles_.eyes       = normalize(roles.eyes);
-    roles_.gaze       = normalize(roles.gaze);
-    roles_.head       = normalize(roles.head);
+    roles_.expression       = normalize(roles.expression);
+    roles_.upper_expression = normalize(roles.upper_expression);
+    roles_.eyes             = normalize(roles.eyes);
+    roles_.gaze             = normalize(roles.gaze);
+    roles_.head             = normalize(roles.head);
     save_state();
     return true;
 }
@@ -1560,7 +1564,8 @@ bool ModuleRegistry::remove_module(std::string_view id, std::string& error) {
                                         return lower(instance.module_id) == removed;
                                     }),
                      instances_.end());
-    for (std::string* role : {&roles_.expression, &roles_.eyes, &roles_.gaze, &roles_.head}) {
+    for (std::string* role :
+         {&roles_.expression, &roles_.upper_expression, &roles_.eyes, &roles_.gaze, &roles_.head}) {
         if (lower(*role) == removed) {
             role->clear();
         }

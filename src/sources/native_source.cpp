@@ -225,11 +225,12 @@ void NativeModuleSource::warn_once(bool suspicious, int& frames, bool& warned,
     }
 }
 
-void NativeModuleSource::check_capabilities(std::uint64_t attributes) {
+void NativeModuleSource::check_capabilities(const FgbFrameSlot& slot) {
     if (capability_warned_ || api_ == nullptr) {
         return;
     }
-    const std::uint32_t caps = api_->capabilities;
+    const std::uint64_t attributes = slot.attributes;
+    const std::uint32_t caps       = api_->capabilities;
     constexpr std::uint64_t kEyeAttrs =
         FGB_ATTR_LEFT_OPENNESS | FGB_ATTR_RIGHT_OPENNESS | FGB_ATTR_LEFT_PUPIL |
         FGB_ATTR_RIGHT_PUPIL | FGB_ATTR_LEFT_GAZE | FGB_ATTR_RIGHT_GAZE | FGB_ATTR_VERGENCE;
@@ -238,7 +239,20 @@ void NativeModuleSource::check_capabilities(std::uint64_t attributes) {
 
     std::string missing;
     if ((attributes & FGB_ATTR_EXPRESSION) != 0 && (caps & FGB_CAP_EXPRESSION) == 0) {
-        missing += "expression ";
+        // 只声明 EYES 的眼追模块允许附带上半脸形状（EyeSquint/EyeWide/Brow*），不报缺失告警。
+        bool lower_face_written = false;
+        const std::uint32_t shape_count =
+            std::min<std::uint32_t>(slot.shape_count, static_cast<std::uint32_t>(kShapeCount));
+        for (std::uint32_t i = static_cast<std::uint32_t>(kUpperFaceShapeCount); i < shape_count;
+             ++i) {
+            if (slot.shape_valid[i] != 0) {
+                lower_face_written = true;
+                break;
+            }
+        }
+        if ((caps & FGB_CAP_EYES) == 0 || lower_face_written) {
+            missing += "expression ";
+        }
     }
     if ((attributes & kEyeAttrs) != 0 && (caps & FGB_CAP_EYES) == 0) {
         missing += "eyes ";
@@ -290,7 +304,7 @@ void NativeModuleSource::apply_slot(const FgbFrameSlot& slot, std::uint64_t capt
                            : (slot.capture_ts_ns != 0 ? slot.capture_ts_ns : clock::now_ns());
     frame.qualityScore = 1.0f;
     const std::uint64_t attrs = slot.attributes;
-    check_capabilities(attrs);
+    check_capabilities(slot);
 
     // 能力位决定这一路进哪个通道：EYES → 头像眼睛，GAZE → 渲染注视。
     // 光有属性位不算——界面按能力位展示角色，合并层也按通道选源，两条规则必须一致。
@@ -314,6 +328,24 @@ void NativeModuleSource::apply_slot(const FgbFrameSlot& slot, std::uint64_t capt
         }
         if (any_valid) {
             frame.add_channel(channel::kExpression);
+            frame.channelStamps[channel::index(channel::kExpression)].captureTsNs =
+                ts_of(slot.expression_ts_ns);
+        }
+    } else if (caps_eyes && (attrs & FGB_ATTR_EXPRESSION) != 0) {
+        // 只声明 EYES 的眼追模块可附带上半脸（EyeSquint/EyeWide/Brow*），不置 kExpression，
+        // 避免与下半脸面捕模块争抢主表情通道。
+        bool any_upper_valid = false;
+        const std::uint32_t upper_count =
+            std::min<std::uint32_t>(slot.shape_count,
+                                    static_cast<std::uint32_t>(kUpperFaceShapeCount));
+        for (std::uint32_t i = 0; i < upper_count; ++i) {
+            if (slot.shape_valid[i] != 0) {
+                frame.shapes[i]     = clamp01(slot.shapes[i]);
+                frame.shapeValid[i] = 1;
+                any_upper_valid     = true;
+            }
+        }
+        if (any_upper_valid) {
             frame.channelStamps[channel::index(channel::kExpression)].captureTsNs =
                 ts_of(slot.expression_ts_ns);
         }

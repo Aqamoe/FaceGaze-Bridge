@@ -756,10 +756,11 @@ FGB_TEST(module_instances_and_roles_persist) {
         FGB_CHECK(registry.find_instance("missing-id") == nullptr);
 
         ModuleRoles roles;
-        roles.expression = "face-id";
-        roles.eyes       = "face-id";
-        roles.gaze       = "gaze-id";
-        roles.head       = "face-id";
+        roles.expression       = "face-id";
+        roles.upper_expression = "gaze-id";
+        roles.eyes             = "face-id";
+        roles.gaze             = "gaze-id";
+        roles.head             = "face-id";
         FGB_CHECK(registry.set_roles(roles));
     }
 
@@ -783,6 +784,7 @@ FGB_TEST(module_instances_and_roles_persist) {
         FGB_CHECK(host_reopened.instances()[1].host_process);
     }
     FGB_CHECK(reopened.roles().expression == "face-id");
+    FGB_CHECK(reopened.roles().upper_expression == "gaze-id");
     FGB_CHECK(reopened.roles().eyes == "face-id");
     FGB_CHECK(reopened.roles().gaze == "gaze-id");
     FGB_CHECK(reopened.roles().head == "face-id");
@@ -792,6 +794,13 @@ FGB_TEST(module_instances_and_roles_persist) {
     ModuleRegistry after_remove{state, store};
     after_remove.rescan();
     FGB_CHECK(after_remove.instances().size() == 1);
+
+    // 删除模块应同步清掉指向它的角色（包括 upper_expression）
+    std::string remove_error;
+    FGB_CHECK(after_remove.remove_module("gaze-id", remove_error));
+    FGB_CHECK(after_remove.roles().upper_expression.empty());
+    FGB_CHECK(after_remove.roles().gaze.empty());
+    FGB_CHECK(after_remove.roles().expression == "face-id");
 }
 
 // 原生模块没有在线注册表，升级只能靠"再装一次新包"。同 ID 的新包必须覆盖旧版本，
