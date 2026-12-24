@@ -319,8 +319,10 @@ function sync_output_form() {
   $("o-params-mode").disabled = !vrchat;
   $("o-eye-mode").disabled = !vrchat;
   $("o-face-mode").disabled = !vrchat;
+  $("o-output-scope").disabled = !vrchat;
   $("o-eye-endpoints").disabled = !vrchat;
   $("o-eye-angles").disabled = !vrchat;
+  $("o-scope-note").hidden = !vrchat || $("o-output-scope").value === "all";
   $("o-vmc-target").disabled = !vmc;
   $("o-shm-name").disabled = !shm;
   $("o-ws-port").disabled = !ws;
@@ -367,6 +369,7 @@ function apply_outputs(outputs) {
     $("o-eye-mode").value = outputs.eye_mode || "parameters";
     $("o-params-mode").value = outputs.params_mode || "v2";
     $("o-face-mode").value = outputs.face_mode || "auto";
+    $("o-output-scope").value = outputs.output_scope || "all";
     $("o-eye-endpoints").value = outputs.eye_endpoints || "auto";
     // 旧引擎没有这个字段：缺省按 eyes 处理，和引擎默认值一致（只读眼睛通道）
     $("o-eye-angles").value = outputs.eye_angles || "eyes";
@@ -395,6 +398,7 @@ function collect_outputs() {
     eye_mode: $("o-eye-mode").value,
     params_mode: $("o-params-mode").value,
     face_mode: $("o-face-mode").value,
+    output_scope: $("o-output-scope").value,
     eye_endpoints: $("o-eye-endpoints").value,
     eye_angles: $("o-eye-angles").value,
     vmc_enabled: $("o-vmc-on").checked,
@@ -912,9 +916,14 @@ function render_status(status) {
   // face_mode 是保存的设置，face_native 是这一帧实际走的通道；auto 下两者可能不一样
   $("o-face").textContent = status.face_native
     ? t("output.face.native")
-    : (status.face_mode === "auto" && !status.face_native_known
-        ? t("output.face.unknown")
-        : t("output.face.params"));
+    : (status.output_scope && status.output_scope !== "all"
+        ? t("output.face.params_scoped")
+        : (status.face_mode === "auto" && !status.face_native_known
+            ? t("output.face.unknown")
+            : t("output.face.params")));
+  $("o-scope").textContent = status.output_scope
+    ? t(`output.scope.live.${status.output_scope}`)
+    : "—";
   $("o-targets").textContent = status.target_count || 0;
   $("o-matched").textContent = status.face_native
     ? t("output.matched.native")

@@ -99,6 +99,7 @@ struct IpcContext {
     std::string eye_mode;
     std::string eye_angles; // 眼动角度来源（gaze / eyes），随输出设置重启生效
     std::string face_mode;
+    std::string output_scope;
 
     // 输出页保存的目标：启动时加载/应用，set_outputs 写回文件；下次启动生效
     config::OutputOptions outputs;
@@ -303,6 +304,7 @@ private:
     std::string catalog_avatar_id_;
     std::string catalog_avatar_source_;
     bool catalog_face_native_      = false;
+    OutputScope catalog_output_scope_ = OutputScope::all;
     std::size_t catalog_matched_   = 0;
     std::size_t catalog_param_cnt_ = 0;
 

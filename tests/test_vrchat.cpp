@@ -13,6 +13,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -662,4 +665,352 @@ FGB_TEST(vrchat_sink_native_eye_mode_keeps_non_eye_expression_params) {
     FGB_CHECK(seen_native_eye);
     FGB_CHECK(seen_jaw_open);
     FGB_CHECK(!seen_eye_param);
+}
+
+namespace {
+
+struct TempAvatarFile {
+    std::filesystem::path path;
+    explicit TempAvatarFile(std::string_view json_text) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = std::filesystem::temp_directory_path() /
+               ("fgb-vrchat-avatar-" + std::to_string(stamp) + ".json");
+        std::ofstream out{path, std::ios::binary};
+        out << json_text;
+    }
+    ~TempAvatarFile() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+};
+
+std::set<std::string> drain_osc_addresses(net::UdpSocket& receiver, int max_idle_rounds = 15) {
+    std::set<std::string> addresses;
+    std::byte buffer[4096];
+    int idle = 0;
+    while (idle < max_idle_rounds) {
+        std::string from_ip;
+        std::uint16_t from_port = 0;
+        const int received      = receiver.recv_from(buffer, from_ip, from_port);
+        if (received <= 0) {
+            ++idle;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        idle = 0;
+        osc::for_each_message(
+            std::span<const std::byte>{buffer, static_cast<std::size_t>(received)},
+            [&](const osc::MessageView& msg) {
+                addresses.emplace(msg.address());
+            });
+    }
+    return addresses;
+}
+
+FaceFrame make_full_active_frame(float jaw_open = 0.75f) {
+    FaceFrame frame = FaceFrame::neutral();
+    frame.eyes.left.valid            = true;
+    frame.eyes.left.openness         = 0.3f;
+    frame.eyes.left.gazePitchYawDeg  = {10.0f, 12.0f};
+    frame.eyes.right.valid           = true;
+    frame.eyes.right.openness        = 0.3f;
+    frame.eyes.right.gazePitchYawDeg = {10.0f, 12.0f};
+    frame.set_shape(Shape::EyeWideLeft, 0.4f);
+    frame.set_shape(Shape::BrowInnerUpLeft, 0.5f);
+    frame.set_shape(Shape::BrowOuterUpLeft, 0.5f);
+    frame.set_shape(Shape::BrowLowererLeft, 0.6f);
+    frame.set_shape(Shape::BrowLowererRight, 0.6f);
+    frame.set_shape(Shape::JawOpen, jaw_open);
+    frame.set_shape(Shape::JawRight, 0.8f);
+    frame.set_shape(Shape::NoseSneerLeft, 0.5f);
+    frame.set_shape(Shape::NoseSneerRight, 0.5f);
+    frame.set_shape(Shape::MouthPressLeft, 0.5f);
+    frame.set_shape(Shape::MouthPressRight, 0.5f);
+    frame.add_channel(channel::kExpression);
+    frame.add_channel(channel::kEyes);
+    return frame;
+}
+
+constexpr std::string_view kScopedAvatarJson = R"({
+  "id": "avtr_scope_test",
+  "name": "ScopeTest",
+  "parameters": [
+    {"name": "FT/v2/EyeLeftX",     "input": {"address": "/avatar/parameters/FT/v2/EyeLeftX",     "type": "Float"}},
+    {"name": "FT/v2/EyeLidLeft",   "input": {"address": "/avatar/parameters/FT/v2/EyeLidLeft",   "type": "Float"}},
+    {"name": "FT/v2/EyeWideLeft",  "input": {"address": "/avatar/parameters/FT/v2/EyeWideLeft",  "type": "Float"}},
+    {"name": "FT/v2/BrowUpLeft",   "input": {"address": "/avatar/parameters/FT/v2/BrowUpLeft",   "type": "Float"}},
+    {"name": "FT/v2/JawOpen",      "input": {"address": "/avatar/parameters/FT/v2/JawOpen",      "type": "Float"}},
+    {"name": "FT/v2/JawX1",        "input": {"address": "/avatar/parameters/FT/v2/JawX1",        "type": "Bool"}},
+    {"name": "FT/v2/JawX2",        "input": {"address": "/avatar/parameters/FT/v2/JawX2",        "type": "Bool"}},
+    {"name": "FT/v2/JawXNegative", "input": {"address": "/avatar/parameters/FT/v2/JawXNegative", "type": "Bool"}},
+    {"name": "LeftEyeLid",         "input": {"address": "/avatar/parameters/LeftEyeLid",         "type": "Float"}},
+    {"name": "BrowsDown",          "input": {"address": "/avatar/parameters/BrowsDown",          "type": "Float"}},
+    {"name": "NoseSneer",          "input": {"address": "/avatar/parameters/NoseSneer",          "type": "Float"}},
+    {"name": "MouthPress",         "input": {"address": "/avatar/parameters/MouthPress",         "type": "Float"}}
+  ]
+})";
+
+} // namespace
+
+FGB_TEST(output_scope_parsing) {
+    OutputScope scope = OutputScope::lower_face;
+    FGB_CHECK(parse_output_scope("all", scope));
+    FGB_CHECK(scope == OutputScope::all);
+    FGB_CHECK(std::string_view{to_string(scope)} == "all");
+
+    FGB_CHECK(parse_output_scope("upper_face", scope));
+    FGB_CHECK(scope == OutputScope::upper_face);
+    FGB_CHECK(std::string_view{to_string(scope)} == "upper_face");
+
+    FGB_CHECK(parse_output_scope("eyes_only", scope));
+    FGB_CHECK(scope == OutputScope::eyes_only);
+    FGB_CHECK(std::string_view{to_string(scope)} == "eyes_only");
+
+    FGB_CHECK(parse_output_scope("lower_face", scope));
+    FGB_CHECK(scope == OutputScope::lower_face);
+    FGB_CHECK(std::string_view{to_string(scope)} == "lower_face");
+
+    FGB_CHECK(!parse_output_scope("", scope));
+    FGB_CHECK(!parse_output_scope("UPPER_FACE", scope));
+    FGB_CHECK(!parse_output_scope("eye", scope));
+}
+
+FGB_TEST(vrchat_sink_output_scope_filters_params_and_heartbeat) {
+    TempAvatarFile avatar{kScopedAvatarJson};
+    const FaceFrame frame = make_full_active_frame();
+    const GazeState gaze;
+
+    auto run_case = [&](OutputScope scope, EyeOutputMode eye_mode,
+                        EyeEndpointsMode eye_endpoints) -> std::pair<std::set<std::string>, RouterStatus> {
+        net::UdpSocket receiver;
+        const std::uint16_t port = open_receiver(receiver);
+        FGB_CHECK(port != 0);
+
+        VrchatSinkConfig cfg = loopback_config(port);
+        cfg.discover_avatar  = true;
+        cfg.avatar_config    = avatar.path.string();
+        cfg.params_mode      = ParamsMode::both;
+        cfg.eye_mode         = eye_mode;
+        cfg.eye_endpoints    = eye_endpoints;
+        cfg.output_scope     = scope;
+        cfg.min_interval_ns  = 0;
+
+        VrchatSink sink{cfg};
+        FGB_CHECK(sink.start());
+        // 首帧 + 两次 1 Hz 心跳，确保心跳也不会把被屏蔽区域发成 0
+        sink.submit(frame, gaze, 1'000'000'000ULL);
+        sink.submit(frame, gaze, 2'100'000'000ULL);
+        sink.submit(frame, gaze, 3'200'000'000ULL);
+        const RouterStatus status = sink.status();
+        sink.stop();
+        return {drain_osc_addresses(receiver), status};
+    };
+
+    // upper_face：眼部 + 眉毛，零下半脸（含 float 与 binary 位/符号位、v1 混入项）
+    {
+        const auto [addrs, st] = run_case(OutputScope::upper_face, EyeOutputMode::parameters,
+                                          EyeEndpointsMode::auto_);
+        FGB_CHECK(st.output_scope == OutputScope::upper_face);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLeftX") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLidLeft") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeWideLeft") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/BrowUpLeft") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/LeftEyeLid") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/BrowsDown") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawX1") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawX2") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawXNegative") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/NoseSneer") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/MouthPress") == 0);
+    }
+
+    // eyes_only：仅眼部，不含眉毛与下半脸
+    {
+        const auto [addrs, st] = run_case(OutputScope::eyes_only, EyeOutputMode::parameters,
+                                          EyeEndpointsMode::auto_);
+        FGB_CHECK(st.output_scope == OutputScope::eyes_only);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLeftX") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLidLeft") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeWideLeft") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/LeftEyeLid") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/BrowUpLeft") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/BrowsDown") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawX1") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/NoseSneer") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/MouthPress") == 0);
+    }
+
+    // eyes_only + eye_mode=native：/tracking/eye/* + EyeWideLeft，无 EyeLeftX/EyeLidLeft/Brow/Jaw
+    {
+        const auto [addrs, st] = run_case(OutputScope::eyes_only, EyeOutputMode::native,
+                                          EyeEndpointsMode::auto_);
+        FGB_CHECK(st.eye_endpoints);
+        FGB_CHECK(!st.eye_params);
+        FGB_CHECK(addrs.count("/tracking/eye/LeftRightPitchYaw") == 1);
+        FGB_CHECK(addrs.count("/tracking/eye/EyesClosedAmount") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeWideLeft") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLeftX") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLidLeft") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/BrowUpLeft") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 0);
+    }
+
+    // lower_face + eye_endpoints=always：仅下半脸，不发眼/眉参数也不发 /tracking/eye/*
+    {
+        const auto [addrs, st] = run_case(OutputScope::lower_face, EyeOutputMode::both,
+                                          EyeEndpointsMode::always);
+        FGB_CHECK(!st.eye_params);
+        FGB_CHECK(!st.eye_endpoints);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawX1") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawX2") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawXNegative") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/NoseSneer") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/MouthPress") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLeftX") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLidLeft") == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/BrowUpLeft") == 0);
+        FGB_CHECK(addrs.count("/tracking/eye/LeftRightPitchYaw") == 0);
+        FGB_CHECK(addrs.count("/tracking/eye/EyesClosedAmount") == 0);
+    }
+}
+
+FGB_TEST(vrchat_sink_partial_scope_suppresses_native_face_blob) {
+    // 1. 强制 native + upper_face：仍不发 /tracking/face/v1，改发上半脸参数
+    {
+        net::UdpSocket receiver;
+        const std::uint16_t port = open_receiver(receiver);
+        FGB_CHECK(port != 0);
+
+        VrchatSinkConfig cfg = loopback_config(port);
+        cfg.face_mode        = FaceOutputMode::native;
+        cfg.output_scope     = OutputScope::upper_face;
+        cfg.min_interval_ns  = 0;
+
+        VrchatSink sink{cfg};
+        FGB_CHECK(sink.start());
+        sink.submit(make_full_active_frame(), GazeState{}, 1'000'000'000ULL);
+        const RouterStatus status = sink.status();
+        sink.stop();
+
+        FGB_CHECK(!status.face_native);
+        const auto addrs = drain_osc_addresses(receiver);
+        FGB_CHECK(addrs.count(kAddrNativeFace) == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLeftX") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/BrowUpLeft") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 0);
+    }
+
+    // 2. auto + OSCQuery 报告 avatarfullfacetracking=true + eyes_only：也不发 blob
+    {
+        net::UdpSocket receiver;
+        const std::uint16_t udp_port = open_receiver(receiver);
+        FGB_CHECK(udp_port != 0);
+
+        net::TcpListener server;
+        std::string listen_error;
+        FGB_CHECK(server.listen(0, listen_error));
+        const std::uint16_t http_port = server.port();
+
+        std::atomic<bool> stop_server{false};
+        std::thread http_thread([&]() {
+            const auto send_json = [](std::intptr_t conn, const std::string& body) {
+                const std::string resp =
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                net::TcpListener::send_all(conn, resp.data(), resp.size());
+            };
+            while (!stop_server.load(std::memory_order_acquire)) {
+                const std::intptr_t conn = server.accept(25);
+                if (conn < 0) {
+                    continue;
+                }
+                char req[1024];
+                if (net::TcpListener::recv_request(conn, req, sizeof(req)) > 0) {
+                    send_json(
+                        conn,
+                        R"({"FULL_PATH":"/","ACCESS":0,"CONTENTS":{"avatar":{"FULL_PATH":"/avatar","ACCESS":0,"CONTENTS":{)"
+                        R"("change":{"FULL_PATH":"/avatar/change","ACCESS":3,"TYPE":"s","VALUE":["avtr_native_scoped"]},)"
+                        R"("name":{"FULL_PATH":"/avatar/name","ACCESS":1,"TYPE":"s","VALUE":["NativeScoped"]},)"
+                        R"("avatarfullfacetracking":{"FULL_PATH":"/avatar/avatarfullfacetracking","ACCESS":1,"TYPE":"T","VALUE":[true]},)"
+                        R"("parameters":{"FULL_PATH":"/avatar/parameters","ACCESS":0,"CONTENTS":{"FT":{"FULL_PATH":"/avatar/parameters/FT","ACCESS":0,"CONTENTS":{"v2":{"FULL_PATH":"/avatar/parameters/FT/v2","ACCESS":0,"CONTENTS":{)"
+                        R"("EyeLeftX":{"FULL_PATH":"/avatar/parameters/FT/v2/EyeLeftX","ACCESS":3,"TYPE":"f","VALUE":[0.0]},)"
+                        R"("JawOpen":{"FULL_PATH":"/avatar/parameters/FT/v2/JawOpen","ACCESS":3,"TYPE":"f","VALUE":[0.0]})"
+                        R"(}}}}}}}}}})");
+                }
+                net::TcpListener::close_conn(conn);
+            }
+        });
+
+        VrchatSinkConfig cfg;
+        cfg.host            = "127.0.0.1";
+        cfg.port            = udp_port;
+        cfg.discover_avatar = true;
+        cfg.use_oscquery    = true;
+        cfg.oscquery_url    = "http://127.0.0.1:" + std::to_string(http_port) + "/";
+        cfg.avatar_poll_ms  = 0;
+        cfg.face_mode       = FaceOutputMode::auto_;
+        cfg.output_scope    = OutputScope::eyes_only;
+        cfg.min_interval_ns = 0;
+
+        VrchatSink sink{cfg};
+        FGB_CHECK(sink.start());
+        sink.submit(make_full_active_frame(), GazeState{}, 1'000'000'000ULL);
+        const RouterStatus status = sink.status();
+        sink.stop();
+
+        stop_server.store(true, std::memory_order_release);
+        http_thread.join();
+        server.close();
+
+        FGB_CHECK(status.face_native_known);
+        FGB_CHECK(!status.face_native);
+        const auto addrs = drain_osc_addresses(receiver);
+        FGB_CHECK(addrs.count(kAddrNativeFace) == 0);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLeftX") == 1);
+        FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 0);
+    }
+}
+
+FGB_TEST(vrchat_sink_hot_switch_output_scope) {
+    net::UdpSocket receiver;
+    const std::uint16_t port = open_receiver(receiver);
+    FGB_CHECK(port != 0);
+    if (port == 0) {
+        return;
+    }
+
+    TempAvatarFile avatar{kScopedAvatarJson};
+    VrchatSinkConfig cfg = loopback_config(port);
+    cfg.discover_avatar  = true;
+    cfg.avatar_config    = avatar.path.string();
+    cfg.params_mode      = ParamsMode::v2;
+    cfg.output_scope     = OutputScope::all;
+    cfg.min_interval_ns  = 0;
+
+    VrchatSink sink{cfg};
+    FGB_CHECK(sink.start());
+
+    // 1. all 模式下能收到 JawOpen
+    sink.submit(make_full_active_frame(0.7f), GazeState{}, 1'000'000'000ULL);
+    auto addrs = drain_osc_addresses(receiver);
+    FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 1);
+
+    // 2. 热切到 eyes_only：不发 JawOpen（也不补写 0），心跳同样不发
+    sink.set_output_scope(OutputScope::eyes_only);
+    sink.submit(make_full_active_frame(0.1f), GazeState{}, 1'100'000'000ULL);
+    sink.submit(make_full_active_frame(0.9f), GazeState{}, 2'200'000'000ULL);
+    addrs = drain_osc_addresses(receiver);
+    FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/EyeLeftX") == 1);
+    FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 0);
+
+    // 3. 热切回 all：不用等 1 秒心跳，下一帧立即恢复发送 JawOpen
+    sink.set_output_scope(OutputScope::all);
+    sink.submit(make_full_active_frame(0.9f), GazeState{}, 2'250'000'000ULL);
+    addrs = drain_osc_addresses(receiver);
+    FGB_CHECK(addrs.count("/avatar/parameters/FT/v2/JawOpen") == 1);
+
+    sink.stop();
 }

@@ -240,46 +240,50 @@ float lid_expanded_squeeze(const EvalContext& c, const EyeState& e, Shape wide,
     return lid_expanded(c, e, wide) - squeeze(e, c.frame.shapes[index_of(squint)]);
 }
 
-#define P(name, expr) \
-    {name, ParamKind::Float, [](const EvalContext& c) noexcept -> float { return (expr); }}
-#define B(name, expr) \
-    {name, ParamKind::Bool, [](const EvalContext& c) noexcept -> float { return (expr) ? 1.0f : 0.0f; }}
+#define P_EYE(name, expr) \
+    {name, ParamKind::Float, [](const EvalContext& c) noexcept -> float { return (expr); }, ParamRegion::Eye}
+#define P_BROW(name, expr) \
+    {name, ParamKind::Float, [](const EvalContext& c) noexcept -> float { return (expr); }, ParamRegion::Brow}
+#define P_LOWER(name, expr) \
+    {name, ParamKind::Float, [](const EvalContext& c) noexcept -> float { return (expr); }, ParamRegion::LowerFace}
+#define B_EYE(name, expr) \
+    {name, ParamKind::Bool, [](const EvalContext& c) noexcept -> float { return (expr) ? 1.0f : 0.0f; }, ParamRegion::Eye}
 
 constexpr ParamEntry kLegacyEye[] = {
     // ---- 视线（Vector2 在 OSC 里拆成 X / Y 两条 float）----
-    P("EyesX", (gaze_x(c, false) + gaze_x(c, true)) * 0.5f),
-    P("EyesY", (gaze_y(c, false) + gaze_y(c, true)) * 0.5f),
-    P("LeftEyeX", gaze_x(c, false)),
-    P("LeftEyeY", gaze_y(c, false)),
-    P("RightEyeX", gaze_x(c, true)),
-    P("RightEyeY", gaze_y(c, true)),
+    P_EYE("EyesX", (gaze_x(c, false) + gaze_x(c, true)) * 0.5f),
+    P_EYE("EyesY", (gaze_y(c, false) + gaze_y(c, true)) * 0.5f),
+    P_EYE("LeftEyeX", gaze_x(c, false)),
+    P_EYE("LeftEyeY", gaze_y(c, false)),
+    P_EYE("RightEyeX", gaze_x(c, true)),
+    P_EYE("RightEyeY", gaze_y(c, true)),
 
     // ---- 睁大 / 眯眼 ----
-    P("LeftEyeWiden", S(EyeWideLeft)),
-    P("RightEyeWiden", S(EyeWideRight)),
-    P("EyeWiden", (S(EyeWideLeft) + S(EyeWideRight)) * 0.5f),
-    P("LeftEyeSqueeze", S(EyeSquintLeft)),
-    P("RightEyeSqueeze", S(EyeSquintRight)),
-    P("EyesSqueeze", (S(EyeSquintLeft) + S(EyeSquintRight)) * 0.5f),
+    P_EYE("LeftEyeWiden", S(EyeWideLeft)),
+    P_EYE("RightEyeWiden", S(EyeWideRight)),
+    P_EYE("EyeWiden", (S(EyeWideLeft) + S(EyeWideRight)) * 0.5f),
+    P_EYE("LeftEyeSqueeze", S(EyeSquintLeft)),
+    P_EYE("RightEyeSqueeze", S(EyeSquintRight)),
+    P_EYE("EyesSqueeze", (S(EyeSquintLeft) + S(EyeSquintRight)) * 0.5f),
 
     // ---- 瞳孔（EyesDilation 是归一化扩张度；毫米值走 EyesPupilDiameter）----
-    P("EyesDilation", (c.frame.eyes.left.pupilDilation + c.frame.eyes.right.pupilDilation) * 0.5f),
-    P("EyesPupilDiameter",
+    P_EYE("EyesDilation", (c.frame.eyes.left.pupilDilation + c.frame.eyes.right.pupilDilation) * 0.5f),
+    P_EYE("EyesPupilDiameter",
       (c.frame.eyes.left.pupilDiameterMm + c.frame.eyes.right.pupilDiameterMm) * 0.5f),
 
     // ---- 眼睑 ----
-    P("LeftEyeLid", c.frame.eyes.left.openness),
-    P("RightEyeLid", c.frame.eyes.right.openness),
-    P("CombinedEyeLid", (c.frame.eyes.left.openness + c.frame.eyes.right.openness) * 0.5f),
-    P("LeftEyeLidExpanded", lid_expanded(c, c.frame.eyes.left, Shape::EyeWideLeft)),
-    P("RightEyeLidExpanded", lid_expanded(c, c.frame.eyes.right, Shape::EyeWideRight)),
-    P("EyeLidExpanded", (S(EyeWideLeft) + S(EyeWideRight)) * 0.1f +
+    P_EYE("LeftEyeLid", c.frame.eyes.left.openness),
+    P_EYE("RightEyeLid", c.frame.eyes.right.openness),
+    P_EYE("CombinedEyeLid", (c.frame.eyes.left.openness + c.frame.eyes.right.openness) * 0.5f),
+    P_EYE("LeftEyeLidExpanded", lid_expanded(c, c.frame.eyes.left, Shape::EyeWideLeft)),
+    P_EYE("RightEyeLidExpanded", lid_expanded(c, c.frame.eyes.right, Shape::EyeWideRight)),
+    P_EYE("EyeLidExpanded", (S(EyeWideLeft) + S(EyeWideRight)) * 0.1f +
                             (c.frame.eyes.left.openness + c.frame.eyes.right.openness) * 0.4f),
-    P("LeftEyeLidExpandedSqueeze",
+    P_EYE("LeftEyeLidExpandedSqueeze",
       lid_expanded_squeeze(c, c.frame.eyes.left, Shape::EyeWideLeft, Shape::EyeSquintLeft)),
-    P("RightEyeLidExpandedSqueeze",
+    P_EYE("RightEyeLidExpandedSqueeze",
       lid_expanded_squeeze(c, c.frame.eyes.right, Shape::EyeWideRight, Shape::EyeSquintRight)),
-    P("EyeLidExpandedSqueeze",
+    P_EYE("EyeLidExpandedSqueeze",
       ((S(EyeWideLeft) + S(EyeWideRight)) * 0.2f +
        (c.frame.eyes.left.openness + c.frame.eyes.right.openness) * 0.8f -
        squeeze(c.frame.eyes.left, S(EyeSquintLeft)) -
@@ -287,63 +291,65 @@ constexpr ParamEntry kLegacyEye[] = {
           0.5f),
 
     // ---- 眉毛 ----
-    P("BrowsInnerUp", std::max(S(BrowInnerUpLeft), S(BrowInnerUpRight))),
-    P("BrowInnerUpLeft", S(BrowInnerUpLeft)),
-    P("BrowInnerUpRight", S(BrowInnerUpRight)),
-    P("BrowsOuterUp", std::max(S(BrowOuterUpLeft), S(BrowOuterUpRight))),
-    P("BrowOuterUpLeft", S(BrowOuterUpLeft)),
-    P("BrowOuterUpRight", S(BrowOuterUpRight)),
-    P("BrowsDown", std::max(kAvg(S(BrowPinchLeft), S(BrowLowererLeft)),
+    P_BROW("BrowsInnerUp", std::max(S(BrowInnerUpLeft), S(BrowInnerUpRight))),
+    P_BROW("BrowInnerUpLeft", S(BrowInnerUpLeft)),
+    P_BROW("BrowInnerUpRight", S(BrowInnerUpRight)),
+    P_BROW("BrowsOuterUp", std::max(S(BrowOuterUpLeft), S(BrowOuterUpRight))),
+    P_BROW("BrowOuterUpLeft", S(BrowOuterUpLeft)),
+    P_BROW("BrowOuterUpRight", S(BrowOuterUpRight)),
+    P_BROW("BrowsDown", std::max(kAvg(S(BrowPinchLeft), S(BrowLowererLeft)),
                             kAvg(S(BrowPinchRight), S(BrowLowererRight)))),
-    P("BrowDownLeft", kAvg(S(BrowPinchLeft), S(BrowLowererLeft))),
-    P("BrowDownRight", kAvg(S(BrowPinchRight), S(BrowLowererRight))),
+    P_BROW("BrowDownLeft", kAvg(S(BrowPinchLeft), S(BrowLowererLeft))),
+    P_BROW("BrowDownRight", kAvg(S(BrowPinchRight), S(BrowLowererRight))),
 
-    // ---- 鼻 / 颊 / 唇（Quest Pro 时代追加的一批 legacy 名）----
-    P("NoseSneer", kAvg(S(NoseSneerLeft), S(NoseSneerRight))),
-    P("NoseSneerLeft", S(NoseSneerLeft)),
-    P("NoseSneerRight", S(NoseSneerRight)),
-    P("CheeksSquint", kAvg(S(CheekSquintLeft), S(CheekSquintRight))),
-    P("CheekSquintLeft", S(CheekSquintLeft)),
-    P("CheekSquintRight", S(CheekSquintRight)),
-    P("MouthDimple", kAvg(S(MouthDimpleLeft), S(MouthDimpleRight))),
-    P("MouthDimpleLeft", S(MouthDimpleLeft)),
-    P("MouthDimpleRight", S(MouthDimpleRight)),
-    P("MouthPress", kAvg(S(MouthPressLeft), S(MouthPressRight))),
-    P("MouthPressLeft", S(MouthPressLeft)),
-    P("MouthPressRight", S(MouthPressRight)),
-    P("MouthStretch", kAvg(S(MouthStretchLeft), S(MouthStretchRight))),
-    P("MouthStretchLeft", S(MouthStretchLeft)),
-    P("MouthStretchRight", S(MouthStretchRight)),
-    P("MouthTightener", kAvg(S(MouthTightenerLeft), S(MouthTightenerRight))),
-    P("MouthTightenerLeft", S(MouthTightenerLeft)),
-    P("MouthTightenerRight", S(MouthTightenerRight)),
-    P("MouthRaiserLower", S(MouthRaiserLower)),
-    P("MouthRaiserUpper", S(MouthRaiserUpper)),
-    P("EyesSquint", kAvg(S(EyeSquintLeft), S(EyeSquintRight))),
-    P("EyeSquintLeft", S(EyeSquintLeft)),
-    P("EyeSquintRight", S(EyeSquintRight)),
+    // ---- 鼻 / 颊 / 唇（Quest Pro 时代追加的一批 legacy 名，属下半脸）----
+    P_LOWER("NoseSneer", kAvg(S(NoseSneerLeft), S(NoseSneerRight))),
+    P_LOWER("NoseSneerLeft", S(NoseSneerLeft)),
+    P_LOWER("NoseSneerRight", S(NoseSneerRight)),
+    P_LOWER("CheeksSquint", kAvg(S(CheekSquintLeft), S(CheekSquintRight))),
+    P_LOWER("CheekSquintLeft", S(CheekSquintLeft)),
+    P_LOWER("CheekSquintRight", S(CheekSquintRight)),
+    P_LOWER("MouthDimple", kAvg(S(MouthDimpleLeft), S(MouthDimpleRight))),
+    P_LOWER("MouthDimpleLeft", S(MouthDimpleLeft)),
+    P_LOWER("MouthDimpleRight", S(MouthDimpleRight)),
+    P_LOWER("MouthPress", kAvg(S(MouthPressLeft), S(MouthPressRight))),
+    P_LOWER("MouthPressLeft", S(MouthPressLeft)),
+    P_LOWER("MouthPressRight", S(MouthPressRight)),
+    P_LOWER("MouthStretch", kAvg(S(MouthStretchLeft), S(MouthStretchRight))),
+    P_LOWER("MouthStretchLeft", S(MouthStretchLeft)),
+    P_LOWER("MouthStretchRight", S(MouthStretchRight)),
+    P_LOWER("MouthTightener", kAvg(S(MouthTightenerLeft), S(MouthTightenerRight))),
+    P_LOWER("MouthTightenerLeft", S(MouthTightenerLeft)),
+    P_LOWER("MouthTightenerRight", S(MouthTightenerRight)),
+    P_LOWER("MouthRaiserLower", S(MouthRaiserLower)),
+    P_LOWER("MouthRaiserUpper", S(MouthRaiserUpper)),
+    P_EYE("EyesSquint", kAvg(S(EyeSquintLeft), S(EyeSquintRight))),
+    P_EYE("EyeSquintLeft", S(EyeSquintLeft)),
+    P_EYE("EyeSquintRight", S(EyeSquintRight)),
 
     // ---- 布尔开关（老模型用它们区分"睁大"与"眯眼"）----
-    B("LeftEyeWidenToggle", lid_expanded(c, c.frame.eyes.left, Shape::EyeWideLeft) > 0.8f),
-    B("RightEyeWidenToggle", lid_expanded(c, c.frame.eyes.right, Shape::EyeWideRight) > 0.8f),
-    B("EyesWidenToggle",
+    B_EYE("LeftEyeWidenToggle", lid_expanded(c, c.frame.eyes.left, Shape::EyeWideLeft) > 0.8f),
+    B_EYE("RightEyeWidenToggle", lid_expanded(c, c.frame.eyes.right, Shape::EyeWideRight) > 0.8f),
+    B_EYE("EyesWidenToggle",
       (lid_expanded(c, c.frame.eyes.left, Shape::EyeWideLeft) +
        lid_expanded(c, c.frame.eyes.right, Shape::EyeWideRight)) *
               0.5f >
           0.8f),
-    B("LeftEyeSqueezeToggle",
+    B_EYE("LeftEyeSqueezeToggle",
       lid_expanded_squeeze(c, c.frame.eyes.left, Shape::EyeWideLeft, Shape::EyeSquintLeft) < 0.0f),
-    B("RightEyeSqueezeToggle",
+    B_EYE("RightEyeSqueezeToggle",
       lid_expanded_squeeze(c, c.frame.eyes.right, Shape::EyeWideRight, Shape::EyeSquintRight) < 0.0f),
-    B("EyesSqueezeToggle",
+    B_EYE("EyesSqueezeToggle",
       (lid_expanded_squeeze(c, c.frame.eyes.left, Shape::EyeWideLeft, Shape::EyeSquintLeft) +
        lid_expanded_squeeze(c, c.frame.eyes.right, Shape::EyeWideRight, Shape::EyeSquintRight)) *
               0.5f <
           0.0f),
 };
 
-#undef P
-#undef B
+#undef P_LOWER
+#undef P_BROW
+#undef P_EYE
+#undef B_EYE
 #undef SR
 #undef S
 
@@ -358,7 +364,8 @@ float merge_eval(const EvalContext& c) noexcept {
 template <std::size_t... I>
 constexpr auto make_merge_entries(std::index_sequence<I...>) noexcept {
     return std::array<ParamEntry, sizeof...(I)>{ParamEntry{kMergeRules[I].name, ParamKind::Float,
-                                                           &merge_eval<I>}...};
+                                                           &merge_eval<I>,
+                                                           ParamRegion::LowerFace}...};
 }
 
 constexpr auto kMergeEntries = make_merge_entries(std::make_index_sequence<kMergeRuleCount>{});
@@ -369,7 +376,7 @@ std::vector<ParamEntry> build_v1_all() {
     out.reserve(kSRanipalCount + kMergeRuleCount + (sizeof(kLegacyEye) / sizeof(kLegacyEye[0])));
 
     for (std::size_t i = 0; i < kSRanipalCount; ++i) {
-        out.push_back({kSRanipalNames[i], ParamKind::Float, kSRanipal[i]});
+        out.push_back({kSRanipalNames[i], ParamKind::Float, kSRanipal[i], ParamRegion::LowerFace});
     }
     for (const ParamEntry& e : kMergeEntries) {
         out.push_back(e);

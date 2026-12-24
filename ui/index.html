@@ -642,6 +642,7 @@
             <div class="kv"><span data-i18n="output.eye_live">眼动通道</span><b id="o-eye-live">—</b></div>
             <div class="kv"><span data-i18n="output.eye_angle_live">眼动角度</span><b id="o-eye-angle-live">—</b></div>
             <div class="kv"><span data-i18n="output.face">表情通道</span><b id="o-face">—</b></div>
+            <div class="kv"><span data-i18n="output.scope">输出区域</span><b id="o-scope">—</b></div>
             <div class="kv"><span data-i18n="output.target_count">OSC 目标数</span><b id="o-targets">—</b></div>
             <div class="kv"><span data-i18n="output.matched">绑定条数</span><b id="o-matched">—</b></div>
             <div class="kv"><span data-i18n="output.binary">二进制参数</span><b id="o-binary">—</b></div>
@@ -705,6 +706,13 @@
                   <option value="native" data-i18n="output.face_mode.native">原生面捕（102 字节）</option>
                   <option value="parameters" data-i18n="output.face_mode.parameters">avatar 参数</option>
                 </select></label>
+              <label class="out-row"><span data-i18n="output.scope">输出区域</span>
+                <select id="o-output-scope">
+                  <option value="all" data-i18n="output.scope.all">全脸（眼部 + 眉毛 + 下半脸，默认）</option>
+                  <option value="upper_face" data-i18n="output.scope.upper_face">仅上半脸（眼部 + 眉毛）</option>
+                  <option value="eyes_only" data-i18n="output.scope.eyes_only">仅眼部（视线 / 眼睑 / 瞳孔 / 眼型）</option>
+                  <option value="lower_face" data-i18n="output.scope.lower_face">仅下半脸（嘴 / 下颌 / 舌 / 颊 / 鼻）</option>
+                </select></label>
               <label class="out-row"><span data-i18n="output.eye_endpoints">眼动端点</span>
                 <select id="o-eye-endpoints">
                   <option value="auto" data-i18n="output.eye_endpoints.auto">auto（blob 已带眼动就不重复发）</option>
@@ -718,6 +726,7 @@
                 </select></label>
             </div>
             <p class="hint" data-i18n="output.osc.hint">表情与眼追参数经 /avatar/parameters/* 发送，VRChat 侧需开启 OSC。</p>
+            <p class="hint warn" id="o-scope-note" hidden data-i18n="output.scope.note">分区域输出仅走 avatar 参数（会跳过 102 字节 /tracking/face/v1 原生面捕）；请确保另一款软件不会向当前区域发送 0。</p>
           </article>
 
           <article class="card out-card" id="oc-vmc">

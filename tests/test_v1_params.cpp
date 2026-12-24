@@ -107,6 +107,78 @@ FGB_TEST(catalog_logical_names_are_unique) {
     FGB_CHECK(true);
 }
 
+FGB_TEST(catalog_param_regions) {
+    auto count_regions = [](std::span<const ParamEntry> entries,
+                            std::size_t& eyes, std::size_t& brows, std::size_t& lower) {
+        eyes = brows = lower = 0;
+        for (const ParamEntry& e : entries) {
+            switch (e.region) {
+            case ParamRegion::Eye:
+                ++eyes;
+                break;
+            case ParamRegion::Brow:
+                ++brows;
+                break;
+            case ParamRegion::LowerFace:
+                ++lower;
+                break;
+            }
+        }
+    };
+
+    std::size_t eyes = 0, brows = 0, lower = 0;
+    count_regions(v2_base(), eyes, brows, lower);
+    FGB_CHECK(eyes == 4);
+    FGB_CHECK(brows == 8);
+    FGB_CHECK(lower == 76);
+
+    count_regions(v2_composite(), eyes, brows, lower);
+    FGB_CHECK(eyes == 22);
+    FGB_CHECK(brows == 11);
+    FGB_CHECK(lower == 55);
+
+    count_regions(v1_all(), eyes, brows, lower);
+    FGB_CHECK(eyes == 32);
+    FGB_CHECK(brows == 9);
+    FGB_CHECK(lower == 148);
+
+    auto region_of = [](std::span<const ParamEntry> entries, std::string_view name,
+                        ParamRegion expected) {
+        bool found = false;
+        for (const ParamEntry& e : entries) {
+            if (e.name == name) {
+                found = true;
+                FGB_CHECK(e.region == expected);
+            }
+        }
+        FGB_CHECK(found);
+    };
+
+    // v2 base 关键边界
+    region_of(v2_base(), "EyeSquintLeft", ParamRegion::Eye);
+    region_of(v2_base(), "EyeWideLeft", ParamRegion::Eye);
+    region_of(v2_base(), "BrowLowererLeft", ParamRegion::Brow);
+    region_of(v2_base(), "CheekSquintLeft", ParamRegion::LowerFace);
+    region_of(v2_base(), "JawOpen", ParamRegion::LowerFace);
+
+    // v1 legacy 里混入的 20 个鼻/颊/嘴参数必须是 LowerFace，不能被 kLegacyEye 误放行
+    for (const std::string_view name : {
+             "NoseSneer", "NoseSneerLeft", "NoseSneerRight",
+             "CheeksSquint", "CheekSquintLeft", "CheekSquintRight",
+             "MouthDimple", "MouthDimpleLeft", "MouthDimpleRight",
+             "MouthPress", "MouthPressLeft", "MouthPressRight",
+             "MouthStretch", "MouthStretchLeft", "MouthStretchRight",
+             "MouthTightener", "MouthTightenerLeft", "MouthTightenerRight",
+             "MouthRaiserLower", "MouthRaiserUpper"}) {
+        region_of(v1_all(), name, ParamRegion::LowerFace);
+    }
+
+    region_of(v1_all(), "EyesSquint", ParamRegion::Eye);
+    region_of(v1_all(), "LeftEyeWidenToggle", ParamRegion::Eye);
+    region_of(v1_all(), "EyesDilation", ParamRegion::Eye);
+    region_of(v1_all(), "BrowsDown", ParamRegion::Brow);
+}
+
 // ---------------------------------------------------------------------------
 // v1 数学
 // ---------------------------------------------------------------------------

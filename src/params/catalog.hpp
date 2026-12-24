@@ -50,10 +50,17 @@ enum class ParamKind : std::uint8_t {
     Bool,
 };
 
+enum class ParamRegion : std::uint8_t {
+    Eye,       // 视线、瞳孔、眼睑、EyeWide / EyeSquint / Widen / Squeeze / Toggle
+    Brow,      // 眉毛（Brow*）
+    LowerFace, // 下半脸（鼻、颊、下颌、嘴唇、舌头、颈/软腭）
+};
+
 struct ParamEntry {
     std::string_view name; // 不含地址前缀
     ParamKind kind;
     float (*eval)(const EvalContext&) noexcept;
+    ParamRegion region;
 };
 
 // v2 基础形状：88 条，值直接取自 frame.shapes

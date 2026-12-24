@@ -24,6 +24,8 @@ struct OutputOptions {
     std::string params_mode   = "v2";         // v2 | v1 | both
     // 表情通道：auto（按头像是否启用原生面捕自动选）/ native / parameters
     std::string face_mode     = "auto";
+    // VRChat OSC 输出区域：all / upper_face / eyes_only / lower_face
+    std::string output_scope  = "all";
     // /tracking/eye/* 眼动端点：auto（blob 生效时不发）/ on（永远发）/ off（永远不发）
     std::string eye_endpoints = "auto";
     // 眼动角度来源：eyes（默认，只用眼睛通道）/ gaze（有独立注视通道时走 GazeState）

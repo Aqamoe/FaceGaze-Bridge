@@ -116,6 +116,8 @@ bool apply_output_entry(const IniEntry& entry, OutputOptions& out, std::string& 
             out.params_mode = entry.value;
         } else if (entry.key == "face_mode") {
             out.face_mode = entry.value;
+        } else if (entry.key == "output_scope") {
+            out.output_scope = entry.value;
         } else if (entry.key == "eye_endpoints") {
             out.eye_endpoints = entry.value;
         } else if (entry.key == "eye_angles") {
@@ -239,6 +241,7 @@ void write_output_sections(IniWriter& writer, const OutputOptions& options) {
     writer.kv("eye_mode", options.eye_mode);
     writer.kv("params_mode", options.params_mode);
     writer.kv("face_mode", options.face_mode);
+    writer.kv("output_scope", options.output_scope);
     writer.kv("eye_endpoints", options.eye_endpoints);
     writer.kv("eye_angles", options.eye_angles);
 
@@ -377,6 +380,16 @@ bool validate_outputs(const OutputOptions& options, std::string& error) {
     if (options.face_mode != "auto" && options.face_mode != "native" &&
         options.face_mode != "parameters") {
         error = "表情通道必须是 auto / native / parameters";
+        return false;
+    }
+    if (options.output_scope != "all" && options.output_scope != "upper_face" &&
+        options.output_scope != "eyes_only" && options.output_scope != "lower_face") {
+        error = "输出区域必须是 all / upper_face / eyes_only / lower_face";
+        return false;
+    }
+    if (options.output_scope != "all" && options.face_mode == "native") {
+        error = "原生面捕（/tracking/face/v1）为 102 字节整包协议，不支持分区域输出；"
+                "请将表情通道设为 auto 或 parameters";
         return false;
     }
     if (options.eye_endpoints != "auto" && options.eye_endpoints != "on" &&

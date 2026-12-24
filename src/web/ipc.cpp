@@ -174,6 +174,9 @@ bool parse_output_patch(std::string_view text, config::OutputOptions& next, std:
     if (error.empty() && json::field_string(text, "face_mode", mode)) {
         next.face_mode = mode;
     }
+    if (error.empty() && json::field_string(text, "output_scope", mode)) {
+        next.output_scope = mode;
+    }
     if (error.empty() && json::field_string(text, "eye_endpoints", mode)) {
         next.eye_endpoints = mode;
     }
@@ -543,6 +546,7 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
     bool calib_archives_touched = false;
     bool steamvr_touched     = false;
     bool outputs_touched     = false;
+    bool catalog_touched     = false;
     bool vrss_touched        = false;
     bool gaze_calib_touched  = false;
     bool profiles_touched    = false;
@@ -593,9 +597,20 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                 ctx_.outputs    = next;
                 ok              = true;
                 outputs_touched = true;
-                // OSC 发送开关可以热生效；端口/目标类改动仍需重启引擎
+                // OSC 发送开关与输出区域可以热生效；端口/目标类改动仍需重启引擎
                 if (ctx_.sink != nullptr) {
                     ctx_.sink->set_enabled(next.vrchat_enabled);
+                }
+                OutputScope next_scope = OutputScope::all;
+                if (parse_output_scope(next.output_scope, next_scope)) {
+                    const std::string next_scope_str = to_string(next_scope);
+                    if (ctx_.output_scope != next_scope_str || next_scope != catalog_output_scope_) {
+                        catalog_touched = true;
+                    }
+                    ctx_.output_scope = next_scope_str;
+                    if (ctx_.sink != nullptr) {
+                        ctx_.sink->set_output_scope(next_scope);
+                    }
                 }
                 std::string ovr_note;
                 apply_openvr_outputs(next, ovr_note);
@@ -649,6 +664,18 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
                     profiles_touched = true;
                     if (ctx_.sink != nullptr) {
                         ctx_.sink->set_enabled(loaded.vrchat_enabled);
+                    }
+                    OutputScope loaded_scope = OutputScope::all;
+                    if (parse_output_scope(loaded.output_scope, loaded_scope)) {
+                        const std::string loaded_scope_str = to_string(loaded_scope);
+                        if (ctx_.output_scope != loaded_scope_str ||
+                            loaded_scope != catalog_output_scope_) {
+                            catalog_touched = true;
+                        }
+                        ctx_.output_scope = loaded_scope_str;
+                        if (ctx_.sink != nullptr) {
+                            ctx_.sink->set_output_scope(loaded_scope);
+                        }
                     }
                     std::string ovr_note;
                     apply_openvr_outputs(loaded, ovr_note);
@@ -2556,6 +2583,17 @@ void IpcServer::handle_text(std::intptr_t conn, std::string_view text) {
         build_status(status);
         server_.broadcast(status);
     }
+    if (ok && catalog_touched) {
+        if (ctx_.sink != nullptr) {
+            const RouterStatus rs = ctx_.sink->status();
+            catalog_output_scope_ = rs.output_scope;
+            catalog_face_native_  = rs.face_native;
+        } else {
+            parse_output_scope(ctx_.output_scope, catalog_output_scope_);
+        }
+        refresh_catalog();
+        server_.broadcast(catalog_json_);
+    }
     if (ok && (profiles_touched || outputs_touched)) {
         broadcast_output_profiles();
     }
@@ -2823,7 +2861,9 @@ void IpcServer::pump(int timeout_ms) {
             const bool changed =
                 !catalog_sync_init_ || rs.avatar_id != catalog_avatar_id_ ||
                 rs.avatar_source != catalog_avatar_source_ ||
-                rs.face_native != catalog_face_native_ || rs.matched != catalog_matched_ ||
+                rs.face_native != catalog_face_native_ ||
+                rs.output_scope != catalog_output_scope_ ||
+                rs.matched != catalog_matched_ ||
                 rs.param_count != catalog_param_cnt_;
             if (changed) {
                 const bool was_init    = catalog_sync_init_;
@@ -2831,6 +2871,7 @@ void IpcServer::pump(int timeout_ms) {
                 catalog_avatar_id_     = rs.avatar_id;
                 catalog_avatar_source_ = rs.avatar_source;
                 catalog_face_native_   = rs.face_native;
+                catalog_output_scope_  = rs.output_scope;
                 catalog_matched_       = rs.matched;
                 catalog_param_cnt_     = rs.param_count;
                 if (was_init) {

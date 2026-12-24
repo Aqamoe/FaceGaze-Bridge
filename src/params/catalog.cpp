@@ -13,8 +13,24 @@ float shape_eval(const EvalContext& c) noexcept {
     return c.frame.shapes[index_of(S)];
 }
 
+constexpr ParamRegion shape_region(Shape s) noexcept {
+    const std::size_t idx = index_of(s);
+    if (idx <= index_of(Shape::EyeWideLeft)) {
+        return ParamRegion::Eye;
+    }
+    if (idx < kUpperFaceShapeCount) {
+        return ParamRegion::Brow;
+    }
+    return ParamRegion::LowerFace;
+}
+
+static_assert(index_of(Shape::EyeWideLeft) == 3,
+              "眼部形状区必须是前 4 项（EyeSquintRight/Left, EyeWideRight/Left）");
+static_assert(kUpperFaceShapeCount == 12,
+              "上半脸形状区必须是 4 个眼型 + 8 个眉毛");
+
 // clang-format off
-#define FGB_CATALOG_ENTRY(name) {#name, ParamKind::Float, &shape_eval<Shape::name>},
+#define FGB_CATALOG_ENTRY(name) {#name, ParamKind::Float, &shape_eval<Shape::name>, shape_region(Shape::name)},
 constexpr ParamEntry kBase[] = { FGB_SHAPE_LIST(FGB_CATALOG_ENTRY) };
 #undef FGB_CATALOG_ENTRY
 // clang-format on

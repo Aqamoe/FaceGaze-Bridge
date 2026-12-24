@@ -176,6 +176,59 @@ FGB_TEST(outputs_vrchat_enabled_defaults_on_and_persists) {
     FGB_CHECK(!loaded.vrchat_enabled);
 }
 
+FGB_TEST(outputs_scope_defaults_validation_and_roundtrip) {
+    FGB_CHECK(config::OutputOptions{}.output_scope == "all");
+
+    TempDir temp;
+    const fs::path path = temp.path / "outputs.ini";
+    std::string error;
+
+    // 旧配置没有 output_scope 键：回落到 all
+    {
+        std::ofstream out(path);
+        out << "[output]\nvrchat = 127.0.0.1:9000\n";
+    }
+    config::OutputOptions loaded;
+    FGB_CHECK(config::load_outputs(path, loaded, error));
+    FGB_CHECK(loaded.output_scope == "all");
+
+    // 非法区域必须拒绝
+    config::OutputOptions bad;
+    bad.output_scope = "forehead";
+    FGB_CHECK(!config::validate_outputs(bad, error));
+    FGB_CHECK(!error.empty());
+
+    // native 面捕 blob 与分区域输出冲突，必须拒绝
+    bad              = {};
+    bad.face_mode    = "native";
+    bad.output_scope = "upper_face";
+    FGB_CHECK(!config::validate_outputs(bad, error));
+    FGB_CHECK(!error.empty());
+
+    // auto / parameters 下三种分区域值均可往返保存（含命名预设）
+    const fs::path profiles = temp.path / "profiles";
+    for (const char* scope : {"upper_face", "eyes_only", "lower_face"}) {
+        config::OutputOptions opt;
+        opt.face_mode    = "auto";
+        opt.output_scope = scope;
+        FGB_CHECK(config::save_outputs(path, opt, error));
+        FGB_CHECK(config::load_outputs(path, loaded, error));
+        FGB_CHECK(loaded.output_scope == scope);
+
+        const std::string name = std::string{"scope-"} + scope;
+        FGB_CHECK(config::save_output_profile(profiles, name, opt, error));
+    }
+
+    std::vector<config::OutputProfile> listed;
+    FGB_CHECK(config::list_output_profiles(profiles, listed, error));
+    FGB_CHECK(listed.size() == 3);
+    for (const config::OutputProfile& profile : listed) {
+        std::string loaded_name;
+        FGB_CHECK(config::load_output_profile(profile.path, loaded, loaded_name, error));
+        FGB_CHECK(loaded_name == "scope-" + loaded.output_scope);
+    }
+}
+
 // 默认值是真机对齐过的：增益 0.5（驱动坐标 1 = 一个视口宽，FGB 按半宽算，差 2 倍）、
 // 范围 10%（上限 50%）；Y 轴由代码统一翻转，所以 y_invert 默认关。
 // 持久身份默认开——它是"不用从本软件启动游戏"的前提。

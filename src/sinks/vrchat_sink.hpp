@@ -106,6 +106,21 @@ enum class EyeAngleSource {
 const char* to_string(EyeAngleSource source) noexcept;
 bool parse_eye_angle_source(std::string_view text, EyeAngleSource& out) noexcept;
 
+// VRChat OSC 输出区域过滤：配合另一台设备/软件分别驱动上下半脸时，
+// 跳过非负责区域的全部 avatar 参数（含首帧、1 Hz 心跳与二进制位域），
+// 避免写 0 覆盖对方软件的输出。
+enum class OutputScope : std::uint8_t {
+    all,        // 全脸（默认）：眼部 + 眉毛 + 下半脸
+    upper_face, // 仅上半脸：眼部 + 眉毛，不输出下半脸
+    eyes_only,  // 仅眼部：视线 / 眼睑 / 瞳孔 / 睁大 / 眯眼，不输出眉毛与下半脸
+    lower_face, // 仅下半脸：不输出眼部、眉毛与 /tracking/eye/*
+};
+
+const char* to_string(OutputScope scope) noexcept;
+bool parse_output_scope(std::string_view text, OutputScope& out) noexcept;
+bool scope_allows_region(OutputScope scope, params::ParamRegion region) noexcept;
+bool scope_allows_eyes(OutputScope scope) noexcept;
+
 struct VrchatSinkConfig {
     std::string host       = "127.0.0.1";
     std::uint16_t port     = 9000;
@@ -116,6 +131,7 @@ struct VrchatSinkConfig {
     FaceOutputMode face_mode = FaceOutputMode::auto_;
     EyeEndpointsMode eye_endpoints = EyeEndpointsMode::auto_;
     EyeAngleSource eye_angles = EyeAngleSource::eyes;
+    OutputScope output_scope = OutputScope::all;
 
     std::uint64_t min_interval_ns = 11'000'000; // ~90 Hz
     std::uint64_t heartbeat_ns    = 1'000'000'000;
@@ -148,8 +164,9 @@ struct RouterStatus {
     std::string avatar_source; // OSCQuery / 配置文件 / 本地配置 / 固定前缀
 
     // 表情实际走哪条通道，以及是不是"真的知道"（本机头像 JSON 里没有原生面捕标记）
-    bool face_native       = false;
-    bool face_native_known = false;
+    bool face_native         = false;
+    bool face_native_known   = false;
+    OutputScope output_scope = OutputScope::all;
 
     // 眼动这一帧实际走了哪些通道（可以叠加：参数 + 端点同时发），以及角度到底取自哪儿。
     // 界面要能回答"VRChat 的眼动现在是什么在驱动"，只看配置是不够的：
@@ -178,6 +195,10 @@ public:
     // 运行时开关 OSC 发送（控制面 set_outputs 用）。头像发现不受影响，恢复后下一帧继续发。
     void set_enabled(bool enabled) noexcept;
 
+    // 运行时切换输出区域（控制面 set_outputs / apply_output_profile 用）。
+    // 关闭某区域时直接停发且不补写 0；重新开启的区域会在下一帧立即重发。
+    void set_output_scope(OutputScope scope) noexcept;
+
     // 供控制面显示"现在绑的是哪个头像、发了多少参数"
     RouterStatus status() const;
     // 每个逻辑参数是否有落地目标（1/0），顺序同 catalog。
@@ -205,7 +226,7 @@ private:
 
     void map_target_groups();
     void emit_params(osc::BundleWriter& writer, const params::EvalContext& ctx,
-                     bool force, bool skip_eye_params = false) noexcept;
+                     bool force, bool skip_eye_params, OutputScope scope) noexcept;
     void emit_value(osc::BundleWriter& writer, std::size_t slot, std::string_view address,
                     params::ParamKind kind, float value, bool force) noexcept;
     void emit_eye_native(osc::BundleWriter& writer, const FaceFrame& frame,
@@ -223,6 +244,8 @@ private:
     VrchatSinkConfig config_;
     net::UdpSocket socket_;
     std::atomic<bool> enabled_{true};
+    std::atomic<OutputScope> output_scope_{OutputScope::all};
+    std::atomic<bool> scope_reset_dedup_{false};
     SinkStats stats_{};
     params::ParamRouter router_;
     std::string avatar_name_;
@@ -236,12 +259,14 @@ private:
     std::vector<float> last_values_;
     std::vector<std::uint8_t> sent_;
     std::vector<std::uint8_t> target_group_; // 每条目标属于哪个 catalog 组，用于 v2/v1 过滤
+    std::vector<params::ParamRegion> target_region_; // 每条目标所属面部区域，用于 output_scope 过滤
 
     float last_native_pitch_yaw_[4]{};
     float last_native_closed_ = 0.0f;
     bool native_sent_         = false;
     // auto 模式下「blob 顶替端点」的说明只记一次，别每帧刷屏
     bool eye_endpoints_skip_logged_ = false;
+    bool partial_scope_native_skip_logged_ = false;
 
     // 原生面捕：头像有没有勾 Use All Tracking Keys（由 OSCQuery 给出），以及上一包的负载。
     // 只在 router_mutex_ 保护下读写，submit 走 shared_lock。

@@ -172,6 +172,8 @@ void print_usage() {
                  "  --params <参数集>       v2 | v1 | both (默认 v2)\n"
                  "  --vrchat-face <模式>    auto | native | parameters（默认 auto：\n"
                  "                          头像启用原生面捕就走 /tracking/face/v1）\n"
+                 "  --vrchat-scope <区域>   all | upper_face | eyes_only | lower_face（默认 all：\n"
+                 "                          分区域输出仅走 avatar 参数，不发 102 字节原生面捕）\n"
                  "  --eye-endpoints <模式>  auto | on | off（默认 auto：blob 带眼动时\n"
                  "                          不再重复发 /tracking/eye/*）\n"
                  "  --eye-angles <来源>     eyes | gaze（默认 eyes：只用眼睛通道原始角度；\n"
@@ -516,6 +518,10 @@ int cmd_run(int argc, char** argv) {
         if (fgb::parse_face_output_mode(saved_outputs.face_mode, face_mode)) {
             vrchat_cfg.face_mode = face_mode;
         }
+        fgb::OutputScope output_scope;
+        if (fgb::parse_output_scope(saved_outputs.output_scope, output_scope)) {
+            vrchat_cfg.output_scope = output_scope;
+        }
         fgb::EyeEndpointsMode eye_endpoints;
         if (fgb::parse_eye_endpoints_mode(saved_outputs.eye_endpoints, eye_endpoints)) {
             vrchat_cfg.eye_endpoints = eye_endpoints;
@@ -838,6 +844,13 @@ int cmd_run(int argc, char** argv) {
             const auto v = next_value(arg);
             if (v.empty() || !fgb::parse_face_output_mode(v, vrchat_cfg.face_mode)) {
                 std::fprintf(stderr, "未知的 vrchat-face 模式\n");
+                return 2;
+            }
+        } else if (arg == "--vrchat-scope") {
+            const auto v = next_value(arg);
+            if (v.empty() || !fgb::parse_output_scope(v, vrchat_cfg.output_scope)) {
+                std::fprintf(stderr,
+                             "未知的 vrchat-scope 区域（all | upper_face | eyes_only | lower_face）\n");
                 return 2;
             }
         } else if (arg == "--eye-endpoints") {
@@ -1649,6 +1662,7 @@ int cmd_run(int argc, char** argv) {
         ctx.eye_mode     = fgb::to_string(vrchat_cfg.eye_mode);
         ctx.eye_angles   = fgb::to_string(vrchat_cfg.eye_angles);
         ctx.face_mode    = fgb::to_string(vrchat_cfg.face_mode);
+        ctx.output_scope = fgb::to_string(vrchat_cfg.output_scope);
         ctx.outputs      = saved_outputs;
         ctx.outputs_path = outputs_path;
         ctx.outputs_profiles_dir = outputs_profiles_dir;

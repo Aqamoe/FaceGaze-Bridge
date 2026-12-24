@@ -183,8 +183,62 @@ bool parse_eye_endpoints_mode(std::string_view text, EyeEndpointsMode& out) noex
     return false;
 }
 
+const char* to_string(OutputScope scope) noexcept {
+    switch (scope) {
+    case OutputScope::all:
+        return "all";
+    case OutputScope::upper_face:
+        return "upper_face";
+    case OutputScope::eyes_only:
+        return "eyes_only";
+    case OutputScope::lower_face:
+        return "lower_face";
+    }
+    return "all";
+}
+
+bool parse_output_scope(std::string_view text, OutputScope& out) noexcept {
+    if (text == "all") {
+        out = OutputScope::all;
+        return true;
+    }
+    if (text == "upper_face") {
+        out = OutputScope::upper_face;
+        return true;
+    }
+    if (text == "eyes_only") {
+        out = OutputScope::eyes_only;
+        return true;
+    }
+    if (text == "lower_face") {
+        out = OutputScope::lower_face;
+        return true;
+    }
+    return false;
+}
+
+bool scope_allows_region(OutputScope scope, params::ParamRegion region) noexcept {
+    switch (scope) {
+    case OutputScope::all:
+        return true;
+    case OutputScope::upper_face:
+        return region == params::ParamRegion::Eye || region == params::ParamRegion::Brow;
+    case OutputScope::eyes_only:
+        return region == params::ParamRegion::Eye;
+    case OutputScope::lower_face:
+        return region == params::ParamRegion::LowerFace;
+    }
+    return true;
+}
+
+bool scope_allows_eyes(OutputScope scope) noexcept {
+    return scope != OutputScope::lower_face;
+}
+
 VrchatSink::VrchatSink(VrchatSinkConfig config)
-    : config_(std::move(config)), enabled_(config_.enabled) {
+    : config_(std::move(config)),
+      enabled_(config_.enabled),
+      output_scope_(config_.output_scope) {
     reset_dedup();
 }
 
@@ -199,16 +253,31 @@ void VrchatSink::set_enabled(bool enabled) noexcept {
     FGB_INFO(kTag, enabled ? "OSC 输出已恢复" : "OSC 输出已关闭（头像参数发现继续）");
 }
 
+void VrchatSink::set_output_scope(OutputScope scope) noexcept {
+    const OutputScope previous = output_scope_.exchange(scope, std::memory_order_relaxed);
+    if (previous == scope) {
+        return;
+    }
+    scope_reset_dedup_.store(true, std::memory_order_release);
+    FGB_INFO(kTag, "OSC 输出区域已切换：%s → %s", to_string(previous), to_string(scope));
+    if (scope != OutputScope::all && config_.face_mode == FaceOutputMode::native) {
+        FGB_WARN(kTag, "分区域输出不支持 102 字节原生面捕 %s，已改用 avatar 参数",
+                 kAddrNativeFace);
+    }
+}
+
 void VrchatSink::map_target_groups() {
     // 目标列表与 catalog 同序，按参数逐个对齐即可，不需要额外查找
     target_group_.assign(router_.targets().size(), 0);
+    target_region_.assign(router_.targets().size(), params::ParamRegion::LowerFace);
     std::size_t slot             = 0;
     const auto groups            = params::groups();
     const auto& targets          = router_.targets();
     for (std::size_t g = 0; g < groups.size(); ++g) {
         for (const params::ParamEntry& entry : groups[g].entries) {
             while (slot < targets.size() && targets[slot].entry == &entry) {
-                target_group_[slot] = static_cast<std::uint8_t>(g);
+                target_group_[slot]  = static_cast<std::uint8_t>(g);
+                target_region_[slot] = entry.region;
                 ++slot;
             }
         }
@@ -230,6 +299,10 @@ void VrchatSink::reset_dedup() noexcept {
 }
 
 bool VrchatSink::wants_face_native() const noexcept {
+    // 102 字节原生面捕 blob 不支持局部更新，分区域输出时必须回退到 avatar 参数
+    if (output_scope_.load(std::memory_order_relaxed) != OutputScope::all) {
+        return false;
+    }
     switch (config_.face_mode) {
     case FaceOutputMode::native:
         return true;
@@ -253,6 +326,17 @@ void VrchatSink::bind_avatar_locked(const params::AvatarConfig& config, std::str
     avatar_face_native_       = config.full_face_tracking;
     avatar_face_native_known_ = config.full_face_tracking_known;
     face_native_sent_         = false;
+
+    if (config.full_face_tracking &&
+        output_scope_.load(std::memory_order_relaxed) != OutputScope::all &&
+        !partial_scope_native_skip_logged_) {
+        partial_scope_native_skip_logged_ = true;
+        FGB_INFO(kTag,
+                 "头像「%s」启用了原生面捕，但当前为分区域输出（%s）："
+                 "已禁用 102 字节 %s 并改走 avatar 参数",
+                 config.name.c_str(), to_string(output_scope_.load(std::memory_order_relaxed)),
+                 kAddrNativeFace);
+    }
 
     // 只在通道真的换了的时候说话：换头像很频繁，每条都刷屏没意义
     const bool now_native_face = wants_face_native();
@@ -399,9 +483,15 @@ bool VrchatSink::start() {
     if (config_.discover_avatar && config_.avatar_poll_ms > 0) {
         start_watcher();
     }
-    FGB_INFO(kTag, "输出到 %s:%u，眼追模式 %s，参数集 %s，表情通道 %s", config_.host.c_str(),
-             static_cast<unsigned>(config_.port), to_string(config_.eye_mode),
-             to_string(config_.params_mode), to_string(config_.face_mode));
+    const OutputScope scope = output_scope_.load(std::memory_order_relaxed);
+    FGB_INFO(kTag, "输出到 %s:%u，眼追模式 %s，参数集 %s，表情通道 %s，输出区域 %s",
+             config_.host.c_str(), static_cast<unsigned>(config_.port),
+             to_string(config_.eye_mode), to_string(config_.params_mode),
+             to_string(config_.face_mode), to_string(scope));
+    if (scope != OutputScope::all && config_.face_mode == FaceOutputMode::native) {
+        FGB_WARN(kTag, "分区域输出（%s）不支持 102 字节原生面捕 %s，已改用 avatar 参数",
+                 to_string(scope), kAddrNativeFace);
+    }
     return true;
 }
 
@@ -608,6 +698,7 @@ RouterStatus VrchatSink::status() const {
     status.avatar_source = avatar_source_;
     status.face_native       = wants_face_native();
     status.face_native_known = avatar_face_native_known_;
+    status.output_scope      = output_scope_.load(std::memory_order_relaxed);
     // 眼动遥测：这些是"引擎线程这一帧实际做了什么"，不是配置
     status.eye_blob            = eye_blob_on_.load(std::memory_order_relaxed);
     status.eye_params          = eye_params_on_.load(std::memory_order_relaxed);
@@ -709,7 +800,7 @@ bool is_native_covered_eye_param(std::string_view name) noexcept {
 } // namespace
 
 void VrchatSink::emit_params(osc::BundleWriter& writer, const params::EvalContext& ctx,
-                             bool force, bool skip_eye_params) noexcept {
+                             bool force, bool skip_eye_params, OutputScope scope) noexcept {
     const auto& targets = router_.targets();
     const params::ParamEntry* cached  = nullptr;
     float value                       = 0.0f;
@@ -717,7 +808,9 @@ void VrchatSink::emit_params(osc::BundleWriter& writer, const params::EvalContex
     for (std::size_t slot = 0; slot < targets.size(); ++slot) {
         const params::OutputTarget& target = targets[slot];
         if (target.entry == nullptr || slot >= target_group_.size() ||
-            !wants_group(config_.params_mode, target_group_[slot])) {
+            slot >= target_region_.size() ||
+            !wants_group(config_.params_mode, target_group_[slot]) ||
+            !scope_allows_region(scope, target_region_[slot])) {
             continue;
         }
         if (skip_eye_params && is_native_covered_eye_param(target.entry->name)) {
@@ -834,6 +927,12 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint
     apply_pending_avatar();
     std::shared_lock avatar_lock(router_mutex_);
 
+    // 输出区域热切换后清空去重缓存：被重新开启的区域下一帧立即发送，
+    // 被关闭的区域直接停发且不补写 0（避免抹掉另一软件的输出）。
+    if (scope_reset_dedup_.exchange(false, std::memory_order_acq_rel)) {
+        reset_dedup();
+    }
+
     // 关掉 OSC 输出时仍然走上面的头像重绑；这里直接返回，不计节流也不累计发送统计
     if (!enabled_.load(std::memory_order_relaxed)) {
         // 界面上"眼动通道"要跟着变空，否则关掉之后还显示着上次的组合
@@ -859,34 +958,42 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint
         return;
     }
 
+    const OutputScope scope = output_scope_.load(std::memory_order_relaxed);
+    const bool allow_eyes   = scope_allows_eyes(scope);
+
     // 原生面捕头像上没有 FT/v2 参数，发出去只会打在空地址上；
     // 反过来老模型上没有原生面捕系统，blob 会被整条忽略。所以两条通道互斥。
+    // 分区域输出时 wants_face_native() 必然为 false，不会发送整包 blob。
     const bool face_native = wants_face_native();
 
-    const bool want_eye_params = !face_native && (config_.eye_mode == EyeOutputMode::parameters ||
-                                                  config_.eye_mode == EyeOutputMode::both);
-    const bool want_params     = !face_native;
+    const bool want_eye_params =
+        allow_eyes && !face_native && (config_.eye_mode == EyeOutputMode::parameters ||
+                                       config_.eye_mode == EyeOutputMode::both);
+    const bool want_params = !face_native;
     // 眼动端点要不要发。blob 的前 14 字节就是眼动，再发一份 /tracking/eye/* 等于
     // 同一份数据喂两条通道（VRChat 文档：眼动地址一次只能一个），参考实现 VRCFT
     // 也只发 blob。两条一起驱动会把眼球顶到极限，表现是「眼动只有 0/1」。
+    // 仅下半脸模式下无论 eye_endpoints 如何配置都不发眼动端点。
     bool want_native_eye = false;
-    switch (config_.eye_endpoints) {
-    case EyeEndpointsMode::always:
-        want_native_eye = true;
-        break;
-    case EyeEndpointsMode::never:
-        want_native_eye = false;
-        break;
-    case EyeEndpointsMode::auto_:
-        want_native_eye = !face_native && (config_.eye_mode == EyeOutputMode::native ||
-                                           config_.eye_mode == EyeOutputMode::both);
-        if (face_native && !eye_endpoints_skip_logged_) {
-            // 只记一次：这不是错误，是「blob 已经把眼动带走了」的设计决定
-            eye_endpoints_skip_logged_ = true;
-            FGB_INFO(kTag, "原生面捕 blob 已带眼动，跳过 /tracking/eye/*（眼骨旋转头像"
-                           "可在多份输出设置里把 eye_endpoints 设为 on 恢复）");
+    if (allow_eyes) {
+        switch (config_.eye_endpoints) {
+        case EyeEndpointsMode::always:
+            want_native_eye = true;
+            break;
+        case EyeEndpointsMode::never:
+            want_native_eye = false;
+            break;
+        case EyeEndpointsMode::auto_:
+            want_native_eye = !face_native && (config_.eye_mode == EyeOutputMode::native ||
+                                               config_.eye_mode == EyeOutputMode::both);
+            if (face_native && !eye_endpoints_skip_logged_) {
+                // 只记一次：这不是错误，是「blob 已经把眼动带走了」的设计决定
+                eye_endpoints_skip_logged_ = true;
+                FGB_INFO(kTag, "原生面捕 blob 已带眼动，跳过 /tracking/eye/*（眼骨旋转头像"
+                               "可在多份输出设置里把 eye_endpoints 设为 on 恢复）");
+            }
+            break;
         }
-        break;
     }
 
     // 眼动角度取自哪条通道。nullptr = 只用眼睛通道（输出设置里选 eyes）；
@@ -909,7 +1016,7 @@ void VrchatSink::submit(const FaceFrame& frame, const GazeState& gaze, std::uint
         emit_face_native(writer, frame, look_gaze, heartbeat);
     } else if (want_params) {
         const params::EvalContext ctx{frame, config_.eye_full_scale_deg, look_gaze};
-        emit_params(writer, ctx, heartbeat, /*skip_eye_params=*/!want_eye_params);
+        emit_params(writer, ctx, heartbeat, /*skip_eye_params=*/!want_eye_params, scope);
     }
 
     if (want_native_eye) {

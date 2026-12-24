@@ -44,8 +44,11 @@ void IpcServer::build_catalog(std::string& out) {
     // 快照一次：引擎线程可能正在因为换头像重绑 router。
     // 用 bound_flags 而不是地址：只声明了 `<名>1/2/4` 的二进制参数没有主地址，
     // 用地址判空会在界面上把 PupilDilation / JawX 这类参数误标成"未绑定"。
-    const RouterStatus router_status =
+    RouterStatus router_status =
         ctx_.sink != nullptr ? ctx_.sink->status() : RouterStatus{};
+    if (ctx_.sink == nullptr) {
+        parse_output_scope(ctx_.output_scope, router_status.output_scope);
+    }
     const std::vector<std::uint8_t> bound_flags =
         ctx_.sink != nullptr ? ctx_.sink->bound_flags() : std::vector<std::uint8_t>{};
     const std::vector<std::string> bound_addrs =
@@ -73,7 +76,8 @@ void IpcServer::build_catalog(std::string& out) {
             const bool bound = index < bound_flags.size() && bound_flags[index] != 0;
             const bool sent  = router_status.face_native
                                    ? is_native_face_param(g, entry.name)
-                                   : (allowed && bound);
+                                   : (allowed && bound &&
+                                      scope_allows_region(router_status.output_scope, entry.region));
             writer.boolean(sent);
             ++index;
         }
@@ -140,8 +144,11 @@ void IpcServer::build_metrics(std::string& out) {
     writer.key("handles").integer(static_cast<long long>(last_process_.handles));
     writer.obj_end();
 
-    const RouterStatus router_status =
+    RouterStatus router_status =
         ctx_.sink != nullptr ? ctx_.sink->status() : RouterStatus{};
+    if (ctx_.sink == nullptr) {
+        parse_output_scope(ctx_.output_scope, router_status.output_scope);
+    }
     if (ctx_.sink != nullptr) {
         const SinkStats sink_stats = ctx_.sink->stats();
         writer.key("messages").integer(static_cast<long long>(sink_stats.messages));
@@ -163,6 +170,8 @@ void IpcServer::build_metrics(std::string& out) {
     writer.key("eye_mode").str(ctx_.eye_mode);
     writer.key("eye_angles").str(ctx_.eye_angles);
     writer.key("face_mode").str(ctx_.face_mode);
+    writer.key("output_scope").str(ctx_.sink != nullptr ? to_string(router_status.output_scope)
+                                                        : ctx_.output_scope);
     // face_mode 是配置，face_native 是"这一帧实际走哪条"，两者在 auto 下可能不同
     writer.key("face_native").boolean(router_status.face_native);
     writer.key("face_native_known").boolean(router_status.face_native_known);
@@ -312,6 +321,7 @@ void IpcServer::build_metrics(std::string& out) {
     writer.key("eye_mode").str(ctx_.outputs.eye_mode);
     writer.key("params_mode").str(ctx_.outputs.params_mode);
     writer.key("face_mode").str(ctx_.outputs.face_mode);
+    writer.key("output_scope").str(ctx_.outputs.output_scope);
     writer.key("eye_endpoints").str(ctx_.outputs.eye_endpoints);
     writer.key("eye_angles").str(ctx_.outputs.eye_angles);
     writer.key("vrchat_enabled").boolean(ctx_.outputs.vrchat_enabled);
